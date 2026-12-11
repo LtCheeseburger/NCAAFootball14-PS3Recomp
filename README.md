@@ -47,6 +47,10 @@ git clone --recursive <this repo>
 | `docs/` | Inputs, analysis, progress log |
 | `external/ps3recomp` | Submodule |
 
+## License
+
+MIT, see [LICENSE](LICENSE). Covers this repository's code only.
+
 ## Legal
 
 NCAA Football 14 is a trademark of its respective owners. This project is not affiliated with
