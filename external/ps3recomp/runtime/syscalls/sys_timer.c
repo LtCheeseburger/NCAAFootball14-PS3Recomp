@@ -206,7 +206,7 @@ int64_t sys_timer_usleep(ppu_context* ctx)
                       s_wo = e ? (long)strtoul(e, 0, 16) : 0; }
       if (s_wo && (uint32_t)ctx->lr == (uint32_t)s_wo) {
         static int _n = 0;
-        if (PS3_LOG_FIRST(_n, 8)) {
+        if (PS3_LOG_FIRST(_n, 40)) {
           /* Dump the words at EVERY plausible object register, not just r29.
            * Which register holds the object is per-title -- r29 was right for
            * the title this was written for and is a spin COUNTER in Guitar
@@ -233,6 +233,22 @@ int64_t sys_timer_usleep(ppu_context* ctx)
               fprintf(stderr, "]");
             }
           }
+          /* PS3_WAIT_DEREF=<reg>:<hexoff>: also follow the pointer at
+           * [rREG+off] and print the 8 words it points at (a waiter whose
+           * object holds a pointer to the word it really compares). */
+          { const char* d = getenv("PS3_WAIT_DEREF");
+            unsigned dr = 0, doff = 0;
+            if (d && sscanf(d, "%u:%x", &dr, &doff) == 2 && dr < 32 && vm_base) {
+              const uint32_t base = (uint32_t)ctx->gpr[dr] + doff;
+              const uint8_t* q = vm_base + base;
+              const uint32_t ptr = ((uint32_t)q[0] << 24) | ((uint32_t)q[1] << 16) | ((uint32_t)q[2] << 8) | q[3];
+              fprintf(stderr, "  [r%u+0x%X]=0x%08X ->", dr, doff, ptr);
+              if (ptr >= 0x10000u && ptr < 0xF0000000u)
+                for (int w = 0; w < 8; w++) {
+                  const uint8_t* z = vm_base + ptr + (unsigned)w * 4u;
+                  fprintf(stderr, " %08X", ((uint32_t)z[0] << 24) | ((uint32_t)z[1] << 16) | ((uint32_t)z[2] << 8) | z[3]);
+                }
+            } }
           fprintf(stderr, "\n"); fflush(stderr);
         } } }
 

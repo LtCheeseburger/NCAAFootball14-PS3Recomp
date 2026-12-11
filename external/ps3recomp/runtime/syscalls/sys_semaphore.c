@@ -357,10 +357,45 @@ void* ppu_gcm_wait_pump(void (**pump)(void));
 void* ppu_gcm_wait_pump_absent(void (**pump)(void)) { *pump = NULL; return NULL; }
 #pragma comment(linker, "/alternatename:ppu_gcm_wait_pump=ppu_gcm_wait_pump_absent")
 #endif
+/* SEM_STATS=1: every 2 s, the semaphores waited on longest: waits, total time
+ * waited, timeouts, last waiting thread -- which waits pace the frame. */
+static long long s_ss_n[4097], s_ss_us[4097], s_ss_to[4097]; static long s_ss_tid[4097];
+static CRITICAL_SECTION s_ss_lock; static volatile long s_ss_init;
+static int sem_stats_on(void) { static int v = -1; if (v < 0) v = getenv("SEM_STATS") ? 1 : 0; return v; }
+static void sem_stats_note(uint32_t id, unsigned long long us, int to, long tid)
+{
+    extern unsigned long long ps3_qpc_us(void);
+    if (id > 4096) return;
+    if (InterlockedCompareExchange(&s_ss_init, 1, 0) == 0) { InitializeCriticalSection(&s_ss_lock); s_ss_init = 2; }
+    while (s_ss_init != 2) Sleep(0);
+    EnterCriticalSection(&s_ss_lock);
+    s_ss_n[id]++; s_ss_us[id] += (long long)us; if (to) s_ss_to[id]++; s_ss_tid[id] = tid;
+    static unsigned long long t0 = 0; unsigned long long now = ps3_qpc_us();
+    if (!t0) t0 = now;
+    if (now - t0 >= 2000000ull) {
+        t0 = now;
+        char line[1024]; int p = snprintf(line, sizeof line, "[SEMSTAT]");
+        for (int k = 0; k < 6; k++) {
+            int b = -1;
+            for (int j = 1; j <= 4096; j++) if (s_ss_us[j] > 0 && (b < 0 || s_ss_us[j] > s_ss_us[b])) b = j;
+            if (b < 0) break;
+            p += snprintf(line + p, sizeof line - p, " sem%d: %lld waits %lldms to=%lld tid=%ld |",
+                          b, s_ss_n[b], s_ss_us[b] / 1000, s_ss_to[b], s_ss_tid[b]);
+            s_ss_us[b] = 0;
+        }
+        fprintf(stderr, "%s%c", line, 10);
+        memset(s_ss_n, 0, sizeof s_ss_n); memset(s_ss_us, 0, sizeof s_ss_us); memset(s_ss_to, 0, sizeof s_ss_to);
+    }
+    LeaveCriticalSection(&s_ss_lock);
+}
 int64_t sys_semaphore_wait(ppu_context* ctx)
 {
     ppu_thread_note_block(ctx->thread_id);   /* PS3_PRIO_START */
+    extern unsigned long long ps3_qpc_us(void);
+    const uint32_t ss_id = LV2_ARG_U32(ctx, 0);
+    const unsigned long long ss_t0 = sem_stats_on() ? ps3_qpc_us() : 0;
     int64_t r = sys_semaphore_wait_impl(ctx);
+    if (ss_t0) sem_stats_note(ss_id, ps3_qpc_us() - ss_t0, r == (int64_t)(int32_t)CELL_ETIMEDOUT, (long)ctx->thread_id);
     static int d = -1; if (d < 0) d = getenv("SEM_ERRDBG") ? 1 : 0;
     if (d && r) { static int n = 0; if (PS3_LOG_FIRST(n, 12))
         fprintf(stderr, "[sem] wait(sem=%u) -> %lld%c",
