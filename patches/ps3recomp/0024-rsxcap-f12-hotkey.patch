@@ -1,0 +1,30 @@
+diff --git a/libs/video/rsx_d3d12_backend.c b/libs/video/rsx_d3d12_backend.c
+index ece6d59..9ad0580 100644
+--- a/libs/video/rsx_d3d12_backend.c
++++ b/libs/video/rsx_d3d12_backend.c
+@@ -7077,6 +7077,25 @@ skip_dump_consider: ;
+             }
+         }
+       } }
++    /* F12 (game window focused): capture the next batch that draws to the
++    * display into <RSX_CAP_DIR>/frame_NN (NN from 100 up), with the same
++    * RSX_CAP_TEX / RSX_CAP_HLSL extras. Lets a player grab the scene under
++    * study without knowing its frame number. RSX_CAP_KEY=0 disables. */
++    { static int on = -1, armed = 0; static u32 kidx = 100;
++      if (on < 0) { const char* e = getenv("RSX_CAP_KEY"); on = !(e && e[0] == '0'); }
++      if (on) {
++          if ((GetAsyncKeyState(VK_F12) & 1) && GetForegroundWindow() == s_d3d.hwnd) armed = 1;
++          if (armed && s_dbg_last_draws > 0) {
++              int disp = 0;
++              for (u32 _i = 0; _i < s_dbg_last_draws && _i < MAX_DRAWS; _i++)
++                  if (!s_d3d.draws[_i].is_clear && s_d3d.draws[_i].rt_off == 0) { disp = 1; break; }
++              if (disp) {
++                  rsx_capture_frame(fi, s_dbg_last_draws, kidx);
++                  fprintf(stderr, "[RSXCAP] F12 capture -> frame_%u (%u draws)%c", kidx, s_dbg_last_draws, 10);
++                  kidx++; armed = 0;
++              }
++          }
++      } }
+ 
+     /* Present, on the vblank unless D3D12_VSYNC=0: that one is for measuring a
+      * title past the display's rate. Skipped for an offscreen-only batch. */

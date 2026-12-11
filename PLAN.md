@@ -21,22 +21,36 @@ Reference emulator: **RPCS3**.
 
 ---
 
-## Roadmap to a full recomp (current, 2026-12)
+## Roadmap to a full recomp (current, 2026-12-11)
 
-Phases 0–4 below are done: the build boots through intro, menus, coin toss and live gameplay
-with continuous audio. Remaining work, in order:
+Done: reproducible build (fresh clone -> `lift_all.bat` -> `build_game.bat` -> tests), official v1.02
+EBOOT boots through FMV, menus, coin toss and kickoff with CFBR data; SDL3 controller input.
 
-| Phase | Goal | Exit criteria |
-|---|---|---|
-| **A. Reproducible build** | Fresh clone builds and runs from the README alone | Patches apply to a clean submodule; no step depends on files outside the repo + user inputs; one script runs all tests |
-| **B. Correct rendering** | Match RPCS3 output | Turf, stadium, jerseys (team palette LUT), glyphs correct; reference frames match RPCS3 captures per draw |
-| **C. SPU correctness** | No interpreter fallback in normal play | Patch 0017 rejoin stall fixed; every module RPCS3 runs in gameplay runs lifted; lift-vs-interp differential test per module |
-| **D. HLE coverage** | No MISSING imports | SaveData (incl. FixedDelete), OSK, cellSpurs, offline sceNp, Celp no-op; saves round-trip; controller input |
-| **E. Performance** | 60 presented FPS in gameplay | FIFO walker split from D3D12 recording; vertex fetch cost cut; outside-render_frame time profiled and fixed |
-| **F. Stability** | Full playthrough | 2-hour soak without crash; every mode (Play Now, Dynasty, RTG, UT offline, Practice, Mini-games) reachable; audio matches RPCS3 by ear |
-| **G. Release** | Phase 6/7 below | Mod loading, enhancements, "unplayable" banner removed |
+**Phase 1 — Reference captures (~1 week).** Six scenes: main menu, team select, jersey close-up,
+stadium flyover, coin toss, kickoff. Capture each in RPCS3 (RenderDoc) and here (`RSX_CAP`).
+Per-draw diff tool: match draws by order/shader/texture addresses, report the first diverging draw
+and which state differs. Exit: one command compares a scene and names the first wrong draw.
 
-"Done" = all of A–F exit criteria met on the pinned v1.02 EBOOT.
+**Phase 2 — Rendering correctness (3–6 weeks), by visibility:**
+1. Mirrored jersey numbers/decals (texture address mode or coordinate flip).
+2. Skin/helmet posterization and black patches (normal-map signed expansion, NaN/negative lighting).
+3. Team palette: crimson renders pink (tone-map palette LUT, see OpenCFX `RsfMaterialModel.cs`).
+4. Main-menu tiles nearly black (overlay blend/alpha).
+5. Crowd blocks and distant turf/sideline sparkle (mip selection/filtering; 16x anisotropic).
+6. Stadium overexposure (bloom/auto-exposure).
+7. Older items: missing glyphs, pink/black stadium sections.
+Exit: the six scenes match RPCS3 per draw; regression check re-runs them before each commit.
+
+**Phase 3 — Performance, steady 60 presented FPS in game (4–8 weeks).**
+FIFO walker split from D3D12 recording; GPU vertex fetch (`GPU_VTX`) or cheaper CPU fetch;
+replace guest spin/usleep polling with real waits; pre-warmed, background PSO compilation.
+Measure presented FPS only.
+
+**Phase 4 — Enhancements.** Internal resolution scaling, SMAA/FXAA, anisotropic filtering,
+options in `config.toml`, investigate a 60 FPS gameplay unlock.
+
+**Phase 5 — Stability and modes (ongoing).** Full game, Dynasty week, RTG, saves round-trip,
+2-hour soak, MISSING imports as modes need them; remove the interpreter fallback (patch 0017 stall).
 
 ---
 
