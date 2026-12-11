@@ -1,0 +1,17 @@
+diff --git a/runtime/syscalls/sys_semaphore.h b/runtime/syscalls/sys_semaphore.h
+index 38f7b65e..959ae70f 100644
+--- a/runtime/syscalls/sys_semaphore.h
++++ b/runtime/syscalls/sys_semaphore.h
+@@ -25,7 +25,11 @@
+ extern "C" {
+ #endif
+ 
+-#define SYS_SEMAPHORE_MAX  256
++/* 8192, like SYS_MUTEX_MAX / SYS_COND_MAX. 256 was too small for EA titles:
++ * NCAA Football 14 backs every engine mutex with a kernel semaphore and holds
++ * ~470 at once by boot (1,130 created over an RPCS3 session); create #257
++ * returned EAGAIN and the job manager then waited on sem id 0 forever. */
++#define SYS_SEMAPHORE_MAX  8192
+ 
+ typedef struct sys_semaphore_info {
+     int      active;

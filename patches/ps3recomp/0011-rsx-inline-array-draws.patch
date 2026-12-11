@@ -1,0 +1,133 @@
+diff --git a/libs/video/rsx_commands.c b/libs/video/rsx_commands.c
+index a39639f1..ed5b0db9 100644
+--- a/libs/video/rsx_commands.c
++++ b/libs/video/rsx_commands.c
+@@ -299,6 +299,11 @@ static int process_texture_control3(rsx_state* state, u32 method, u32 data)
+  * OFFSET registers: 0x1680 + attrib*4  (16 attributes)
+  * -----------------------------------------------------------------------*/
+ 
++/* NV4097_INLINE_ARRAY bytes of the current BEGIN/END batch (see the 0x1818
++ * handler). 512 KB covers 2047-dword headers many times over. */
++static u8  s_inline[512 * 1024];
++static u32 s_inline_n;
++
+ static int process_vertex_attrib_method(rsx_state* state, u32 method, u32 data)
+ {
+     if (method >= NV4097_SET_VERTEX_DATA_ARRAY_FORMAT &&
+@@ -836,9 +841,55 @@ int rsx_process_method(rsx_state* state, u32 method, u32 data)
+     }
+ 
+ 
++    /* NV4097_INLINE_ARRAY: vertex data inside the command stream. Collect it
++     * (as big-endian bytes, the layout rsx_fetch_attrib decodes) until
++     * BEGIN_END(0), which draws it. It was dropped entirely before: NCAA 14
++     * draws its menu UI this way, so the tiles' texture stayed empty. */
++    if (method == NV4097_INLINE_ARRAY) {
++        if (s_inline_n + 4 <= sizeof s_inline) {
++            s_inline[s_inline_n++] = (u8)(data >> 24); s_inline[s_inline_n++] = (u8)(data >> 16);
++            s_inline[s_inline_n++] = (u8)(data >> 8);  s_inline[s_inline_n++] = (u8)data;
++        }
++        return 0;
++    }
++
+     /* Draw */
++    if (method == NV4097_SET_BEGIN_END && data == 0 && s_inline_n) {
++        /* End of an inline-array batch: enabled attributes are interleaved in
++         * index order, each taking its host size (RPCS3's layout: s1/sf/s32k 2
++         * bytes per component, f 4, ub/ub256 always 4 bytes, cmp 4). */
++        u32 stride = 0;
++        for (int i = 0; i < RSX_MAX_VERTEX_ATTRIBS && i < 16; i++) {
++            const rsx_vertex_attrib* a = &state->vertex_attribs[i];
++            state->inline_attr_off[i] = stride;
++            if (!a->size) continue;
++            u32 sz;
++            switch (a->type) {
++            case 1: case 3: case 5: sz = 2u * a->size; break;   /* S1, SF, S32K */
++            case 4: case 7: case 6: sz = 4u; break;              /* UB, UB256, CMP */
++            default: sz = 4u * a->size; break;                   /* F */
++            }
++            stride += sz;
++        }
++        const u32 nverts = stride ? s_inline_n / stride : 0;
++        { static int _n = 0; if (PS3_LOG_FIRST(_n, 12) || getenv("INLINE_DBG"))
++            fprintf(stderr, "[RSX] INLINE_ARRAY prim=%u bytes=%u stride=%u -> %u verts (fp=0x%X surf=0x%X)\n",
++                    state->primitive_type, s_inline_n, stride, nverts, state->shader_program,
++                    state->surface_color_offset[0]); }
++        if (nverts && s_backend && s_backend->draw_arrays) {
++            state->inline_buf = s_inline;
++            state->inline_stride = stride;
++            state->inline_active = 1;
++            s_backend->draw_arrays(s_backend->userdata, state->primitive_type, 0, nverts);
++            state->inline_active = 0;
++        }
++        s_inline_n = 0;
++        state->in_begin_end = 0;
++        return 0;
++    }
+     if (method == NV4097_SET_BEGIN_END) {
+         if (data != 0) {
++            s_inline_n = 0;
+             state->primitive_type = data;
+             state->in_begin_end = 1;
+             state->begin_epoch++;
+diff --git a/libs/video/rsx_commands.h b/libs/video/rsx_commands.h
+index 246ca166..a44d955a 100644
+--- a/libs/video/rsx_commands.h
++++ b/libs/video/rsx_commands.h
+@@ -101,6 +101,7 @@ extern "C" {
+ 
+ /* Draw commands */
+ #define NV4097_SET_BEGIN_END                    0x00001808
++#define NV4097_INLINE_ARRAY                     0x00001818
+ #define NV4097_DRAW_ARRAYS                     0x00001814
+ #define NV4097_SET_INDEX_ARRAY_ADDRESS         0x0000181C
+ #define NV4097_SET_INDEX_ARRAY_DMA             0x00001820
+@@ -395,6 +396,16 @@ typedef struct rsx_state {
+     int stencil_dirty;
+     int texture_dirty;
+     int vertex_dirty;
++
++    /* NV4097_INLINE_ARRAY (0x1818): vertex data pushed into the command stream
++     * between BEGIN_END(prim) and BEGIN_END(0). While a draw of it is being
++     * recorded, rsx_fetch_attrib reads every enabled attribute from this
++     * big-endian buffer instead of guest memory: vertex vi, attribute i at
++     * inline_buf + vi * inline_stride + inline_attr_off[i]. */
++    int        inline_active;
++    const u8*  inline_buf;
++    u32        inline_stride;
++    u32        inline_attr_off[16];
+ } rsx_state;
+ 
+ /* ---------------------------------------------------------------------------
+diff --git a/libs/video/rsx_vertex_fetch.c b/libs/video/rsx_vertex_fetch.c
+index 7d08c22b..3a4d56fb 100644
+--- a/libs/video/rsx_vertex_fetch.c
++++ b/libs/video/rsx_vertex_fetch.c
+@@ -39,6 +39,14 @@ void rsx_fetch_attrib(const rsx_state* st, int idx, u32 vi, float out[4])
+     out[3] = st->vertex_data4f[idx][3];
+ 
+     const rsx_vertex_attrib* a = &st->vertex_attribs[idx];
++    /* NV4097_INLINE_ARRAY draw: the attribute comes from the inline vertex
++     * stream (interleaved, enabled attributes in index order), not memory. */
++    const u8* p;
++    if (st->inline_active) {
++        if (!a->size || !st->inline_buf) return;
++        p = st->inline_buf + (size_t)vi * st->inline_stride + st->inline_attr_off[idx];
++        goto decode;
++    }
+     if (!a->enabled || a->stride == 0 || !vm_base) return;
+ 
+     /* Vertex frequency divisor (instancing). An ordinary array
+@@ -72,10 +80,11 @@ void rsx_fetch_attrib(const rsx_state* st, int idx, u32 vi, float out[4])
+      * collapsed to the origin, while non-indexed geometry whose arrays lie
+      * outside the shadowed pages drew fine. */
+     u32 off = (a->offset & 0x7FFFFFFFu) + ei * a->stride;
+-    const u8* p = vm_base + ((a->offset & 0x80000000u)
++    p = vm_base + ((a->offset & 0x80000000u)
+         ? cellGcmResolveLocated(0, off)   /* MAIN:  IO offset table          */
+         : cellGcmResolveLocated(1, off)); /* LOCAL: VRAM, never the IO table */
+ 
++decode:;
+     u32 n = a->size ? a->size : 4; if (n > 4) n = 4;
+     switch (a->type) {
+     case 2: /* CELL_GCM_VERTEX_F: float32 BE */

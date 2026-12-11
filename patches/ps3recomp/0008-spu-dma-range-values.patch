@@ -1,0 +1,31 @@
+diff --git a/runtime/spu/spu_dma.h b/runtime/spu/spu_dma.h
+index 8c4ccaa8..165cafce 100644
+--- a/runtime/spu/spu_dma.h
++++ b/runtime/spu/spu_dma.h
+@@ -226,10 +226,22 @@ static inline int mfc_do_transfer(spu_context* spu, uint32_t lsa, uint64_t ea,
+       if (s_lo == 1) { const char* e = getenv("SPU_DMA_RANGE"); s_lo = 0;
+           if (e) { char* d; s_lo = (uint32_t)strtoul(e, &d, 16); if (*d == '-') s_hi = (uint32_t)strtoul(d + 1, 0, 16); } }
+       if (s_hi && (uint32_t)ea < s_hi && (uint32_t)ea + size > s_lo) {
+-          static int _n = 0;
+-          if (PS3_LOG_FIRST(_n, 64))
+-              fprintf(stderr, "[dma-range] pc=0x%05X cmd=0x%X lsa=0x%05X ea=0x%08X size=%u\n",
+-                      (uint32_t)spu->pc & SPU_LS_MASK, cmd, lsa, (uint32_t)ea, size);
++          static long _n = 0, s_max = -1;
++          /* SPU_DMA_RANGE_MAX: how many to log (default 64). For PUTs, the
++           * first two words written are shown (what an SPU patches into a ring). */
++          if (s_max < 0) { const char* m = getenv("SPU_DMA_RANGE_MAX"); s_max = m ? atol(m) : 64; }
++          /* SPU_DMA_RANGE_SIZE=<n>: only transfers of exactly n bytes. */
++          static long s_only = -1;
++          if (s_only < 0) { const char* z = getenv("SPU_DMA_RANGE_SIZE"); s_only = z ? atol(z) : 0; }
++          if ((!s_only || (long)size == s_only) && _n++ < s_max) {
++              const uint8_t* q = spu->ls + (lsa & SPU_LS_MASK);
++              unsigned w0 = ((unsigned)q[0] << 24) | (q[1] << 16) | (q[2] << 8) | q[3];
++              unsigned w1 = size >= 8 ? (((unsigned)q[4] << 24) | (q[5] << 16) | (q[6] << 8) | q[7]) : 0;
++              extern unsigned long long ps3_ms_now(void);
++              fprintf(stderr, "[dma-range] t=%llu spu%u pc=0x%05X cmd=0x%X lsa=0x%05X ea=0x%08X size=%u w=%08X %08X\n",
++                      ps3_ms_now(), spu->spu_id & 7u, (uint32_t)spu->pc & SPU_LS_MASK, cmd, lsa, (uint32_t)ea, size,
++                      (cmd & 0xF0) == 0x20 ? w0 : 0, (cmd & 0xF0) == 0x20 ? w1 : 0);
++          }
+           /* ...and every 5 s, the bytes PUT into / GOT from the range. */
+           { static volatile long long s_put, s_get; static unsigned long long s_t0;
+             extern unsigned long long ps3_ms_now(void);

@@ -1,0 +1,42 @@
+# Inputs (BLUS31159)
+
+This project ships **no game data**. You need your own legally obtained copy of
+NCAA Football 14 (BLUS31159) and its official v1.02 title update. Everything game-derived
+(`inputs/`, `build/`, `run/`, captures, saves) is git-ignored.
+
+## PARAM.SFO
+
+| Where | CATEGORY | APP_VER | VERSION | PS3_SYSTEM_VER |
+|---|---|---|---|---|
+| Disc `PS3_GAME\PARAM.SFO` | DG (disc game) | 01.00 | 01.00 | 04.41 |
+| Update `PARAM.SFO` | GD (patch) | **01.02** | 01.00 | 04.20 |
+
+v1.02 is the latest official title update.
+
+## Executables (SHA-256)
+
+| File | Size | SHA-256 | Format |
+|---|---|---|---|
+| Disc `PS3_GAME\USRDIR\EBOOT.BIN` (v1.00) | 12,985,984 | `27fb330ac0134ed94ae3a7eb4f0096fc398e8752ed6d23ee41b32aa3cefe117a` | SELF, self_type 4 (APP), key rev 0x1C |
+| Update `USRDIR\EBOOT.BIN` (v1.02) | 12,971,120 | `5b7c8350b12d45f78e3a419e3e2f7ed587406412a4a45d334e1faca39c441ddb` | SELF, self_type 8 (NPDRM), key rev 0x1C |
+
+## Pinned binary
+
+The recomp is built against **the official v1.02 EBOOT**, decrypted to `inputs/EBOOT.ELF`:
+
+- 30,077,256 bytes, SHA-256 **`7e91ba62d99f61e5da2aa05c3cd8879ad85ceaf5d464e3c42cf082fc238ca2ec`**
+- NPD header: free license (type 3), content ID `UP0006-BLUS31159_00-NCAAFOOTBALL1400`, so no RAP is needed.
+- Layout: entry/OPD `0x1BD0E48`; LOAD RX `0x10000` (29,042,408 B); LOAD RW `0x1BD0000`
+  (filesz 962,916, memsz 1,642,824); three empty LOAD placeholders; TLS `0x1C6DCBC`;
+  PROC_PARAM `0x1BC2680`; PRX_PARAM `0x1BC26A8`.
+
+### Decrypting it yourself
+
+This repo does not handle keys. Use RPCS3:
+
+1. Copy the v1.02 update's `USRDIR\EBOOT.BIN` to `inputs\EBOOT_v102.BIN` (don't decrypt in place; RPCS3 writes next to the input).
+2. RPCS3 → **Utilities → Decrypt PS3 Binaries**, select that file.
+3. Rename the resulting `inputs\EBOOT_v102.elf` to `inputs\EBOOT.ELF` and check its SHA-256 matches the one above.
+
+Disc data must be **unmodified**; `python -I tools/inventory.py` hashes your folders
+(`NCAA14_DISC`, `NCAA14_GAME` env vars).

@@ -1,0 +1,17 @@
+diff --git a/runtime/ppu/ppu_fs.cpp b/runtime/ppu/ppu_fs.cpp
+index 37e37454..68149eee 100644
+--- a/runtime/ppu/ppu_fs.cpp
++++ b/runtime/ppu/ppu_fs.cpp
+@@ -515,8 +515,10 @@ static void cellFsRead(ppu_context* ctx)
+     { static int wfd = -2;
+       if (wfd == -2) { const char* e = ps3_env_once("PS3_FSLOG_READS"); wfd = e ? atoi(e) : -1; }
+       if (wfd >= 0 && fd == wfd)
+-          fprintf(stderr, "[fsread] fd=%d want=%llu got=%zu pos=%ld\n",
+-                  fd, (unsigned long long)nbytes, n, fpos_before); }
++          fprintf(stderr, "[fsread] fd=%d want=%llu got=%zu pos=%lld buf=0x%08X lr=0x%08X head=%02X%02X%02X%02X%02X%02X%02X%02X\n",
++                  fd, (unsigned long long)nbytes, n, (long long)(FS_TELL64(f) - (int64_t)n), buf, (uint32_t)ctx->lr,
++                  vm_base[buf], vm_base[buf+1], vm_base[buf+2], vm_base[buf+3],
++                  vm_base[buf+4], vm_base[buf+5], vm_base[buf+6], vm_base[buf+7]); }
+     if (ps3_env_once("PS3_FSLOG")) { static int _fd=0; if(PS3_LOG_FIRST(_fd, 20)) fprintf(stderr,"[FSDBG] fd=%d raw_nbytes=0x%llX clamped=0x%llX buf=0x%08X fpos_before=%ld n=%zu eof=%d err=%d\n", fd,(unsigned long long)raw_nbytes,(unsigned long long)nbytes,buf,fpos_before,n,feof(f),ferror(f)); }
+ #ifdef _WIN32
+     if (ps3_env_once("PS3_FSLOG") && buf==0 && raw_nbytes>0x10000) { static int _b=0; if(_b++<2){ void* fr[30]; unsigned short nn=RtlCaptureStackBackTrace(0,30,fr,0); uintptr_t mb=(uintptr_t)GetModuleHandleA(0); fprintf(stderr,"[FSBT] null-buf read caller rvas:"); for(unsigned short i=0;i<nn&&i<16;i++) fprintf(stderr," %llX",(unsigned long long)((uintptr_t)fr[i]-mb)); fprintf(stderr,"\n"); } }

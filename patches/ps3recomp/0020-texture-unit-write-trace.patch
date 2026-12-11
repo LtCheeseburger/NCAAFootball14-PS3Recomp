@@ -1,0 +1,23 @@
+diff --git a/libs/video/rsx_commands.c b/libs/video/rsx_commands.c
+--- a/libs/video/rsx_commands.c
++++ b/libs/video/rsx_commands.c
+@@ -213,6 +213,19 @@ static int process_texture_method(rsx_state* state, u32 method, u32 data)
+ 
+     rsx_texture_state* tex = &state->textures[unit];
+ 
++    /* RSX_TEXOFF_TRACE=<unit>: log each distinct (offset, size, format) a fragment texture unit
++     * is given, once, with the surface targets current at that first sighting. Unit 0 is rewritten
++     * on nearly every draw, so logging every write fills any cap long before gameplay. */
++    { static int want = -2, ns = 0; static u32 keys[8192];
++      if (want == -2) { const char* e = getenv("RSX_TEXOFF_TRACE"); want = e ? atoi(e) : -1; }
++      if (want == (int)unit && reg == 0x18) {
++          u32 k = tex->offset * 2654435761u ^ (data * 40503u) ^ tex->format; int hit = 0;
++          for (int q = 0; q < ns; q++) if (keys[q] == k) { hit = 1; break; }
++          if (!hit && ns < 8192) { keys[ns++] = k;
++              fprintf(stderr, "[TEXOFF] u%u off=0x%08X rect=%ux%u fmt=0x%08X (zeta=0x%X color0=0x%X)\n",
++                      unit, tex->offset, data >> 16, data & 0xFFFF, tex->format,
++                      state->surface_zeta_offset, state->surface_color_offset[0]); } } }
++
+     switch (reg) {
+     case 0x00: /* TEXTURE_OFFSET */
+         tex->offset = data & 0x7FFFFFFFu;   /* 31-bit offset; bit 31 is not an address bit */

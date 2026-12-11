@@ -1,0 +1,47 @@
+# Candidate upstream ps3recomp fixes
+
+## build_spu_workloads.py: KeyError with --merge-chunks and no --extra-funcs
+`tools/build_spu_workloads.py` line ~178 prints `extra_funcs[img]` inside the `if args.merge_chunks:` block, so any image without an `--extra-funcs` entry raises `KeyError`. Fix: `extra_funcs.get(img)`, or move the print under `if img in extra_funcs`. Hit 2026-11-19 lifting `EAExpressionSPU.elf`; workaround: run without `--merge-chunks`.
+
+## sys_semaphore: SYS_SEMAPHORE_MAX 256 is too small (patch 0001)
+`runtime/syscalls/sys_semaphore.h`. NCAA Football 14 backs every engine mutex with a kernel semaphore and has ~470 live by boot (RPCS3 log: 1,130 `sys_semaphore_create` calls per session). Create #257 returned `CELL_EAGAIN`, and the EA job-manager thread (`func_005599CC`) then waited on semaphore id 0 forever. Raised to 8192 to match `SYS_MUTEX_MAX` / `SYS_COND_MAX`. Carried as `patches/ps3recomp/0001-sys_semaphore-raise-table-limit-to-8192.patch` and applied by `tools/apply_patches.py` from `tools/build_game.bat`.
+Related diagnostics nit: the `[sem] create` log is capped at the first 48 creates (`PS3_LOG_FIRST(_n, 48)`), which made this look like "the create never ran". `PS3_SCTRACE=fail` is what showed the EAGAIN.
+
+## lv2 SPU threads: spu_num is a label, not a slot (patch 0002)
+`runtime/syscalls/lv2_register.c`, `sys_spu_thread_initialize`. It stored the thread at `g->thread_indices[thread_num]`, but every reader (`group_start`, `join`, `terminate`, …) walks `thread_indices[0 .. num_threads-1]`. lv2/RPCS3 store a group's threads densely in initialisation order and map the label to that slot (`threads[inited]`, `threads_map[spu_num]`, spu_num < 256). NCAA Football 14 creates five 1-thread groups whose threads are labelled 0..4, so groups 2–5 ("Render-Ant-Sim-Comp-Movie 2/5..5/5") reported `none spawned` and 4 of 5 render SPUs never ran. Fix: use the label's own slot when it is in range and free (identical for titles labelling 0..n-1), else the first free slot; EBUSY when the group is full.
+
+## spu: name the source of a stop synthesised at an unaligned pc (patch 0003, diagnostic)
+`runtime/spu/spu_channels.c`. A "synthesised stop" at a pc no code names (e.g. LS 0x53) is a bad computed branch, not an exit. Print the dispatch PC ring and r0/r3/r4/r10/r79/r90 there, as the unlifted-branch guard already does. It identified NCAA 14's bug in one run (r10 = 0x40800053, an instruction word, called from EAExpression's CRT ctor loop while the base image's stale lifted code ran over a newly loaded job).
+
+## sceNpTrophy: PS3_TROPHY_INSTALLED opt-in (patch 0004)
+`libs/network/sceNpTrophy.c`. `GetRequiredDiskSpace` always reports 1 MB; real lv2/RPCS3 report 0 once installed. Opt-in env to report installed. A proper fix would persist "registered" in the trophy JSON store and answer 0 afterwards.
+
+## build_spu_workloads: auto-functions seeds functions in the zero gap between PT_LOADs
+An SPU ELF whose PT_LOADs are far apart (EA's job kernel: 0x80-0x230 and 0x3EF80-0x40000) is lifted over the whole span, and branch targets into the gap (where run-time-loaded jobs live) become lifted `stop 0x0` functions that shadow the real job code. Candidate fix: keep only seeds inside file-backed executable segments (see tools/lift_spu_elf_segments.py here), and/or don't register base-image entries for ranges a job overlay can replace.
+
+## D3D12: upload and expose texture mip chains (patch 0010)
+The backend allocated one mip and uploaded level 0 even when the guest bound seven levels. Upload every 2D/cube level with GetCopyableFootprints, use face*mip_count+level subresource indices, expose the full chain in SRVs, and apply CONTROL0 min/max LOD. Cache keys include mip count, and each level/face contributes to the checksum. Non-mip minification modes keep level 0. Volume uploads still use their existing single-level slice path.
+
+## Texture layout: linear mip pitch and compressed row padding (patch 0016)
+Linear mip chains retain the pitch register across levels (reference: local RPCS3 Common/TextureUtils.cpp constant-pitch layout). The shared helper previously applied it only at level 0 and ignored compressed pitch entirely. Preserve the source stride for each level, and copy only dst_row_bytes from compressed source rows so guest padding cannot overrun the smaller host row. Regression coverage: tools/rsxcap/test_mip_layout.c, plus the upstream texture-layout suite.
+
+## SPU high-LS interpreter handoff (patch 0017)
+The non-policy high-LS runtime-code fallback returned to its host caller whenever the interpreter reached any lifted entry. Queue a live lifted continuation through the trampoline and preserve the owning drain return boundary, as the SMC adapter already does. The real-runtime Windows regression runner in tools/test_spu_runtime_handoff.py passes normal and high-LS top/nested transitions; the pre-fix source fails the high-LS top case. Also includes an opt-in per-SPU DMA-context snapshot to diagnose the zero input to EA's texture encoder.
+
+## D3D12 NV3089 readback to guest memory (patches 0007/0010)
+NCAA copies GPU-rendered texture staging surfaces into main RAM for SPU DXT encoding. The legacy D3D12 backend only held those pixels on the host GPU; the CPU copy read zeros, so the SPUs encoded black textures. Flush pending source draws and read matching RGBA8 surface rectangles to guest ARGB bytes before local-to-main blits publish completion. This path is distinct from the newer rsx_draw_engine guest_read callback, which was already wired into NV3089.
+
+## SPU residency capacity (patch 0005, extended to 64 slots)
+The Sound SPU exhausts 16 simultaneously resident plugin mappings. After image 328 (yshiftssb) was evicted, calls to its already-lifted canonical entries 0x1890/0x1958 fell through to interpretation and the Sound SPU eventually faulted. Allow 64 mappings; the real-runtime regression now verifies that 52 disjoint plugin placements retain their lifted entries and correct relocation deltas. The patch filename retains its original `slots-16` name.
+
+## Presented-frame FPS accounting (patch 0010)
+render_frame runs for both presents and unpresented mid-frame flushes. Counting all calls as FPS overstates gameplay performance. PERF now reports batches/s; the titlebar and `[FPS]` report successful swap-chain presents per wall-clock interval. Use this metric for the gameplay/menu target.
+
+## PIC SPU call-return placement (patch 0018)
+Generated relocatable BRSL/BISL calls saved the caller's relocation delta, but computed their drain return boundary from the live delta after the callee ran. A cross-plugin call can change that delta, making the drain wait for an address in the callee's placement. Use saved `_rd` for the return boundary. tools/test_spu_pic_return.py executes two freshly lifted modules at different LS placements against the real runtime; the pre-fix lifter fails its observed return-boundary assertion and the corrected lifter passes. Existing PIC output must be regenerated for this fix to take effect.
+
+## cellSearch offline media completion (patch 0019)
+Implements Initialize, Finalize, StartContentSearch, and End for an empty offline XMB user-media library. Completion events 1/2/5 are queued from the sysutil poll with the PS3 callback ABI; content result parameters use the existing thread-safe guest heap and big-endian stores. The current implementation permits one retained search handle at a time. The NCAA initialization wait previously received success from an unresolved-import stub but never received event 1. CPU lifecycle/deferred-ABI regression: `tools/test_cell_search.py`. Two minimized runtime runs verify initialization/search/finalization callbacks and progression into active gameplay. This does not establish perceptually correct game audio.
+
+## D3D12 texture gamma and expansion inputs (patch 0010)
+The legacy backend passed zero color masks to the shared fragment decompiler. NCAA gameplay capture 62 requests RGB gamma decoding on many textures (ADDRESS 70710101/70710303; derived mask 7). Derive per-unit masks using rsx_texture_gamma_mask/expand_mask, restrict them to shader-referenced fetches, pass them through the buffered volume-capable decompiler, and key/hash/compare/store both arrays with the PSO. RSX_TEXTURE_COLOR=0 provides an A/B diagnostic. This corrects missing semantics; it does not repair all remaining model/UI defects. Run 63's actual compiled HLSL dumps include gamma helpers, with no observed compiler failure/device loss.

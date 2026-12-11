@@ -1,0 +1,69 @@
+diff --git a/runtime/spu/spu_channels.c b/runtime/spu/spu_channels.c
+index 09d72d7..a5c9a82 100644
+--- a/runtime/spu/spu_channels.c
++++ b/runtime/spu/spu_channels.c
+@@ -1756,7 +1756,7 @@ static spu_lifted_fn spu_lifted_lookup_full(const spu_context* ctx, uint32_t lsa
+      * resolution and the first two usually miss, which is exactly the case a
+      * generation-keyed memo answers without walking the hash chain again. */
+     if (!ctx) return (spu_lifted_fn)spu_lookup_memoized(lsa, 0);
+-    for (unsigned slot = 0; slot < 4; ++slot)
++    for (unsigned slot = 0; slot < SPU_RESIDENT_CODE_SLOTS; ++slot)
+         if (ctx->resident_code[slot].image_id &&
+             lsa >= ctx->resident_code[slot].lsa &&
+             lsa - ctx->resident_code[slot].lsa < ctx->resident_code[slot].size) {
+@@ -2208,7 +2208,7 @@ void spu_overlay_note_get(spu_context* ctx, uint32_t ea, const uint8_t* ls, uint
+ {
+     uint32_t lsa = (uint32_t)(ls - ctx->ls);
+     spu_ovl_dump(ctx, ea, lsa, ls, size);
+-    for (unsigned slot = 0; slot < 4; ++slot) {
++    for (unsigned slot = 0; slot < SPU_RESIDENT_CODE_SLOTS; ++slot) {
+         if (!ctx->resident_code[slot].image_id) continue;
+         uint32_t base = ctx->resident_code[slot].lsa;
+         uint32_t end = base + ctx->resident_code[slot].size;
+@@ -2238,7 +2238,7 @@ void spu_overlay_note_get(spu_context* ctx, uint32_t ea, const uint8_t* ls, uint
+                 if (lsa + o->span > SPU_LS_SIZE) return;
+                 /* Verified code was lifted for one load address. */
+                 if (o->code && lsa != o->load_lsa) continue;
+-                for (unsigned slot = 0; slot < 4; ++slot) {
++                for (unsigned slot = 0; slot < SPU_RESIDENT_CODE_SLOTS; ++slot) {
+                     /* A relocatable image takes over its own previous placement's slot: each load
+                      * lands somewhere new, and stale copies would fill the slots. */
+                     if (ctx->resident_code[slot].image_id && ctx->resident_code[slot].lsa != lsa &&
+diff --git a/runtime/spu/spu_context.h b/runtime/spu/spu_context.h
+index 400b2ba..cad709d 100644
+--- a/runtime/spu/spu_context.h
++++ b/runtime/spu/spu_context.h
+@@ -10,6 +10,11 @@
+ #ifndef SPU_CONTEXT_H
+ #define SPU_CONTEXT_H
+ 
++#ifndef SPU_RESIDENT_CODE_SLOTS
++/* Concurrently resident relocatable/bounded code images per SPU (NCAA14: AudioCore
++ * exhausts 16 slots with simultaneously resident Sound graph plugins). */
++#define SPU_RESIDENT_CODE_SLOTS 64u
++#endif
+ #include "../../include/ps3emu/ps3types.h"
+ #include "../../include/ps3emu/log_first.h"
+ #include <stdint.h>
+@@ -306,7 +311,7 @@ typedef struct spu_context {
+          * (spu_overlay_register_region_reloc): its functions are registered at
+          * canon + offset, wherever the title placed this copy. 0 = ordinary placed lift. */
+         uint32_t canon;
+-    } resident_code[4];
++    } resident_code[SPU_RESIDENT_CODE_SLOTS];
+     /* Placement minus canonical base of the relocatable code running now (spu_lifter.py
+      * --reloc): lifted relocatable code adds it to every address it derives from its own
+      * pc. Set by the dispatcher on entry into such code; only that code reads it. */
+diff --git a/runtime/spu/spu_interp.c b/runtime/spu/spu_interp.c
+index 6d63141..ddb2869 100644
+--- a/runtime/spu/spu_interp.c
++++ b/runtime/spu/spu_interp.c
+@@ -433,7 +433,7 @@ uint32_t spu_interp_run_until(spu_context* ctx, uint32_t start_lsa, uint32_t sto
+         /* Credit an entry inside a resident code region to the image that
+          * owns it, so the list names the lift that's missing the entry. */
+         uint32_t pc = start_lsa & 0x3FFFC, key = pc; int owner = ctx->image_id;
+-        for (unsigned s = 0; s < 4; ++s)
++        for (unsigned s = 0; s < SPU_RESIDENT_CODE_SLOTS; ++s)
+             if (ctx->resident_code[s].image_id && pc >= ctx->resident_code[s].lsa &&
+                 pc - ctx->resident_code[s].lsa < ctx->resident_code[s].size) {
+                 owner = ctx->resident_code[s].image_id;

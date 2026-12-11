@@ -1,0 +1,36 @@
+diff --git a/runtime/spu/spu_channels.c b/runtime/spu/spu_channels.c
+index 4cf4d486..a9a9e65b 100644
+--- a/runtime/spu/spu_channels.c
++++ b/runtime/spu/spu_channels.c
+@@ -658,6 +658,31 @@ static int spu_mfc_atomic(spu_context* ctx, uint32_t cmd)
+         return 1;
+     }
+ 
++    /* SPU_ATOM_RANGE=<lo>-<hi> (hex): for every PUTLLC/PUTLLUC into the range,
++     * log the words the SPU is changing (LS line vs memory), after
++     * SPU_ATOM_RANGE_AFTER_MS. Which SPU writes which field of a pooled
++     * record (job completion flags, list links). */
++    extern unsigned long long ps3_ms_now(void);
++    { static int s_ar = -1; static uint32_t s_arlo, s_arhi; static unsigned long long s_ar_t0, s_ar_after;
++      if (s_ar < 0) { const char* e = getenv("SPU_ATOM_RANGE"); s_ar = 0;
++          if (e) { char* d; s_arlo = (uint32_t)strtoul(e, &d, 16); if (*d == '-') { s_arhi = (uint32_t)strtoul(d + 1, 0, 16); s_ar = 1; } }
++          const char* a = getenv("SPU_ATOM_RANGE_AFTER_MS"); s_ar_after = a ? strtoull(a, 0, 10) : 0;
++          s_ar_t0 = GetTickCount64(); }
++      /* SPU_ATOM_RANGE_ON_HANDOFF=1: only after the GCM walker's first window
++       * hand-off (g_gcm_handoff_seen, cellGcmSys.c). */
++      static int s_ar_ho = -1; extern volatile int g_gcm_handoff_seen;
++      if (s_ar_ho < 0) { const char* h = getenv("SPU_ATOM_RANGE_ON_HANDOFF"); s_ar_ho = h && h[0] == '1'; }
++      if (s_ar && cmd != MFC_GETLLAR_CMD && ea >= (s_arlo & ~127u) && ea < s_arhi &&
++          GetTickCount64() - s_ar_t0 >= s_ar_after && (!s_ar_ho || g_gcm_handoff_seen)) {
++          char buf[768]; int p = snprintf(buf, sizeof buf, "[atom-range] t=%llu spu=%u cmd=0x%X pc=0x%05X ea=0x%08X:",
++                                          ps3_ms_now(), ctx->spu_id & 7u, cmd, (uint32_t)ctx->pc & SPU_LS_MASK, ea);
++          for (int o = 0; o < 128 && p < (int)sizeof buf - 40; o += 4)
++              if (memcmp(ls + o, mem + o, 4))
++                  p += snprintf(buf + p, sizeof buf - p, " +%02X:%02X%02X%02X%02X->%02X%02X%02X%02X", o,
++                                mem[o], mem[o+1], mem[o+2], mem[o+3], ls[o], ls[o+1], ls[o+2], ls[o+3]);
++          fprintf(stderr, "%s\n", buf);
++      } }
++
+     /* SPU_ATOM_EA=<hex>: log every lock-line atomic touching that EA`s 128B line.
+      * SPU_ATOM_FULL=1 additionally dumps 32 bytes of the line before and after.
+      *

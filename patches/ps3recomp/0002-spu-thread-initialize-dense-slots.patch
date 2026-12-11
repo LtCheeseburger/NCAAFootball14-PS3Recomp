@@ -1,0 +1,40 @@
+diff --git a/runtime/syscalls/lv2_register.c b/runtime/syscalls/lv2_register.c
+index e5be07d6..b6e22fa2 100644
+--- a/runtime/syscalls/lv2_register.c
++++ b/runtime/syscalls/lv2_register.c
+@@ -654,8 +654,33 @@ static int64_t sys_spu_thread_initialize_handler(ppu_context* ctx)
+         fflush(stderr);
+     }
+ 
+-    if (thread_num < 8)
+-        g->thread_indices[thread_num] = (uint32_t)(t - s_spu_threads);
++    /* thread_num (spu_num) is the thread's LABEL within the group, not its slot:
++     * lv2 stores a group's threads densely in initialisation order and maps the
++     * label to that slot (RPCS3: threads[inited], threads_map[spu_num]). Every
++     * reader here walks thread_indices[0 .. num_threads-1], so a label that is
++     * >= num_threads used to land outside that range and the thread never ran.
++     * NCAA Football 14 creates five 1-thread groups and labels their threads
++     * 0..4 ("Render-Ant-Sim-Comp-Movie 1/5".."5/5"): groups 2-5 started nothing.
++     * Keep the label's own slot when it is in range and free (unchanged for
++     * titles that label 0..n-1), otherwise take the first free slot. */
++    {
++        uint32_t slot = MAX_SPU_THREADS;
++        const uint32_t n = g->num_threads < 8 ? g->num_threads : 8;
++        if (thread_num < n && g->thread_indices[thread_num] == MAX_SPU_THREADS)
++            slot = thread_num;
++        else
++            for (uint32_t k = 0; k < n; k++)
++                if (g->thread_indices[k] == MAX_SPU_THREADS) { slot = k; break; }
++        if (slot == MAX_SPU_THREADS) {
++            t->in_use = 0;   /* release the thread entry spu_alloc_thread handed out */
++            fprintf(stderr, "[SPU] thread_init: group 0x%X already has %u thread(s) -> EBUSY\n",
++                    group_id, n);
++            fflush(stderr);
++            ctx->gpr[3] = (uint64_t)(int64_t)(int32_t)CELL_EBUSY;
++            return (int64_t)ctx->gpr[3];
++        }
++        g->thread_indices[slot] = (uint32_t)(t - s_spu_threads);
++    }
+ 
+     /* EXPERIMENT (YDKJ_SPUREADY): the lifted libsre cellSpursInitialize busy-polls the
+      * SPU-thread descriptor field at img_ea+0x38 (e.g. 0x101671A8) for a non-zero

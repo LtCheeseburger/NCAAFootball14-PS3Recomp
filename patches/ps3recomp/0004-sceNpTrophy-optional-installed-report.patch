@@ -1,0 +1,21 @@
+diff --git a/libs/network/sceNpTrophy.c b/libs/network/sceNpTrophy.c
+index d956e6dd..944921d8 100644
+--- a/libs/network/sceNpTrophy.c
++++ b/libs/network/sceNpTrophy.c
+@@ -383,6 +383,16 @@ s32 sceNpTrophyGetRequiredDiskSpace(SceNpTrophyContext context,
+      * (sub_379EC0: errB = budget - usedKB - reqSpaceKB); a garbage 2^44 makes
+      * errB underflow negative -> cellGame GameData check returns ERROR-B ->
+      * boot bails. (Same LE-write class as the cellUserInfo fix.) */
++    /* PS3_TROPHY_INSTALLED=1: report the trophy set as already installed
++     * (reqSpace 0), which is what real lv2/RPCS3 return once the title has
++     * registered it. Titles branch on this at boot (first-run flow vs normal). */
++    { static int inst = -1;
++      if (inst < 0) { const char* e = getenv("PS3_TROPHY_INSTALLED"); inst = (e && *e && *e != '0') ? 1 : 0; }
++      if (inst) {
++          *reqSpace = 0;
++          printf("[sceNpTrophy] GetRequiredDiskSpace(ctx=%d) -> 0 (installed)\n", context);
++          return CELL_OK;
++      } }
+     *reqSpace = ps3_bswap64((u64)(1024 * 1024)); /* 1 MB, big-endian */
+     printf("[sceNpTrophy] GetRequiredDiskSpace(ctx=%d) -> 1MB\n", context);
+     return CELL_OK;

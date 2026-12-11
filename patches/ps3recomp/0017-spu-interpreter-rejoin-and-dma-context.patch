@@ -1,0 +1,77 @@
+--- a/runtime/spu/spu_channels.c
++++ b/runtime/spu/spu_channels.c
+@@ -1037,6 +1037,53 @@
+          * not the plain GET/PUT the DMA engine would do. */
+         if (channel == MFC_Cmd && spu_mfc_atomic(ctx, v))
+             return;
++        /* Opt-in producer snapshot: one direct PUT per SPU in an EA range.
++         * Lives here rather than in the inline DMA header so diagnostics do not
++         * require rebuilding every lifted SPU module. Dumps remain local. */
++        if (channel == MFC_Cmd && (v & 0xF0u) == 0x20u) {
++            static SPU_THREAD_LOCAL int configured;
++            static SPU_THREAD_LOCAL uint32_t lo, hi;
++            static unsigned seen;
++            if (!configured) {
++                configured = 1;
++                const char* range = getenv("SPU_DMA_CONTEXT");
++                if (range) { char* end; lo = (uint32_t)strtoul(range, &end, 16);
++                    if (*end == '-') hi = (uint32_t)strtoul(end + 1, NULL, 16); }
++            }
++            if (hi && !ctx->mfc_eah && ctx->mfc_eal < hi &&
++                (uint64_t)ctx->mfc_eal + ctx->mfc_size > lo &&
++                !(__atomic_fetch_or(&seen, 1u << (ctx->spu_id & 7u), __ATOMIC_RELAXED) &
++                  (1u << (ctx->spu_id & 7u)))) {
++                char msg[4096]; size_t at = 0;
++                at += snprintf(msg + at, sizeof(msg) - at,
++                    "[dma-context] spu%u img=%d ovl=%d pc=%05X lr=%05X delta=%d "
++                    "cmd=%02X ea=%08X lsa=%05X size=%u\n",
++                    ctx->spu_id & 7u, ctx->image_id, ctx->resident_ovl, ctx->pc,
++                    ctx->gpr[0]._u32[0], ctx->reloc_delta, v, ctx->mfc_eal,
++                    ctx->mfc_lsa, ctx->mfc_size);
++                for (unsigned r = 0; r < 16; r++)
++                    at += snprintf(msg + at, sizeof(msg) - at, " r%u=%08X", r, ctx->gpr[r]._u32[0]);
++                at += snprintf(msg + at, sizeof(msg) - at, "\n");
++                for (unsigned r = 0; r < SPU_RESIDENT_CODE_SLOTS; r++)
++                    if (ctx->resident_code[r].image_id)
++                        at += snprintf(msg + at, sizeof(msg) - at,
++                            " region img=%d ls=%05X size=%X ea=%08X canon=%05X\n",
++                            ctx->resident_code[r].image_id, ctx->resident_code[r].lsa,
++                            ctx->resident_code[r].size, ctx->resident_code[r].source_ea,
++                            ctx->resident_code[r].canon);
++                fwrite(msg, 1, at, stderr);
++                const char* dir = getenv("SPU_DMA_CONTEXT_DIR");
++                if (dir && *dir) {
++                    char path[768];
++                    snprintf(path, sizeof(path), "%s/spu%u_ls.bin", dir, ctx->spu_id & 7u);
++                    FILE* dump = fopen(path, "wb");
++                    if (dump) { fwrite(ctx->ls, 1, SPU_LS_SIZE, dump); fclose(dump); }
++                    snprintf(path, sizeof(path), "%s/spu%u_regs.bin", dir, ctx->spu_id & 7u);
++                    dump = fopen(path, "wb");
++                    if (dump) { fwrite(ctx->gpr, 1, sizeof(ctx->gpr), dump); fclose(dump); }
++                }
++            }
++        }
+         mfc_channel_write(mfc_for(ctx), ctx, channel, v);
+         /* MFC tag-status-update EVENT producer (channel-stall milestone). Our
+          * DMA completes synchronously, so the instant the program arms tag
+@@ -3059,7 +3106,19 @@
+               if (PS3_LOG_FIRST(_n, 8))
+                   fprintf(stderr, "[spu] img=%d interpreting unlifted LS 0x%05X "
+                           "(runtime-loaded code)\n", ctx->image_id, p);
+-              spu_interp_run(ctx, p);
++              /* The interpreter returns at any lifted entry, including a
++               * callee inside the plugin. Resume that entry through the drain
++               * trampoline; returning to the host caller here skips guest work.
++               * Only the owning drain's return PC is a real host return. */
++              static int rejoin = -1;
++              if (rejoin < 0) { const char* e = getenv("SPU_INTERP_REJOIN"); rejoin = e ? atoi(e) : 1; }
++              if (!rejoin) { spu_interp_run(ctx, p); return; } /* diagnostic A/B */
++              const uint32_t return_pc = ctx->drain_ret_pc;
++              spu_interp_run_until(ctx, p, return_pc);
++              if (ctx->image_id >= 0 && (ctx->status & SPU_STATUS_RUNNING) &&
++                  (!return_pc || (ctx->pc & SPU_LS_MASK) != return_pc) &&
++                  spu_lifted_lookup(ctx, ctx->pc))
++                  g_spu_trampoline_fn = spu_indirect_branch;
+               return;
+           } }
+         spu_halt(ctx);

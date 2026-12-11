@@ -1,0 +1,39 @@
+# Never commit game binaries, assets, keys, firmware, decrypted ELFs
+inputs/
+build/
+*.ELF
+*.elf
+*.BIN
+*.bin
+*.SELF
+*.self
+*.sprx
+*.prx
+*.ast
+*.og
+*.edat
+*.sdat
+*.rap
+*.PUP
+*.SFO
+*.log
+# local tooling
+.vs/
+out/
+__pycache__/
+run/
+# game-derived output: saves, screenshots, frame/RSX captures
+gamedata/
+rsxcap/
+frame_*.bmp
+*.bmp
+*.png
+*.rdc
+*.dds
+# save-data / PS3 system files
+*.PFD
+*.SFO
+HED-DATA
+USR-DATA
+# local-only: unreleased mod tooling, personal notes
+private/

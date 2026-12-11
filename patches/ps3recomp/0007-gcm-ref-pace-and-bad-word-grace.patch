@@ -1,0 +1,531 @@
+diff --git a/libs/video/cellGcmSys.c b/libs/video/cellGcmSys.c
+index f073f327..1eb8ce65 100644
+--- a/libs/video/cellGcmSys.c
++++ b/libs/video/cellGcmSys.c
+@@ -276,6 +276,8 @@ static int gcm_flipcb_on_tick_only(void)
+ 
+ static u32 s_vblank_handler_opd   = 0;
+ static u32 s_user_handler_opd     = 0;
++#define GCM_UCQ_LEN 1024u   /* queued user commands (cellGcmQueueUserCommand -> pump) */
++static u32 s_ucq[GCM_UCQ_LEN]; static volatile u32 s_ucq_head, s_ucq_tail;
+ static u32 s_second_v_handler_opd = 0;
+ /* YDKJ_HANDLERFIX: the handler OPD's code word (*(opd)) gets clobbered to 0 by a
+  * mislifted store, so g_ps3_guest_caller reads code=0 -> "not registered" and the
+@@ -969,6 +971,13 @@ void ppu_gcm_pump(void)
+     if (!GCM_PUMP_TRY_ENTER()) return;
+     long p = (long)GCM_PENDING_TAKE();
+     u64 user = GCM_USER_PENDING_TAKE();
++    /* Every queued user command, in order (see cellGcmQueueUserCommand). The
++     * single pending word above only carries the latest one. */
++    u32 ucq[GCM_UCQ_LEN]; unsigned ucn = 0;
++    while (s_ucq_head != s_ucq_tail && ucn < GCM_UCQ_LEN) {
++        ucq[ucn++] = s_ucq[s_ucq_head % GCM_UCQ_LEN];
++        s_ucq_head++;
++    }
+     /* GCM_PUMP_DBG=1: how often each guest handler is actually delivered. */
+     { static int d = -1; static unsigned nv, nf, calls;
+       if (d < 0) d = getenv("GCM_PUMP_DBG") ? 1 : 0;
+@@ -998,7 +1007,11 @@ void ppu_gcm_pump(void)
+             g_ps3_guest_caller(s_flip_handler_opd, 1, 0, 0, 0, 0, 0, 0, 0);
+         }
+     }
+-    if (user) {
++    if (ucn) {
++        for (unsigned k = 0; k < ucn; k++)
++            if (s_user_handler_opd && g_ps3_guest_caller)
++                g_ps3_guest_caller(s_user_handler_opd, (uint64_t)ucq[k], 0, 0, 0, 0, 0, 0, 0);
++    } else if (user) {
+         u32 cmd = (u32)user;
+         if (s_user_handler_opd && g_ps3_guest_caller)
+             g_ps3_guest_caller(s_user_handler_opd, (uint64_t)cmd, 0, 0, 0, 0, 0, 0, 0);
+@@ -1072,6 +1085,7 @@ unsigned long long ps3_ms_now(void)
+ static u32 s_sema_offset = 0;   /* NV406E semaphore offset (label window) */
+ static int s_sema_blocked_pass = 0;   /* this drain stopped on a semaphore acquire */
+ static int s_park_pass = 0;           /* this drain stopped on a self-JUMP park */
++static u32 s_kick_park_off, s_kick_park_w;   /* last park (offset+1) and its word */
+ static int s_report_hold_pass = 0;    /* this drain stopped on a held GET_REPORT */
+ /* The park the walker is waiting on (0 = none), the `put` it saw there, and
+  * since when it has stood with that put: the jump-park grace in the walker. */
+@@ -1105,6 +1119,9 @@ static unsigned long long gcm_park_grace_ms(void)
+ #define GCM_RECYCLE_MARGIN 0x20000u
+ static u32 gcm_ea2io(u32 ea);   /* defined with the wrap callback below */
+ static u32 s_fifo_getoff  = 0;
++volatile int g_gcm_handoff_seen = 0;   /* set at the first window hand-off (SPU_ATOM_RANGE_ON_HANDOFF) */
++#define GCM_HO_Q 32u   /* GCM_WINDOW_HANDOFF: pending segment hand-offs, in walk order */
++static u32 s_ho_from[GCM_HO_Q], s_ho_to[GCM_HO_Q]; static u32 s_ho_head, s_ho_tail;
+ /* Backward JUMPs the walker has taken. The ring recycle waits for this to move:
+  * it is the walker following the JUMP-to-begin the recycle wrote, i.e. having
+  * consumed the whole tail. g_gcm_fifo_drained_ea == begin cannot say that on its
+@@ -1208,13 +1225,23 @@ static inline u64 nv3089_origin(u32 p) { return (u64)p << 16; }
+  * rectangle into any engine surface after. 32-bit pixels only. */
+ static void nv3089_engine_read(u32 in_pitch, u32 out_w, u32 out_h)
+ {
+-    if (!rsx_draw_engine_enabled() || !out_w || !out_h) return;
++    if (!out_w || !out_h) return;
+     const u32 u0 = s_nv3089.in_uv & 0xFFFF, v0 = s_nv3089.in_uv >> 16;   /* 12.4 */
+     const u32 sx0 = (u32)(nv3089_origin(u0) >> 20), sy0 = (u32)(nv3089_origin(v0) >> 20);
+     const u32 sx1 = (u32)((nv3089_origin(u0) + (u64)(out_w - 1) * s_nv3089.ds_dx) >> 20);
+     const u32 sy1 = (u32)((nv3089_origin(v0) + (u64)(out_h - 1) * s_nv3089.dt_dy) >> 20);
+     if (sx1 < sx0 || sy1 < sy0) return;
+     const u32 loc = (s_nv3089.src_dma != 0xFEED0001u) ? RSX_LOCATION_LOCAL : RSX_LOCATION_MAIN;
++#ifdef _WIN32
++    /* The legacy D3D12 backend also owns GPU-only surfaces. Only main-memory
++     * destinations need synchronous CPU visibility (EA's SPU texture encoder). */
++    if (loc == RSX_LOCATION_LOCAL && s_gcm2d.dst_dma == 0xFEED0001u) {
++        extern void rsx_d3d12_guest_read(u32, u32, u32, u32);
++        rsx_d3d12_guest_read(s_nv3089.in_off + sy0 * in_pitch + sx0 * 4u,
++                            in_pitch, sx1 - sx0 + 1u, sy1 - sy0 + 1u);
++    }
++#endif
++    if (!rsx_draw_engine_enabled()) return;
+     rsx_draw_engine_guest_read(loc, s_nv3089.in_off + sy0 * in_pitch + sx0 * 4u, in_pitch,
+                                sx1 - sx0 + 1u, sy1 - sy0 + 1u);
+ }
+@@ -1610,6 +1637,14 @@ static void gcm_2d_method(u32 subch, u32 method, u32 data)
+                   printf("[GCM2D] inline write dst=0x%08X (off=0x%X dma=0x%X pt=%u,%u pitch=%u) = 0x%08X\n",
+                          base + py * dst_pitch + px * 4, s_gcm2d.dst_offset,
+                          s_gcm2d.dst_dma, px, py, dst_pitch, data); }
++            /* GCM_PUT_TRACE: also time-stamp inline writes after the hand-off
++             * (NCAA's GPU -> job-manager mailbox posts). */
++            { static long s_pt = -1, s_n = 0; extern volatile int g_gcm_handoff_seen;
++              if (s_pt < 0) { const char* e = getenv("GCM_PUT_TRACE"); s_pt = e ? atol(e) : 0; }
++              if (s_pt && g_gcm_handoff_seen && s_n++ < s_pt) {
++                  extern unsigned long long ps3_ms_now(void);
++                  fprintf(stderr, "[inline-trace] t=%llu dst=0x%08X = 0x%08X\n", ps3_ms_now(),
++                          base + py * dst_pitch + px * 4, data); } }
+             const u32 at = s_gcm2d.dst_offset + py * dst_pitch + px * 4;
+             if (gcm_rect_tiled(local, at, 4, 1)) {
+                 const u8 word[4] = { (u8)(data >> 24), (u8)(data >> 16), (u8)(data >> 8), (u8)data };
+@@ -2036,7 +2071,12 @@ void cellGcm_ref_on_poll(void)
+         return;
+     if (!s_freq.QuadPart) QueryPerformanceFrequency(&s_freq);
+     LARGE_INTEGER now; QueryPerformanceCounter(&now);
+-    LONGLONG min_gap = s_freq.QuadPart / 5000;          /* ~200us */
++    /* GCM_REF_PACE_US=<us>: minimum publication gap (default 200). A title that
++     * emits fences faster than 1/gap (NCAA 14 after its intro: ~6600/s) backs the
++     * queue up to GCM_REF_QLEN, and every cellGcmFinish then waits behind it. */
++    static LONGLONG s_gap_us = -1;
++    if (s_gap_us < 0) { const char* e = getenv("GCM_REF_PACE_US"); s_gap_us = e ? atoll(e) : 200; }
++    LONGLONG min_gap = s_freq.QuadPart * s_gap_us / 1000000;
+     int dry = 0;
+     if (now.QuadPart - s_last_pub >= min_gap) {
+         gcm_ref_publish_one();
+@@ -2173,6 +2213,16 @@ static void wprof_note_walker(void) {}
+ /* Host thread that last walked the FIFO, for PS3_SAMPLE_DRAIN. */
+ volatile unsigned long g_gcm_drain_tid;
+ 
++/* Has the title kicked the RSX since the walker stopped on a park? NCAA 14
++ * kicks by rewriting the park word, often with put == get, so put/get alone
++ * cannot tell the drain thread there is work. Called from the drain thread
++ * between passes. */
++int cellGcm_fifo_kick_pending(void)
++{
++    if (!s_kick_park_off || s_fifo_getoff != s_kick_park_off - 1u) return 0;
++    const u32 ea = gcm_io2ea(s_fifo_getoff);
++    return ea && vm_read32(ea) != s_kick_park_w;
++}
+ void cellGcm_rsx_process_fifo(void)
+ {
+     wprof_note_walker();
+@@ -2313,6 +2363,40 @@ static int gcm_report_hold(void)
+ /* The diagnostic switches below are tested on every drain pass, and GCM_RECDBG
+  * on every semaphore method. getenv walks the whole environment and showed in
+  * RSX-thread profiles, so each is read once and cached, like the other knobs. */
++/* GCM_OP_HIST=<n>: after the first window hand-off, count method headers per
++ * (subch, method) between `put` moves and print the top entries at each move
++ * (n dumps): what one frontend op's bytes are made of. */
++static int s_ophist_on = -1, s_ophist_flip = 0;
++static u32 s_ophist_rt = 0, s_ophist_rts[16], s_ophist_rtn[16]; static int s_ophist_nrt = 0;
++static u32 s_ophist_b[8 * 2048], s_ophist_d[8 * 2048];
++static u64 s_ophist_bytes = 0, s_ophist_other = 0;
++static void gcm_ophist_dump(u32 from, u32 to)
++{
++    if (s_ophist_on <= 0 || !s_ophist_bytes) return;
++    s_ophist_on--;
++    fprintf(stderr, "[op-hist] put %08X -> %08X: %llu method bytes, %llu jump/call/ret words since last move\n",
++            from, to, (unsigned long long)s_ophist_bytes, (unsigned long long)s_ophist_other);
++    { static const u32 keym[] = { 0x1808, 0x1814, 0x1824, 0x1818, 0x1D94, 0x0208, 0x0210, 0x0194, 0x1A00 };
++      fprintf(stderr, "[op-hist]   key:");
++      for (unsigned i = 0; i < sizeof keym / sizeof keym[0]; i++)
++          fprintf(stderr, " %04X=%u/%u", keym[i], s_ophist_b[keym[i] >> 2], s_ophist_d[keym[i] >> 2]);
++      fprintf(stderr, "\n"); }
++    fprintf(stderr, "[op-hist]   draws by colour offset:");
++    for (int j = 0; j < s_ophist_nrt; j++) fprintf(stderr, " %08X:%u", s_ophist_rts[j], s_ophist_rtn[j]);
++    fprintf(stderr, "\n"); s_ophist_nrt = 0;
++    for (int r = 0; r < 16; r++) {
++        u32 best = 0, bk = 0;
++        for (u32 k = 0; k < 8 * 2048; k++)
++            if (s_ophist_d[k] + s_ophist_b[k] > best) { best = s_ophist_d[k] + s_ophist_b[k]; bk = k; }
++        if (!best) break;
++        fprintf(stderr, "[op-hist]   subch %u m=0x%04X  %6u hdrs %8u dwords\n", bk >> 11, (bk & 2047u) << 2,
++                s_ophist_b[bk], s_ophist_d[bk]);
++        s_ophist_b[bk] = s_ophist_d[bk] = 0;
++    }
++    memset(s_ophist_b, 0, sizeof s_ophist_b); memset(s_ophist_d, 0, sizeof s_ophist_d);
++    s_ophist_bytes = s_ophist_other = 0;
++}
++
+ static void gcm_rsx_process_fifo_unlocked(void)
+ {
+     { static unsigned _n = 0; static unsigned long long _t0 = 0;
+@@ -2367,6 +2451,92 @@ static void gcm_rsx_process_fifo_unlocked(void)
+      * word that is not a command, and parks there forever. */
+     atomic_thread_fence(memory_order_acquire);
+ 
++    /* GCM_PUT_XDUMP=N: the first N times `put` crosses between IO windows (the
++     * 1 MB-granular mapping changes: e.g. the title's main ring -> a buffer in
++     * MapMainMemory space), dump the words at the previous `put` (the old write
++     * head), at the walker's `get`, and at the new `put`. */
++    { static int s_xd = -1; static u32 s_prev_put = 0xFFFFFFFFu;
++      if (s_xd < 0) { const char* e = getenv("GCM_PUT_XDUMP"); s_xd = e ? atoi(e) : 0; }
++      if (s_xd > 0 && s_prev_put != 0xFFFFFFFFu && put != s_prev_put &&
++          ((put >= 0x300000u) != (s_prev_put >= 0x300000u))) {
++          s_xd--;
++          const u32 at[3] = { s_prev_put, s_fifo_getoff, put };
++          static const char* nm[3] = { "old put", "get", "new put" };
++          fprintf(stderr, "[XDUMP] put %08X -> %08X, get=%08X\n", s_prev_put, put, s_fifo_getoff);
++          for (int p = 0; p < 3; p++) {
++              fprintf(stderr, "[XDUMP] -- %s io=%08X\n", nm[p], at[p]);
++              for (int k = -12; k < 12; k++) {
++                  u32 io = at[p] + (u32)(k * 4); u32 ea = gcm_io2ea(io);
++                  fprintf(stderr, "[XDUMP]   %+4d io=%08X w=%08X%s\n", k * 4, io,
++                          ea ? vm_read32(ea) : 0xDEADDEADu, k ? "" : "  <--");
++              }
++          }
++          fflush(stderr);
++      }
++      /* GCM_WINDOW_HANDOFF=1: a title that moves `put` into a new command
++       * segment without linking the old one to it. NCAA 14 after its intro:
++       * LoopRender repoints gCellGcmCurrentContext at a main-memory ring (another
++       * IO window), and that context's callback (0x01C3F7C8) keeps starting new
++       * segments at fresh positions in a circular buffer; no JUMP is written at
++       * any old write head (what follows it is the previous lap's leftovers), yet
++       * EA's SPU render jobs move with the context. When `put` moves and the
++       * current context's `begin` differs from what it was at the previous `put`
++       * (on the title's own context), or `put` changes IO window, queue: once the
++       * walker reaches the previous `put`, continue at the new `begin`. */
++      { static int s_ho_on = -1; static u32 s_begin_prev = 0, s_ctx_prev = 0;
++        static u32 s_ctx_seen = 0, s_ctx_first_begin = 0; static int s_first_on = -1;
++        if (s_ho_on < 0) { const char* e = getenv("GCM_WINDOW_HANDOFF"); s_ho_on = e && e[0] == '1';
++                           const char* f = getenv("GCM_HANDOFF_FIRST_BEGIN"); s_first_on = f && f[0] == '1'; }
++        /* GCM_HANDOFF_FIRST_BEGIN=1: remember the `begin` a newly installed
++         * context had when this drain first saw it. NCAA 14's first frontend
++         * segment (0x198C4C14, the frame prologue: vertex programs, state) is
++         * closed before `put` ever moves, so by then `begin` names segment 2. */
++        if (s_ho_on && s_gcm_ctx_out_ea) {
++            const u32 c0 = vm_read32(s_gcm_ctx_out_ea);
++            if (c0 && c0 != s_ctx_seen) { s_ctx_seen = c0; s_ctx_first_begin = vm_read32(c0 + 0x0); }
++        }
++        if (s_ho_on && s_gcm_ctx_out_ea && put != s_prev_put) {
++            const u32 c = vm_read32(s_gcm_ctx_out_ea);
++            u32 b = c ? vm_read32(c + 0x0) : 0;
++            if (s_first_on && c == s_ctx_seen && s_prev_put != 0xFFFFFFFFu &&
++                ((put >= 0x300000u) != (s_prev_put >= 0x300000u)) && s_ctx_first_begin)
++                b = s_ctx_first_begin;
++            const u32 iob = b ? gcm_ea2io(b) : 0xFFFFFFFFu;
++            const int win = s_prev_put != 0xFFFFFFFFu && ((put >= 0x300000u) != (s_prev_put >= 0x300000u));
++            /* GCM_HANDOFF_SEGMENTS=0: window hand-off only. NCAA's frontend
++             * segments are contiguous (each ends in RETURN, see
++             * GCM_RET_ORPHAN_NOP), so skipping from the old put to the new
++             * begin threw away commands written in between (mailbox posts). */
++            static int s_seg_on = -1;
++            if (s_seg_on < 0) { const char* e = getenv("GCM_HANDOFF_SEGMENTS"); s_seg_on = !(e && e[0] == '0'); }
++            const int seg = s_seg_on && c && c == s_ctx_prev && c != s_gcm_context_ea && b != s_begin_prev;
++            if ((win || seg) && s_prev_put != 0xFFFFFFFFu && iob != 0xFFFFFFFFu &&
++                ((iob >= 0x300000u) == (put >= 0x300000u)) && iob <= put && iob != s_prev_put &&
++                s_ho_tail - s_ho_head < GCM_HO_Q) {
++                { extern volatile int g_gcm_handoff_seen; if (win) g_gcm_handoff_seen = 1; }
++                s_ho_from[s_ho_tail % GCM_HO_Q] = s_prev_put;
++                s_ho_to[s_ho_tail % GCM_HO_Q] = iob;
++                s_ho_tail++;
++                static int n = 0;
++                if (PS3_LOG_FIRST(n, 12))
++                    fprintf(stderr, "[cellGcmSys] ring hand-off (%s): put %08X -> %08X; walker continues "
++                            "at begin io %08X after reaching %08X (get=%08X)\n", win ? "window" : "segment",
++                            s_prev_put, put, iob, s_prev_put, s_fifo_getoff);
++            }
++            s_ctx_prev = c; s_begin_prev = b;
++        } }
++      /* GCM_PUT_TRACE=<n>: after the first window hand-off, log (ms clock) each
++       * drain pass that sees `put` move, with the walker's get -- for timing the
++       * PPU flush -> walker leg of a round trip. */
++      { static long s_pt = -1, s_ptn = 0; extern volatile int g_gcm_handoff_seen;
++        if (s_pt < 0) { const char* e = getenv("GCM_PUT_TRACE"); s_pt = e ? atol(e) : 0; }
++        if (s_pt && g_gcm_handoff_seen && put != s_prev_put && s_ptn++ < s_pt) {
++            extern unsigned long long ps3_ms_now(void);
++            fprintf(stderr, "[put-trace] t=%llu put %08X -> %08X get=%08X\n", ps3_ms_now(), s_prev_put, put, s_fifo_getoff);
++        } }
++      { extern volatile int g_gcm_handoff_seen; if (g_gcm_handoff_seen && put != s_prev_put) gcm_ophist_dump(s_prev_put, put); }
++      s_prev_put = put; }
++
+     /* GCM_CTXDBG=1: which context the title is actually driving. Ours is written
+      * once at init; if the title repoints gCellGcmCurrentContext at a buffer of
+      * its own, every field below moves with it and the FIFO the runtime walks
+@@ -2389,6 +2559,7 @@ static void gcm_rsx_process_fifo_unlocked(void)
+     }
+ 
+     u32 start_off = s_fifo_getoff;
++    LARGE_INTEGER ps_t0; QueryPerformanceCounter(&ps_t0);
+     /* GCM_DRAINDBG: log one drain pass in GCM_DRAINDBG_EVERY (default 60). */
+     static int s_drain_every = -1;
+     if (s_drain_every < 0) { const char* e = getenv("GCM_DRAINDBG_EVERY");
+@@ -2451,6 +2622,11 @@ static void gcm_rsx_process_fifo_unlocked(void)
+      * catch up, and the reason is the whole diagnosis. */
+     const char* why = "caught-up";
+     while (s_fifo_getoff != put && budget-- > 0) {
++        if (s_ho_head != s_ho_tail && s_fifo_getoff == s_ho_from[s_ho_head % GCM_HO_Q]) {   /* GCM_WINDOW_HANDOFF */
++            s_fifo_getoff = s_ho_to[s_ho_head % GCM_HO_Q];
++            s_ho_head++;
++            continue;
++        }
+         u32 ea = gcm_io2ea(s_fifo_getoff);
+         if (!ea) {
+             /* get is sitting on an IO offset with no mapping -- the title
+@@ -2478,6 +2654,46 @@ static void gcm_rsx_process_fifo_unlocked(void)
+             break;
+         }
+         u32 w = vm_read32(ea);
++        /* GCM_NOP_RECHECK=<n>: a run of >= 3 zero words in a command stream is
++         * reserved space someone else fills (an SPU job patching in draws). For
++         * the first n runs walked, remember where they were and re-read them
++         * 1/10/100 ms later: filled late = a race with the walker; never = the
++         * producer is not running or writes elsewhere. */
++        { static int nr_on = -1; static long nr_left; static u32 run_start, run_len, prev_zero;
++          static struct { u32 io, ea, len; unsigned long long t; int stage; } nr[32]; static int nr_n;
++          if (nr_on < 0) { const char* e = getenv("GCM_NOP_RECHECK"); nr_left = e ? atol(e) : 0; nr_on = nr_left > 0; }
++          if (nr_on) {
++              extern unsigned long long ps3_ms_now(void);
++              const unsigned long long now = ps3_ms_now();
++              for (int k = 0; k < nr_n; k++) {
++                  static const unsigned dl[3] = { 1, 10, 100 };
++                  if (nr[k].stage < 3 && now - nr[k].t >= dl[nr[k].stage]) {
++                      fprintf(stderr, "[noprecheck] io=%08X len=%u +%ums:", nr[k].io, nr[k].len, dl[nr[k].stage]);
++                      for (u32 q = 0; q < nr[k].len + 2 && q < 10; q++) fprintf(stderr, " %08X", vm_read32(nr[k].ea + q * 4));
++                      fprintf(stderr, "\n"); nr[k].stage++; } }
++              if (w == 0) { if (!prev_zero) { run_start = s_fifo_getoff; run_len = 0; } run_len++; prev_zero = 1; }
++              else {
++                  if (prev_zero && run_len >= 3 && w == 0x000408E4u && nr_left > 0 && nr_n < 32) {
++                      const u32 rea = gcm_io2ea(run_start);
++                      if (rea) { nr[nr_n].io = run_start; nr[nr_n].ea = rea; nr[nr_n].len = run_len; nr[nr_n].t = now; nr[nr_n].stage = 0; nr_n++; nr_left--;
++                          fprintf(stderr, "[noprecheck] io=%08X len=%u walked as NOPs, next word %08X\n", run_start, run_len, w); } }
++                  prev_zero = 0; } } }
++        /* GCM_WORD_TRACE=<hex value>:<words>:<times>: when a walked word equals
++         * <value> (e.g. a surface offset), log the next <words> walked words with
++         * their IO offsets, <times> times -- what follows a surface bind. */
++        { static int wt_init = 0; static u32 wt_val; static long wt_len, wt_times, wt_left;
++          if (!wt_init) { wt_init = 1; const char* e = getenv("GCM_WORD_TRACE");
++              if (e) { char* q; wt_val = (u32)strtoul(e, &q, 16);
++                       wt_len = (*q == ':') ? strtol(q + 1, &q, 10) : 200;
++                       wt_times = (*q == ':') ? strtol(q + 1, &q, 10) : 2; } }
++          if (wt_left > 0) { wt_left--;
++              fprintf(stderr, "[wtrace] io=%08X w=%08X put=%08X\n", s_fifo_getoff, w, put); }
++          else if (wt_times > 0 && (w >> 29) == 0) {
++              const u32 m0 = w & 0x1FFCu, cnt = (w >> 18) & 0x7FFu, sc = (w >> 13) & 7u;
++              if (sc == 0 && m0 <= 0x0210u && 0x0210u < m0 + cnt * 4u) {
++                  const u32 dea = gcm_io2ea(s_fifo_getoff + 4u + (0x0210u - m0));
++                  if (dea && vm_read32(dea) == wt_val) { wt_times--; wt_left = wt_len;
++                      fprintf(stderr, "[wtrace] ---- colour offset %08X set at io=%08X ----\n", wt_val, s_fifo_getoff); } } } }
+         /* Only remember offsets BELOW put -- those are positions in the
+          * ring the title is writing. A park in another region is where the
+          * walker gave up, not how far it got through the ring. */
+@@ -2557,6 +2773,7 @@ static void gcm_rsx_process_fifo_unlocked(void)
+             extern s32 cellGcmSetFlipCommand(u32 bufferId);
+             s_fifo_getoff += 4;
+             gcm_fifo_flip_resets_state(&s_state);
++            if (s_ophist_flip) gcm_ophist_dump(w, s_fifo_getoff);   /* GCM_OP_HIST_FLIP: one histogram per frame */
+             /* Count the flip WORDS the title actually writes into the FIFO,
+              * separately from the presents that result. When a title stops
+              * appearing on screen the first question is which side stopped:
+@@ -2606,7 +2823,22 @@ static void gcm_rsx_process_fifo_unlocked(void)
+               if (_rd) fprintf(stderr, "[JMP] %08X -> %08X (put=%08X)\n",
+                                s_fifo_getoff, jump_tgt, put); }
+             { u32 tgt = jump_tgt;
+-              if (!gcm_io2ea(tgt)) { gcm_fifo_bad_branch("JUMP", tgt, w); gcm_fifo_dump_around(s_fifo_getoff); gcm_fifo_resync_why("unmapped-JUMP", &s_fifo_getoff, put); break; }
++              if (!gcm_io2ea(tgt)) {
++                  /* The word may be one the title has not written YET: NCAA 14 moves
++                   * `put` into its new frontend ring before it links the old ring's
++                   * write head to it, and a walker that resyncs on the stale word it
++                   * finds there throws the whole frame away (labels never advance,
++                   * the title waits on them forever). A real RSX polls `put` far more
++                   * slowly than this walker. Re-read the same word on later passes for
++                   * GCM_BAD_GRACE_MS (default 0: off) before giving up on it. */
++                  { static u32 s_bad_at = 0xFFFFFFFFu; static unsigned long long s_bad_t0 = 0;
++                    static long s_grace = -1; extern unsigned long long ps3_ms_now(void);
++                    if (s_grace < 0) { const char* e = getenv("GCM_BAD_GRACE_MS"); s_grace = e ? atol(e) : 0; }
++                    const unsigned long long now = ps3_ms_now();
++                    if (s_bad_at != s_fifo_getoff) { s_bad_at = s_fifo_getoff; s_bad_t0 = now; }
++                    if (now - s_bad_t0 < (unsigned long long)s_grace) { why = "bad-word-wait"; break; }
++                    s_bad_at = 0xFFFFFFFFu; }
++                  gcm_fifo_bad_branch("JUMP", tgt, w); gcm_fifo_dump_around(s_fifo_getoff); gcm_fifo_resync_why("unmapped-JUMP", &s_fifo_getoff, put); break; }
+               /* A JUMP to its own address is the "park the RSX here" idiom:
+                * the title leaves it at the write head so the GPU stops if it
+                * catches up, and overwrites it when the next segment is
+@@ -2652,6 +2884,7 @@ static void gcm_rsx_process_fifo_unlocked(void)
+                   }
+                   why = "parked";
+                   s_park_pass = 1;
++                  s_kick_park_off = s_fifo_getoff + 1u; s_kick_park_w = w;
+                   break;
+               }
+               if (tgt < s_fifo_getoff) s_fifo_back_jumps++;
+@@ -2667,11 +2900,20 @@ static void gcm_rsx_process_fifo_unlocked(void)
+         if ((w & 3) == 2) {                    /* CALL: offset | 2 */
+             { u32 tgt = w & 0x1FFFFFFCu;
+               if (!gcm_io2ea(tgt)) { gcm_fifo_bad_branch("CALL", tgt, w); gcm_fifo_resync_why("unmapped-CALL", &s_fifo_getoff, put); break; }
++              /* GCM_CALL_TRACE=<n>: log the first n CALLs (from, target). */
++              { static long s_ct = -1; if (s_ct < 0) { const char* e = getenv("GCM_CALL_TRACE"); s_ct = e ? atol(e) : 0; }
++                if (s_ct > 0) { s_ct--; fprintf(stderr, "[CALL-trace] io %08X -> %08X (put=%08X)\n", s_fifo_getoff, tgt, put); } }
+               s_fifo_calloff = s_fifo_getoff + 4;
+               s_fifo_getoff  = tgt; }
+             continue;
+         }
+         if (w == 0x00020000u) {                /* RET */
++            /* GCM_RET_ORPHAN_NOP=1: a RETURN with no CALL outstanding falls
++             * through. Without it, get became 0 (s_fifo_calloff's empty value)
++             * and the walker ran the ring's first words as if called. NCAA 14's
++             * frontend segments each end in RETURN and sit back to back. */
++            { static int s_rn = -1; if (s_rn < 0) { const char* e = getenv("GCM_RET_ORPHAN_NOP"); s_rn = e && e[0] == '1'; }
++              if (s_rn && !s_fifo_calloff) { s_fifo_getoff += 4; continue; } }
+             s_fifo_getoff = s_fifo_calloff;
+             s_fifo_calloff = 0;
+             continue;
+@@ -2680,6 +2922,24 @@ static void gcm_rsx_process_fifo_unlocked(void)
+             u32 count  = (w >> 18) & 0x7FF;
+             u32 method = w & 0x1FFCu;
+             u32 subch  = (w >> 13) & 7;
++            if (s_ophist_on < 0) { const char* e = getenv("GCM_OP_HIST"); s_ophist_on = e ? atoi(e) : 0; s_ophist_flip = getenv("GCM_OP_HIST_FLIP") ? 1 : 0; }
++            { extern volatile int g_gcm_handoff_seen;
++              if (s_ophist_on > 0 && (g_gcm_handoff_seen || s_ophist_flip)) {
++                  u32 k = ((subch & 7u) << 11) | ((method >> 2) & 2047u);
++                  s_ophist_b[k]++; s_ophist_d[k] += count; s_ophist_bytes += 4 + count * 4;
++                  /* Per colour target: current SURFACE_COLOR_AOFFSET, draws (BEGIN_END != 0) into it. */
++                  if (subch == 0 && type == 0) {
++                      for (u32 i = 0; i < count; i++) {
++                          const u32 mm = method + i * 4; const u32 ea = gcm_io2ea(s_fifo_getoff + 4 + i * 4);
++                          if (!ea) break;
++                          if (mm == 0x0210) s_ophist_rt = vm_read32(ea);
++                          else if (mm == 0x1808 && vm_read32(ea) != 0) {
++                              int j = 0; for (; j < s_ophist_nrt; j++) if (s_ophist_rts[j] == s_ophist_rt) break;
++                              if (j == s_ophist_nrt && j < 16) { s_ophist_rts[j] = s_ophist_rt; s_ophist_rtn[j] = 0; s_ophist_nrt++; }
++                              if (j < 16) s_ophist_rtn[j]++;
++                          }
++                      }
++                  } } }
+             /* TCONST_FIFO=1: how the title actually streams vertex constants.
+              * NV4097_SET_TRANSFORM_CONSTANT is a 32-register window; if a block
+              * arrives NON-INCREMENTING then every dword carries the same method
+@@ -2948,6 +3208,24 @@ static void gcm_rsx_process_fifo_unlocked(void)
+                  * FIFO word; the standard 11-bit extraction (w & 0x1FFC)
+                  * truncates them.  Reconstruct the full address the same way
+                  * the draw-engine call above does. */
++                /* GCM_SUBCH_HIST=1: every (subchannel 1..7, method) pair and its
++                 * first value, printed every ~20 s: which engine a binding slot
++                 * really drives. The op-hist top 16 hides a rare subchannel
++                 * under the 3D traffic. */
++                { static int sh = -1; if (sh < 0) sh = getenv("GCM_SUBCH_HIST") ? 1 : 0;
++                  if (sh && subch) {
++                      static u32 cnt[8][2048], first[8][2048]; static unsigned long long t0;
++                      extern unsigned long long ps3_ms_now(void);
++                      const u32 mi = (m >> 2) & 2047u;
++                      if (!cnt[subch][mi]++) first[subch][mi] = vm_read32(dea);
++                      const unsigned long long now = ps3_ms_now();
++                      if (!t0) t0 = now;
++                      if (now - t0 > 20000) { t0 = now;
++                          fprintf(stderr, "[subch-hist] ---\n");
++                          for (u32 sc = 1; sc < 8; sc++) for (u32 k = 0; k < 2048; k++)
++                              if (cnt[sc][k]) fprintf(stderr, "[subch-hist] subch %u m=0x%04X n=%u first=0x%08X\n",
++                                                      sc, k << 2, cnt[sc][k], first[sc][k]);
++                      } } }
+                 { const u32 mfull = (subch << 13) | m;
+                 if (mfull == 0xEB00u || mfull == 0xEB04u) {
+                     cellGcmQueueUserCommand(vm_read32(dea));
+@@ -3038,6 +3316,31 @@ static void gcm_rsx_process_fifo_unlocked(void)
+                              gcm_fifo_resync_why("stuck-get", &s_fifo_getoff, put); stuck = 0; }
+       } else { stuck = 0; last = s_fifo_getoff; } }
+ 
++    /* GCM_PASS_STATS=1: every 2 s, how drain passes ended, the bytes they
++     * consumed, the time spent in them, and how far get trails put. Says
++     * whether a full ring is the walker stopping early or the walker being
++     * slow. */
++    { static int on = -1; if (on < 0) on = getenv("GCM_PASS_STATS") ? 1 : 0;
++      if (on) {
++        static const char* rn[8]; static unsigned long long rc[8], rb[8]; static double rt[8];
++        static unsigned long long lag_sum, lag_n; static LARGE_INTEGER f, t_last;
++        if (!f.QuadPart) { QueryPerformanceFrequency(&f); QueryPerformanceCounter(&t_last); }
++        LARGE_INTEGER t1; QueryPerformanceCounter(&t1);
++        int k = 0; for (; k < 8 && rn[k] && rn[k] != why; k++) {}
++        if (k < 8) { rn[k] = why; rc[k]++; rb[k] += (s_fifo_getoff >= start_off) ? s_fifo_getoff - start_off : 0;
++                     rt[k] += (double)(t1.QuadPart - ps_t0.QuadPart) * 1000.0 / (double)f.QuadPart; }
++        lag_sum += (put >= s_fifo_getoff) ? put - s_fifo_getoff : 0; lag_n++;
++        if ((double)(t1.QuadPart - t_last.QuadPart) / (double)f.QuadPart >= 2.0) {
++            t_last = t1;
++            char line[1024]; int lp = snprintf(line, sizeof line, "[PASSSTAT] lag(put-get) avg %llu KB |",
++                                                lag_n ? lag_sum / lag_n / 1024 : 0);
++            for (int j = 0; j < 8 && rn[j]; j++)
++                lp += snprintf(line + lp, sizeof line - lp, " %s: %llu passes %llu KB %.0f ms |",
++                               rn[j], rc[j], rb[j] / 1024, rt[j]);
++            fprintf(stderr, "%s%c", line, 10);
++            memset(rc, 0, sizeof rc); memset(rb, 0, sizeof rb); memset(rt, 0, sizeof rt);
++            lag_sum = lag_n = 0;
++        } } }
+     /* Publish progress: get chases put; ref advances at most ONE queued fence
+      * per tick (gcm_ref_push/gcm_ref_publish_one above) so every SET_REFERENCE
+      * value stays observable to equality-waiters. The wrap recycle path polls
+@@ -3154,7 +3457,22 @@ static void gcm_rsx_process_fifo_unlocked(void)
+     vm_write32(GCM_CONTROL_GUEST_ADDR + 4, gcm_get_eq_put() ? put : s_fifo_getoff);
+ 
+     AcquireSRWLockExclusive(&s_ref_pub_lock);                           /* ref */
+-    gcm_ref_publish_one();
++    /* GCM_REF_LATEST=1: publish the newest drained fence and drop the backlog.
++     * One fence per drain pass cannot keep up with a title that emits
++     * thousands a second (NCAA 14: SET_REFERENCE(own EA) per packet, ~6600/s):
++     * the queue overflows and ctrl->ref trails by thousands of fences -- after
++     * NCAA moves to its frontend ring, ref still names old-ring EAs, and EA's
++     * ring allocator (which frees space behind ref) computes garbage segment
++     * bounds. A real RSX that has processed everything up to put shows the
++     * last fence; a Finish-style equality wait targets exactly that one. */
++    { static int s_latest = -1;
++      if (s_latest < 0) { const char* e = getenv("GCM_REF_LATEST"); s_latest = e && e[0] == '1'; }
++      if (s_latest && s_ref_qhead != s_ref_qtail) {
++          vm_write32(GCM_CONTROL_GUEST_ADDR + 8, s_ref_q[(s_ref_qtail - 1) % GCM_REF_QLEN]);
++          s_ref_qhead = s_ref_qtail;
++          g_gcm_ref_pub_count++;
++      } else
++          gcm_ref_publish_one(); }
+     ReleaseSRWLockExclusive(&s_ref_pub_lock);
+ }
+ 
+@@ -4560,8 +4878,16 @@ void cellGcmSetDefaultCommandBuffer(void)
+      * draw engine go from 12,756 to 15,097 over the same five minutes. Still
+      * one title's evidence, so still opt-in -- but it is no longer unmeasured,
+      * and a port whose title manages its own segments should try it. */
+-    if (getenv("GCM_DEFAULT_CTX_REPOINT") && s_gcm_ctx_out_ea && s_gcm_context_ea) {
+-        vm_write32(s_gcm_context_ea + 0x8, vm_read32(s_gcm_context_ea + 0x0));
++    /* GCM_DEFAULT_CTX_REPOINT=keep: repoint only, keep the default context's
++     * write head (libgcm's own behaviour). NCAA 14 builds each frontend frame
++     * in a context of its own, ends it with RETURN, calls this to go back to
++     * the default ring, and links the segment from there; a rewind would
++     * overwrite the default ring's commands still in flight, and no repoint at
++     * all leaves every later frame in the frontend arena until it overruns. */
++    const char* rp = getenv("GCM_DEFAULT_CTX_REPOINT");
++    if (rp && s_gcm_ctx_out_ea && s_gcm_context_ea) {
++        if (strcmp(rp, "keep") != 0)
++            vm_write32(s_gcm_context_ea + 0x8, vm_read32(s_gcm_context_ea + 0x0));
+         vm_write32(s_gcm_ctx_out_ea, s_gcm_context_ea);
+         printf("[cellGcmSys] SetDefaultCommandBuffer: repointed "
+                "gCellGcmCurrentContext@0x%08X -> 0x%08X\n",
+@@ -4639,6 +4965,14 @@ void cellGcmSetUserCommand(u32 cmd)
+  * Like the driver cause register, multiple pending commands coalesce. */
+ void cellGcmQueueUserCommand(u32 cmd)
+ {
++    /* Coalescing like the driver's cause register lost commands: NCAA 14's EA
++     * job manager releases GPU-dependent jobs (ShaderPatchSPU) per user command
++     * argument, and a dropped one leaves a job's dependency count at 1 forever.
++     * Queue every command (single producer: the FIFO walker). */
++    if (s_ucq_tail - s_ucq_head < GCM_UCQ_LEN) {
++        s_ucq[s_ucq_tail % GCM_UCQ_LEN] = cmd;
++        s_ucq_tail++;
++    } else { static int n = 0; if (PS3_LOG_FIRST(n, 4)) fprintf(stderr, "[cellGcmSys] user command queue full -- dropping 0x%X\n", cmd); }
+     GCM_USER_STORE(cmd);
+     GCM_USER_PENDING_STORE((1ULL << 32) | cmd);
+ #ifdef _WIN32

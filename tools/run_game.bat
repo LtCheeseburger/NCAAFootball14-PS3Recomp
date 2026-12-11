@@ -1,0 +1,54 @@
+@echo off
+rem Run ncaa14.exe. Disc is read from the RPCS3 disc folder (read-only use);
+rem all writable state (/dev_hdd0: saves, cache) goes to the local, git-ignored run\dev_hdd0.
+set "ROOT=%~dp0.."
+rem Base game: official v1.02 EBOOT decrypted to inputs\EBOOT.ELF, unmodified disc data.
+rem NCAA14_DISC = your BLUS31159 disc folder (read-only). NCAA14_GAME (optional) = the
+rem installed v1.02 update folder; it is mirrored into run\dev_hdd0 so nothing is written there.
+if not defined NCAA_ELF set "NCAA_ELF=%ROOT%\inputs\EBOOT.ELF"
+if not defined NCAA14_DISC (echo Set NCAA14_DISC to your BLUS31159 disc folder & exit /b 1)
+set "PS3_VFS_ROOT=%NCAA14_DISC%"
+if defined NCAA14_GAME if not exist "%ROOT%\run\dev_hdd0\game\BLUS31159\USRDIR" python "%ROOT%\tools\make_hdd0_view.py"
+echo [run_game] PS3_VFS_ROOT=%PS3_VFS_ROOT% 1>&2
+set "PS3_HDD0_ROOT=%ROOT%\run\dev_hdd0"
+rem /dev_hdd1 (the game's cache partition: xml/, tempxml/, Replays/) MUST be local too.
+rem Unset, the runtime resolved it under PS3_VFS_ROOT -- i.e. inside the RPCS3 disc folder.
+set "PS3_HDD1_ROOT=%ROOT%\run\dev_hdd1"
+if not exist "%PS3_HDD1_ROOT%" mkdir "%PS3_HDD1_ROOT%"
+set "PS3_TITLE=BLUS31159"
+set "RSX_LIVE_DRAW=1"
+rem Compiled guest pixel shaders are cached here (local, git-ignored; built from the
+rem game's own shaders, so never commit or share it). The in-game material set took
+rem minutes of D3DCompile per run without it.
+if not defined RSX_FP_CACHE_DIR set "RSX_FP_CACHE_DIR=%ROOT%\run\shader_cache"
+rem The in-game final composite (HUD + tone-mapped scene -> display, fp 0x0CF5FC01)
+rem arrives with colour mask 0 and the screen stayed black; until the mask state is
+rem understood, a display draw with mask 0 writes all channels (patch 0010).
+if not defined NCAA_DISPLAY_CMASK set "NCAA_DISPLAY_CMASK=1"
+rem NCAA renders each frame into a 1280x720 offscreen surface (0xE560000) and then
+rem composites it into the display buffer with one draw. That works now that a texture
+rem which is an offscreen RT binds the RT (D3D12 backend). RT_DISPLAY_BY_SIZE (treat any
+rem 1280x720 surface as the backbuffer) split every frame at that surface's clear and
+rem showed ~5 of ~26 draws, so it is opt-in: NCAA_RT_BY_SIZE=1.
+if defined NCAA_RT_BY_SIZE set "RT_DISPLAY_BY_SIZE=1"
+rem After the intro NCAA moves its command stream into a main-memory ring whose
+rem segments are never linked by JUMPs (patch 0007): continue the walker at each new
+rem segment's begin. And publish fences faster than the 200us default (~6600/s).
+if not defined GCM_WINDOW_HANDOFF set "GCM_WINDOW_HANDOFF=1"
+rem NCAA builds each frontend frame in its own context, ends it with RETURN and calls
+rem cellGcmSetDefaultCommandBuffer to go back to the default ring. Without the repoint
+rem every later frame stayed in the 0x24000-byte frontend arena and overran it (the
+rem post-intro deadlock). "keep" = repoint without rewinding the default ring (patch 0007).
+if not defined GCM_DEFAULT_CTX_REPOINT set "GCM_DEFAULT_CTX_REPOINT=keep"
+if not defined GCM_REF_PACE_US set "GCM_REF_PACE_US=5"
+rem NCAA 14 always patches its self-JUMP parks, but a hitch (a load between
+rem plays) can delay the patch past the runtime's 50 ms grace; the forced
+rem "jump-park" resync then skipped commands the game waits on and it froze.
+if not defined GCM_PARK_GRACE_MS set "GCM_PARK_GRACE_MS=1000"
+set "PS3_MAIN_STACK_LV2=1"
+set "PS3_STDIO_UNBUFFERED=1"
+rem EA's position-independent SPU modules (audio/animation plugins) are not lifted
+rem relocatably yet; interpret them when the job kernel branches into them.
+set "SPU_INTERP_UNLIFTED=1"
+echo [run_game] ELF=%NCAA_ELF% 1>&2
+"%ROOT%\build\game\ncaa14.exe" "%NCAA_ELF%" %*

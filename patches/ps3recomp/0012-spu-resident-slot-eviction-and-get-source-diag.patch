@@ -1,0 +1,103 @@
+diff --git a/runtime/spu/spu_channels.c b/runtime/spu/spu_channels.c
+index a9a9e65..6ac2e4b 100644
+--- a/runtime/spu/spu_channels.c
++++ b/runtime/spu/spu_channels.c
+@@ -1922,8 +1922,10 @@ typedef struct { uint32_t src_ea; int image_id; uint8_t sig[16]; int has_sig; ui
+                  uint32_t load_lsa; unsigned code_count; spu_overlay_code_segment* code;
+                  uint32_t canon; } spu_ovl_src;
+ /* 6 FMOD codec/DSP overlays + up to 89 WWS job-code modules (all stream into
+- * the same job code buffer at LS 0x4000, dispatched by content signature). */
+-#define SPU_OVL_SRC_MAX 128
++ * the same job code buffer at LS 0x4000, dispatched by content signature).
++ * NCAA 14 registers ~350 (36 fixed jobs + 314 relocatable animation/audio
++ * plugins); past the cap a registration was silently dropped. */
++#define SPU_OVL_SRC_MAX 512
+ static spu_ovl_src s_ovl_src[SPU_OVL_SRC_MAX];
+ static int s_ovl_src_count = 0;
+ /* Monotonic: published before any signature entry becomes visible through
+@@ -2178,6 +2180,22 @@ void spu_overlay_register_sig(const uint8_t sig[16], int image_id)
+ /* Called from the MFC GET path after the copy: ls points at the JUST-COPIED
+  * bytes. EA match first (exact, cheap), then content signature for sizeable
+  * chunks (overlay bodies are >= 0x500 bytes). */
++/* Recent GETs of this SPU thread (>= 64 bytes): lets the unlifted-branch guard
++ * say which guest EA the code at a pc was DMA'd from, i.e. which module it is. */
++static SPU_TLS struct { uint32_t lsa, ea, size; } t_getlog[64];
++static SPU_TLS unsigned t_getlog_n;
++int spu_getlog_ea_for(uint32_t pc, uint32_t* ea_out, uint32_t* lsa_out)
++{
++    for (unsigned k = 0; k < 64 && k < t_getlog_n; k++) {
++        unsigned i = (t_getlog_n - 1 - k) & 63u;
++        if (pc >= t_getlog[i].lsa && pc - t_getlog[i].lsa < t_getlog[i].size) {
++            *ea_out = t_getlog[i].ea + (pc - t_getlog[i].lsa); *lsa_out = t_getlog[i].lsa;
++            return 1;
++        }
++    }
++    return 0;
++}
++
+ /* SPU_DUMP_OVL=<dir>[,<lsa>]: write out every distinct code body streamed into
+  * LS <lsa> (default 0x5000, the job code buffer), so job bodies the title
+  * keeps in its own data can be lifted. A body larger than one DMA arrives as
+@@ -2185,6 +2203,10 @@ void spu_overlay_register_sig(const uint8_t sig[16], int image_id)
+  * file. One file per source EA: ovl_<ea>.bin. */
+ static void spu_ovl_dump(spu_context* ctx, uint32_t ea, uint32_t lsa, const uint8_t* ls, uint32_t size)
+ {
++    if (size >= 64) {   /* see t_getlog */
++        unsigned i = t_getlog_n++ & 63u;
++        t_getlog[i].lsa = lsa; t_getlog[i].ea = ea; t_getlog[i].size = size;
++    }
+     static int s_on = -1; static char s_dir[400]; static uint32_t s_lsa = 0x5000;
+     if (s_on < 0) { const char* e = getenv("SPU_DUMP_OVL"); s_on = e && *e;
+         if (s_on) { snprintf(s_dir, sizeof s_dir, "%s", e);
+@@ -2279,7 +2301,36 @@ void spu_overlay_note_get(spu_context* ctx, uint32_t ea, const uint8_t* ls, uint
+                     spu_dcache_residency_changed(ctx);
+                     return;
+                 }
+-                fprintf(stderr, "[spu-ovl] no free resident code span for image %d\n", o->image_id);
++                /* All slots taken. A mixer thread keeps many plugins resident at once
++                 * (NCAA's Sound SPU had 16 when spudecxas1 arrived; left unregistered,
++                 * its code ran as "unlifted" and the thread faulted). The new span
++                 * overwrites any slot it overlaps -- that code is gone -- so take that
++                 * one; otherwise evict round-robin. An evicted plugin that is still
++                 * called later falls to the interpreter instead of stale code. */
++                {
++                    unsigned victim = SPU_RESIDENT_CODE_SLOTS;
++                    for (unsigned slot = 0; slot < SPU_RESIDENT_CODE_SLOTS; ++slot) {
++                        uint32_t b0 = ctx->resident_code[slot].lsa;
++                        if (lsa < b0 + ctx->resident_code[slot].size && b0 < lsa + o->span) {
++                            victim = slot; break; }
++                    }
++                    if (victim == SPU_RESIDENT_CODE_SLOTS) {
++                        static SPU_TLS unsigned t_rr;
++                        victim = t_rr++ % SPU_RESIDENT_CODE_SLOTS;
++                    }
++                    { static int _n = 0; if (PS3_LOG_FIRST(_n, 8))
++                        fprintf(stderr, "[spu-ovl] resident slots full: image %d at LS 0x%05X replaces "
++                                "slot %u (image %d at LS 0x%05X)\n", o->image_id, lsa, victim,
++                                ctx->resident_code[victim].image_id, ctx->resident_code[victim].lsa); }
++                    ctx->resident_code[victim].lsa = lsa;
++                    ctx->resident_code[victim].size = o->span;
++                    ctx->resident_code[victim].source_ea = ea;
++                    ctx->resident_code[victim].image_id = o->image_id;
++                    ctx->resident_code[victim].verify_state = o->code ? SPU_OVERLAY_PENDING : 0;
++                    ctx->resident_code[victim].source_index = i;
++                    ctx->resident_code[victim].canon = o->canon;
++                    spu_dcache_residency_changed(ctx);
++                }
+                 return;
+             }
+             if (ctx->resident_ovl != o->image_id) {
+@@ -2963,6 +3014,13 @@ void spu_indirect_branch(spu_context* ctx)
+             fprintf(stderr, "[spu] img=%d branched into unlifted LS 0x%05X "
+                     "(lr=0x%05X) -- ending the job\n",
+                     ctx->image_id, ctx->pc, ctx->gpr[0]._u32[0] & SPU_LS_MASK);
++            { extern int spu_getlog_ea_for(uint32_t, uint32_t*, uint32_t*);
++              uint32_t gea, glsa;
++              if (spu_getlog_ea_for(ctx->pc & SPU_LS_MASK, &gea, &glsa))
++                  fprintf(stderr, "      code DMA'd from EA 0x%08X (GET at LS 0x%05X) ovl=%d\n",
++                          gea, glsa, (int)ctx->resident_ovl);
++              else
++                  fprintf(stderr, "      no recent GET covers it ovl=%d\n", (int)ctx->resident_ovl); }
+             { fprintf(stderr, "      last dispatched PCs (oldest first):");
+               for (unsigned q = 0; q < 8; q++) {
+                   unsigned idx = (g_spu_pch_n + q) & 7u;

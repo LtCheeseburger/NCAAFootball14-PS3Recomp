@@ -1,0 +1,29 @@
+--- a/tools/spu_lifter.py
++++ b/tools/spu_lifter.py
+@@ -946,9 +946,12 @@
+                 # --reloc: the callee's drain may dispatch into other placed code, which sets
+                 # ctx->reloc_delta for itself; put this placement's back on return.
+                 rs, rr = ("const int32_t _rd = ctx->reloc_delta; ", " ctx->reloc_delta = _rd;") if self.reloc else ("", "")
++                # The callee can change the live delta before drain_call runs.
++                # Its return belongs to this placement, captured in _rd.
++                return_pc = self._pc(addr + 4).replace("ctx->reloc_delta", "_rd")
+                 return (f"{link} {{ int32_t _si = (int32_t)ctx->image_id; {rs}"
+                         f"ctx->host_depth++; {self.prefix}spu_func_{tgt:08X}(ctx); "
+-                        f"spu_drain_call(ctx, {self._pc(addr + 4)}); ctx->host_depth--; spu_img_restore(ctx, _si);{rr} }}")
++                        f"spu_drain_call(ctx, {return_pc}); ctx->host_depth--; spu_img_restore(ctx, _si);{rr} }}")
+             return f"{link} /* TODO spu: brsl unresolved target */;"
+         if mn in _COND_BR:
+             tgt = self._branch_target(insn)
+@@ -1011,10 +1014,11 @@
+             # here and its `bi $r0` returns via host return.
+             # read the target BEFORE writing the link: rt may be the same register as ra
+             rs, rr = ("const int32_t _rd = ctx->reloc_delta; ", " ctx->reloc_delta = _rd;") if self.reloc else ("", "")
++            return_pc = self._pc(addr + 4).replace("ctx->reloc_delta", "_rd")
+             return (f"{{ uint32_t _tg = {g(tgt_reg)}._u32[0]; {g(link_rt)} = spu_link({self._pc((addr + 4) & 0x3FFFC)}); "
+                     f"int32_t _si = (int32_t)ctx->image_id; {rs}"
+                     f"{_ied}ctx->pc = _tg; ctx->host_depth++; "
+-                    f"spu_indirect_branch(ctx); spu_drain_call(ctx, {self._pc(addr + 4)}); "
++                    f"spu_indirect_branch(ctx); spu_drain_call(ctx, {return_pc}); "
+                     f"ctx->host_depth--; spu_img_restore(ctx, _si);{rr} }}")
+         # bisled: set link, branch to RA only if an external event is pending.
+         if mn in ("bisled",):

@@ -1,0 +1,86 @@
+diff --git a/runtime/syscalls/sys_semaphore.c b/runtime/syscalls/sys_semaphore.c
+index 1e17c72f..483c5313 100644
+--- a/runtime/syscalls/sys_semaphore.c
++++ b/runtime/syscalls/sys_semaphore.c
+@@ -357,10 +357,45 @@ void* ppu_gcm_wait_pump(void (**pump)(void));
+ void* ppu_gcm_wait_pump_absent(void (**pump)(void)) { *pump = NULL; return NULL; }
+ #pragma comment(linker, "/alternatename:ppu_gcm_wait_pump=ppu_gcm_wait_pump_absent")
+ #endif
++/* SEM_STATS=1: every 2 s, the semaphores waited on longest: waits, total time
++ * waited, timeouts, last waiting thread -- which waits pace the frame. */
++static long long s_ss_n[4097], s_ss_us[4097], s_ss_to[4097]; static long s_ss_tid[4097];
++static CRITICAL_SECTION s_ss_lock; static volatile long s_ss_init;
++static int sem_stats_on(void) { static int v = -1; if (v < 0) v = getenv("SEM_STATS") ? 1 : 0; return v; }
++static void sem_stats_note(uint32_t id, unsigned long long us, int to, long tid)
++{
++    extern unsigned long long ps3_qpc_us(void);
++    if (id > 4096) return;
++    if (InterlockedCompareExchange(&s_ss_init, 1, 0) == 0) { InitializeCriticalSection(&s_ss_lock); s_ss_init = 2; }
++    while (s_ss_init != 2) Sleep(0);
++    EnterCriticalSection(&s_ss_lock);
++    s_ss_n[id]++; s_ss_us[id] += (long long)us; if (to) s_ss_to[id]++; s_ss_tid[id] = tid;
++    static unsigned long long t0 = 0; unsigned long long now = ps3_qpc_us();
++    if (!t0) t0 = now;
++    if (now - t0 >= 2000000ull) {
++        t0 = now;
++        char line[1024]; int p = snprintf(line, sizeof line, "[SEMSTAT]");
++        for (int k = 0; k < 6; k++) {
++            int b = -1;
++            for (int j = 1; j <= 4096; j++) if (s_ss_us[j] > 0 && (b < 0 || s_ss_us[j] > s_ss_us[b])) b = j;
++            if (b < 0) break;
++            p += snprintf(line + p, sizeof line - p, " sem%d: %lld waits %lldms to=%lld tid=%ld |",
++                          b, s_ss_n[b], s_ss_us[b] / 1000, s_ss_to[b], s_ss_tid[b]);
++            s_ss_us[b] = 0;
++        }
++        fprintf(stderr, "%s%c", line, 10);
++        memset(s_ss_n, 0, sizeof s_ss_n); memset(s_ss_us, 0, sizeof s_ss_us); memset(s_ss_to, 0, sizeof s_ss_to);
++    }
++    LeaveCriticalSection(&s_ss_lock);
++}
+ int64_t sys_semaphore_wait(ppu_context* ctx)
+ {
+     ppu_thread_note_block(ctx->thread_id);   /* PS3_PRIO_START */
++    extern unsigned long long ps3_qpc_us(void);
++    const uint32_t ss_id = LV2_ARG_U32(ctx, 0);
++    const unsigned long long ss_t0 = sem_stats_on() ? ps3_qpc_us() : 0;
+     int64_t r = sys_semaphore_wait_impl(ctx);
++    if (ss_t0) sem_stats_note(ss_id, ps3_qpc_us() - ss_t0, r == (int64_t)(int32_t)CELL_ETIMEDOUT, (long)ctx->thread_id);
+     static int d = -1; if (d < 0) d = getenv("SEM_ERRDBG") ? 1 : 0;
+     if (d && r) { static int n = 0; if (PS3_LOG_FIRST(n, 12))
+         fprintf(stderr, "[sem] wait(sem=%u) -> %lld%c",
+diff --git a/runtime/syscalls/sys_timer.c b/runtime/syscalls/sys_timer.c
+index 3a022815..4c702188 100644
+--- a/runtime/syscalls/sys_timer.c
++++ b/runtime/syscalls/sys_timer.c
+@@ -206,7 +206,7 @@ int64_t sys_timer_usleep(ppu_context* ctx)
+                       s_wo = e ? (long)strtoul(e, 0, 16) : 0; }
+       if (s_wo && (uint32_t)ctx->lr == (uint32_t)s_wo) {
+         static int _n = 0;
+-        if (PS3_LOG_FIRST(_n, 8)) {
++        if (PS3_LOG_FIRST(_n, 40)) {
+           /* Dump the words at EVERY plausible object register, not just r29.
+            * Which register holds the object is per-title -- r29 was right for
+            * the title this was written for and is a spin COUNTER in Guitar
+@@ -233,6 +233,22 @@ int64_t sys_timer_usleep(ppu_context* ctx)
+               fprintf(stderr, "]");
+             }
+           }
++          /* PS3_WAIT_DEREF=<reg>:<hexoff>: also follow the pointer at
++           * [rREG+off] and print the 8 words it points at (a waiter whose
++           * object holds a pointer to the word it really compares). */
++          { const char* d = getenv("PS3_WAIT_DEREF");
++            unsigned dr = 0, doff = 0;
++            if (d && sscanf(d, "%u:%x", &dr, &doff) == 2 && dr < 32 && vm_base) {
++              const uint32_t base = (uint32_t)ctx->gpr[dr] + doff;
++              const uint8_t* q = vm_base + base;
++              const uint32_t ptr = ((uint32_t)q[0] << 24) | ((uint32_t)q[1] << 16) | ((uint32_t)q[2] << 8) | q[3];
++              fprintf(stderr, "  [r%u+0x%X]=0x%08X ->", dr, doff, ptr);
++              if (ptr >= 0x10000u && ptr < 0xF0000000u)
++                for (int w = 0; w < 8; w++) {
++                  const uint8_t* z = vm_base + ptr + (unsigned)w * 4u;
++                  fprintf(stderr, " %08X", ((uint32_t)z[0] << 24) | ((uint32_t)z[1] << 16) | ((uint32_t)z[2] << 8) | z[3]);
++                }
++            } }
+           fprintf(stderr, "\n"); fflush(stderr);
+         } } }
+ 

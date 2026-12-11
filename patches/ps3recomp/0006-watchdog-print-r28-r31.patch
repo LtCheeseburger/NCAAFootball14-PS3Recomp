@@ -1,0 +1,170 @@
+diff --git a/runtime/ppu/ppu_loader.cpp b/runtime/ppu/ppu_loader.cpp
+index ea7de18a..d8b67442 100644
+--- a/runtime/ppu/ppu_loader.cpp
++++ b/runtime/ppu/ppu_loader.cpp
+@@ -948,9 +948,40 @@ extern "C" void ppu_report_guest_lrs(void)
+     for (long i = 0; i < n; i++) {
+         ppu_context* c = g_resv_ctxs[i];
+         if (!c) continue;
+-        fprintf(stderr, "[WATCHDOG]   guest-tid %-3u lr=0x%08X  r3=0x%08X sp=0x%08X\n",
++        fprintf(stderr, "[WATCHDOG]   guest-tid %-3u lr=0x%08X  r3=0x%08X sp=0x%08X"
++                        "  r13=0x%08X r28=0x%08X r29=0x%08X r30=0x%08X r31=0x%08X\n",
+                 (unsigned)c->thread_id, (uint32_t)c->lr,
+-                (uint32_t)c->gpr[3], (uint32_t)c->gpr[1]);
++                (uint32_t)c->gpr[3], (uint32_t)c->gpr[1],
++                (uint32_t)c->gpr[13], (uint32_t)c->gpr[28], (uint32_t)c->gpr[29], (uint32_t)c->gpr[30], (uint32_t)c->gpr[31]);
++        /* NCAA_WD_STACK=<tid>: also walk that thread's guest stack (back-chain). */
++        { /* A comma-separated list of tids. */
++          static long s_sts[16]; static int s_nst = -1;
++          if (s_nst < 0) { s_nst = 0; const char* e = getenv("NCAA_WD_STACK");
++              while (e && *e && s_nst < 16) { char* q; long v = strtol(e, &q, 10); if (q == e) break;
++                  s_sts[s_nst++] = v; e = (*q == ',') ? q + 1 : q; } }
++          int s_hit = 0; for (int k = 0; k < s_nst; k++) if ((long)c->thread_id == s_sts[k]) s_hit = 1;
++          if (s_hit) {
++              fprintf(stderr, "[WATCHDOG]     r23=0x%08X r24=0x%08X r25=0x%08X r26=0x%08X r27=0x%08X\n",
++                      (uint32_t)c->gpr[23], (uint32_t)c->gpr[24], (uint32_t)c->gpr[25],
++                      (uint32_t)c->gpr[26], (uint32_t)c->gpr[27]);
++              const uint32_t r25 = (uint32_t)c->gpr[25];
++              if (r25 > 0x10000u && r25 < 0xF0000000u) {
++                  const uint32_t h = vm_read32(r25 + 4);
++                  fprintf(stderr, "[WATCHDOG]     *r25: %08X %08X %08X %08X   *(r25+4)=%08X:", vm_read32(r25),
++                          vm_read32(r25 + 4), vm_read32(r25 + 8), vm_read32(r25 + 12), h);
++                  if (h > 0x10000u && h < 0xF0000000u)
++                      for (int k = 0; k < 16; k++) fprintf(stderr, " %08X", vm_read32(h + 4 * k));
++                  fprintf(stderr, "\n");
++              }
++              uint32_t sp = (uint32_t)c->gpr[1];
++              for (int d = 0; d < 24 && sp && sp < 0xF0000000u; d++) {
++                  const uint32_t back = (uint32_t)vm_read64(sp);
++                  if (!back || back <= sp) break;
++                  fprintf(stderr, "[WATCHDOG]     #%02d sp=0x%08X saved-lr=0x%08X\n", d, back,
++                          (uint32_t)vm_read64(back + 16));
++                  sp = back;
++              }
++          } }
+         /* With BCTRL_RING armed, follow it with that thread's recent INDIRECT
+          * targets. lr cannot see those (bctrl does not write it), so for a
+          * thread looping on a vtable call the ring is the only record of where
+@@ -1042,6 +1073,18 @@ extern "C" int ppu_stwcx32(uint64_t ea, uint32_t expected, uint32_t val)
+ {
+     uint32_t exp_raw = __builtin_bswap32(expected);
+     uint32_t new_raw = __builtin_bswap32(val);
++    /* PPU_WWATCH + PPU_WWATCH_OFF also cover stwcx. (atomic counters). */
++    { static long s_on = -2; static uint32_t s_lo, s_len; static long s_off;
++      if (s_on == -2) { const char* w = getenv("PPU_WWATCH"); const char* o = getenv("PPU_WWATCH_OFF");
++          const char* l = getenv("PPU_WWATCH_LEN");
++          s_on = w && o; s_lo = w ? (uint32_t)strtoul(w, 0, 16) : 0; s_len = l ? (uint32_t)strtoul(l, 0, 0) : 16;
++          s_off = o ? (long)strtoul(o, 0, 16) : -1; }
++      const uint32_t a = (uint32_t)ea;
++      if (s_on && a >= s_lo && a < s_lo + s_len && (long)(a & 127u) == s_off) {
++          ppu_context* me = g_active_ctx;
++          fprintf(stderr, "[wwcx] 0x%08X %X -> %X lr=0x%08X tid=%u\n", a, expected, val,
++                  me ? (uint32_t)me->lr : 0, me ? (unsigned)me->thread_id : 0);
++      } }
+     if (resv_off())
+         return __atomic_compare_exchange_n((uint32_t*)(vm_base + ea), &exp_raw, new_raw,
+                                            0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST) ? 1 : 0;
+@@ -1055,6 +1098,13 @@ extern "C" int ppu_stwcx32(uint64_t ea, uint32_t expected, uint32_t val)
+      * cannot land inside an SPU PUTLLC's compare/commit window (nor the
+      * reverse), and the reserving SPU gets its lost-reservation event. */
+     int coh = spu_coh_is_reserved((uint32_t)ea);
++    /* PPU_STWCX_LOCKALL=1: serialize every PPU stwcx. with SPU lock-line
++     * atomics and notify, not only when an SPU holds a reservation right now.
++     * EA's job queue lines are pushed by the PPU (lwarx/stwcx.) and popped by
++     * SPU GETLLAR/PUTLLC; a push committing outside the lock can interleave
++     * with a pop and orphan a node (NCAA 14's ShaderPatch stall). */
++    { static int s_la = -1; if (s_la < 0) { const char* e = getenv("PPU_STWCX_LOCKALL"); s_la = e && e[0] == '1'; }
++      if (s_la) coh = 1; }
+     /* SPU_PUTLLC_WHY=1: count PPU commits that land on a line an SPU has
+      * reserved. If an SPU's PUTLLC never succeeds for "no reservation", the
+      * PPU hammering the same 128-byte line is one of only two agents that can
+@@ -1142,6 +1192,8 @@ extern "C" int ppu_stdcx64(uint64_t ea, uint64_t expected, uint64_t val)
+     resv_lock(L);
+     if (self && self->reserve_addr != (uint32_t)ea) { resv_unlock(L); return 0; }
+     int coh = spu_coh_is_reserved((uint32_t)ea);
++    { static int s_la = -1; if (s_la < 0) { const char* e = getenv("PPU_STWCX_LOCKALL"); s_la = e && e[0] == '1'; }
++      if (s_la) coh = 1; }   /* PPU_STWCX_LOCKALL: see ppu_stwcx32 */
+     if (coh) spu_lockline_lock();
+     if (coh && self && self->reserve_addr != (uint32_t)ea) {   /* as in ppu_stwcx32 */
+         spu_lockline_unlock(); resv_unlock(L); return 0;
+@@ -1929,7 +1981,7 @@ static __attribute__((noinline)) void barrier_watch_hit_slow(uint32_t a, uint32_
+      * split propagates to the next node, so the address watch reported a
+      * different innocent writer every run. Watching the value finds the first
+      * one instead. */
+-    { static uint32_t s_wv = 0xFFFFFFFFu, s_wvlo, s_wvhi;
++    { static uint32_t s_wv = 0xFFFFFFFFu, s_wvlo, s_wvhi, s_wvmask = 0xFFFFFFFFu;
+       if (s_wv == 0xFFFFFFFFu) { const char* e = getenv("PPU_WVAL");
+                                  s_wv = e ? (uint32_t)strtoul(e, 0, 0) : 0;
+                                  /* PPU_WVAL_LO/HI: restrict to a destination
+@@ -1941,14 +1993,39 @@ static __attribute__((noinline)) void barrier_watch_hit_slow(uint32_t a, uint32_
+                                  const char* lo = getenv("PPU_WVAL_LO");
+                                  const char* hi = getenv("PPU_WVAL_HI");
+                                  s_wvlo = lo ? (uint32_t)strtoul(lo, 0, 0) : 0;
+-                                 s_wvhi = hi ? (uint32_t)strtoul(hi, 0, 0) : 0xFFFFFFFFu; }
++                                 s_wvhi = hi ? (uint32_t)strtoul(hi, 0, 0) : 0xFFFFFFFFu;
++                                 /* PPU_WVAL_MASK: match (value & mask) == PPU_WVAL, e.g. any
++                                  * RSX JUMP/CALL into one IO window. */
++                                 const char* mk = getenv("PPU_WVAL_MASK");
++                                 if (mk) s_wvmask = (uint32_t)strtoul(mk, 0, 0); }
+       /* PPU_WVAL_GATE=<file>: only while <file> exists (checked on matches). */
+       static const char* s_wvg = (const char*)-1;
+       if (s_wvg == (const char*)-1) s_wvg = getenv("PPU_WVAL_GATE");
+-      if (s_wv && v == s_wv && a >= s_wvlo && a < s_wvhi &&
++      if (s_wv && (v & s_wvmask) == s_wv && a >= s_wvlo && a < s_wvhi &&
+           (!s_wvg || GetFileAttributesA(s_wvg) != INVALID_FILE_ATTRIBUTES)) {
+-          static int _n = 0;
+-          if (PS3_LOG_FIRST(_n, 24)) {
++          /* PPU_WVAL_FN=<hex>: only stores made by that lifted guest function;
++           * PPU_WVAL_MAX=<n>: how many to print (default 24). */
++          static long s_wvfn = -2, s_wvmax = -1;
++          if (s_wvfn == -2) { const char* f = getenv("PPU_WVAL_FN"); s_wvfn = f ? (long)strtoul(f, 0, 16) : -1;
++                              const char* m = getenv("PPU_WVAL_MAX"); s_wvmax = m ? atol(m) : 24; }
++          if (s_wvfn >= 0 && (long)ppu_prof_resolve_host(ra) != s_wvfn) goto wv_done;
++          /* Filter a hot shared lock by its guest writers, not TLS addresses:
++           * TLS allocation order can change between otherwise identical runs. */
++          extern PPU_THREAD_LOCAL ppu_context* g_active_ctx;
++          static const uint64_t allowed_tids = []() {
++              const char* e = getenv("PPU_WVAL_TID");
++              uint64_t mask = e ? 0 : UINT64_MAX;
++              while (e && *e) { char* end; unsigned long t = strtoul(e, &end, 10);
++                  if (end == e) break;
++                  if (t < 64) mask |= 1ull << t;
++                  e = (*end == ',') ? end + 1 : end;
++              }
++              return mask;
++          }();
++          if (g_active_ctx && (g_active_ctx->thread_id >= 64 ||
++              !(allowed_tids & (1ull << g_active_ctx->thread_id)))) goto wv_done;
++          static long _n = 0;
++          if (_n++ < s_wvmax) {
+               fprintf(stderr, "[wv] 0x%08X <- 0x%X (w%d) guest-fn=0x%08X\n",
+                       a, v, width, ppu_prof_resolve_host(ra));
+               extern PPU_THREAD_LOCAL ppu_context* g_active_ctx;
+@@ -1956,6 +2033,7 @@ static __attribute__((noinline)) void barrier_watch_hit_slow(uint32_t a, uint32_
+               if (_n <= 3 && g_active_ctx) ppu_dump_guest_stack(g_active_ctx, "wv");
+               fflush(stderr);
+           }
++      wv_done: ;
+       } }
+ 
+     /* PPU_WWATCH=<hexEA>: log every PPU store into the 16-byte line at that EA,
+@@ -1979,7 +2057,18 @@ static __attribute__((noinline)) void barrier_watch_hit_slow(uint32_t a, uint32_
+       if (!s_wwlen) { const char* e2 = getenv("PPU_WWATCH_LEN");
+                       s_wwlen = e2 ? (uint32_t)strtoul(e2,0,0) : 0x20;
+                       if (s_wwlen < 0x20) s_wwlen = 0x20; }
+-      if (s_ww && a >= (s_ww & ~15u) && a < (s_ww & ~15u) + s_wwlen) {
++      /* PPU_WWATCH_OFF=<hex>: only stores whose offset within their 128-byte
++       * line equals this (e.g. one field of every record in a pool), and
++       * PPU_WWATCH_AFTER_MS=<ms>: only after that long since the first check.
++       * Cheap enough to leave the title running at speed. */
++      static long s_wwoff = -2; static unsigned long long s_wwafter = 0, s_ww_t0 = 0;
++      if (s_wwoff == -2) { const char* eo = getenv("PPU_WWATCH_OFF");
++          s_wwoff = eo ? (long)strtoul(eo, 0, 16) : -1;
++          const char* ea2 = getenv("PPU_WWATCH_AFTER_MS"); s_wwafter = ea2 ? strtoull(ea2, 0, 10) : 0;
++          s_ww_t0 = GetTickCount64(); }
++      if (s_ww && a >= (s_ww & ~15u) && a < (s_ww & ~15u) + s_wwlen &&
++          (s_wwoff < 0 || (long)(a & 127u) == s_wwoff) &&
++          (!s_wwafter || GetTickCount64() - s_ww_t0 >= s_wwafter)) {
+           /* PPU_WW_GUARD=1: once the watched word is first SET, page-guard it.
+            * The store watch only sees lifted guest stores -- a host-side memset
+            * or an atomic clears a field invisibly. flOw loses its render config
