@@ -1,0 +1,56 @@
+diff --git a/libs/video/rsx_d3d12_backend.c b/libs/video/rsx_d3d12_backend.c
+index a490c9a..ece6d59 100644
+--- a/libs/video/rsx_d3d12_backend.c
++++ b/libs/video/rsx_d3d12_backend.c
+@@ -4575,6 +4575,24 @@ static int off_rt_find(u32 off)
+     return -1;
+ }
+ 
++/* Can a sampler with this texture format read a colour render target in place?
++ * A surface cache only aliases formats with the same texel layout. NCAA 14's
++ * movie player decodes its 1280x720 Y plane (B8) into local memory that an
++ * earlier frame used as an RGBA8 target; binding that stale target sampled its
++ * red channel (last frame's output) instead of luma, and the video fed back
++ * into itself, blown out and mirrored. 8-bit/16-bit single-channel and DXT
++ * formats read guest memory instead; the same goes for the display-size
++ * frame-copy rule (SCREEN_AS_TEX), which bound the frame being rendered to
++ * that Y plane. RT_FMT_STRICT=0 restores the old binding. */
++static int rt_tex_compatible(u32 fmt)
++{
++    static int strict = -1;
++    if (strict < 0) { const char* e = getenv("RT_FMT_STRICT"); strict = !(e && e[0] == '0'); }
++    if (!strict) return 1;
++    const u32 bf = fmt & 0x9Fu;
++    return !(bf == 0x81u || bf == 0x8Bu || (bf >= 0x86u && bf <= 0x88u));
++}
++
+ /* Ensure an RT resource exists for this surface; (re)creates the RTV at
+  * rt_rtv_heap[i] and the SRV at srv_heap[RT_SRV_BASE+i]. */
+ static int off_rt_get(u32 off, u32 w, u32 h, u32 rsx_fmt)
+@@ -5914,7 +5932,7 @@ static void render_frame(void)
+              * the display buffer; the screen-copy rule below bound the previous
+              * backbuffer instead, so the composite showed a stale/cleared frame. */
+             if (dr->tex[_u].set) {
+-                const int rt0 = off_rt_find(dr->tex[_u].raw);
++                const int rt0 = rt_tex_compatible(dr->tex[_u].fmt) ? off_rt_find(dr->tex[_u].raw) : -1;
+                 if (rt0 >= 0) {
+                     dr->tex_rt[_u] = rt0;
+                     srv_write(wslot, s_d3d.off_rt[rt0].res, (DXGI_FORMAT)s_d3d.off_rt[rt0].dxgi,
+@@ -5923,7 +5941,7 @@ static void render_frame(void)
+                 }
+             }
+             /* Display-sized sampler source -> the rendered frame. */
+-            if (dr->tex[_u].set && s_screen_copy &&
++            if (dr->tex[_u].set && s_screen_copy && rt_tex_compatible(dr->tex[_u].fmt) &&
+                 dr->tex[_u].w == s_d3d.width && dr->tex[_u].h == s_d3d.height) {
+                 static int en = -1;
+                 if (en < 0) { const char* e = getenv("SCREEN_AS_TEX"); en = e ? atoi(e) : 1; }
+@@ -5960,7 +5978,7 @@ static void render_frame(void)
+                 }
+             }
+             if (dr->tex[_u].set) {
+-                int rt = off_rt_find(dr->tex[_u].raw);
++                int rt = rt_tex_compatible(dr->tex[_u].fmt) ? off_rt_find(dr->tex[_u].raw) : -1;
+                 if (rt >= 0) {
+                     dr->tex_rt[_u] = rt;
+                     srv_write(wslot, s_d3d.off_rt[rt].res, (DXGI_FORMAT)s_d3d.off_rt[rt].dxgi,

@@ -26,14 +26,70 @@ GIT = find_git()
 def git(*a):
     return subprocess.run([GIT, '-C', SUB, *a], capture_output=True, text=True)
 
-for p in sorted(glob.glob(os.path.join(ROOT, 'patches', 'ps3recomp', '*.patch'))):
-    name = os.path.basename(p)
-    if git('apply', '--reverse', '--check', p).returncode == 0:
-        print(f'[patches] already applied: {name}')
-    elif git('apply', '--check', p).returncode == 0:
+import hashlib
+
+# Patches are a series: later ones may touch lines next to earlier ones, so a
+# per-patch "is it applied?" check against the final tree fails (0022 edits
+# 0010's context). Treat the series as a unit: the tree is either exactly
+# pinned commit + every patch (recorded by a stamp), or it is reset to the
+# pinned commit and the whole series applied in order.
+PATCHES = sorted(glob.glob(os.path.join(ROOT, 'patches', 'ps3recomp', '*.patch')))
+STAMP = os.path.join(ROOT, 'build', 'ps3recomp_patches.stamp')
+
+
+def tree_state():
+    """Hash of the submodule's working tree relative to its pinned commit."""
+    h = hashlib.sha256()
+    h.update(git('diff', 'HEAD', '--binary').stdout.encode('utf-8', 'surrogateescape'))
+    for f in sorted(git('ls-files', '--others', '--exclude-standard').stdout.split()):
+        h.update(f.encode())
+        with open(os.path.join(SUB, f), 'rb') as fh:
+            h.update(fh.read())
+    return h.hexdigest()
+
+
+series = hashlib.sha256()
+for p in PATCHES:
+    with open(p, 'rb') as fh:
+        series.update(os.path.basename(p).encode() + b'\0' + fh.read())
+series = series.hexdigest()
+
+want = None
+if os.path.exists(STAMP):
+    with open(STAMP) as fh:
+        want = fh.read().split()
+if want == [series, tree_state()]:
+    print(f'[patches] up to date ({len(PATCHES)} patches)')
+    sys.exit(0)
+
+
+def apply_series():
+    for p in PATCHES:
         r = git('apply', p)
         if r.returncode:
-            sys.exit(f'[patches] FAILED to apply {name}:\n{r.stderr}')
-        print(f'[patches] applied: {name}')
-    else:
-        sys.exit(f'[patches] {name} neither applies nor is applied -- submodule moved? Rebase the patch.')
+            return os.path.basename(p), r.stderr
+    return None, None
+
+
+# No stamp yet (first run after this change): if every patch is already in the
+# tree, adopt it without touching files, so nothing is rebuilt needlessly.
+if want is None and all(git('apply', '--reverse', '--check', p).returncode == 0 for p in PATCHES):
+    print(f'[patches] already applied ({len(PATCHES)} patches)')
+else:
+    dirty = git('diff', 'HEAD', '--binary').stdout
+    if dirty:
+        os.makedirs(os.path.dirname(STAMP), exist_ok=True)
+        bak = os.path.join(ROOT, 'build', 'ps3recomp_before_reset.diff')
+        with open(bak, 'w', encoding='utf-8', newline='') as fh:
+            fh.write(dirty)
+        print(f'[patches] resetting submodule to its pinned commit (previous diff saved to {bak})')
+    git('checkout', '--', '.')
+    git('clean', '-fdq')
+    bad, err = apply_series()
+    if bad:
+        sys.exit(f'[patches] FAILED to apply {bad} on the pinned commit -- rebase the patch:\n{err}')
+    print(f'[patches] applied {len(PATCHES)} patches to the pinned commit')
+
+os.makedirs(os.path.dirname(STAMP), exist_ok=True)
+with open(STAMP, 'w') as fh:
+    fh.write(f'{series} {tree_state()}\n')
