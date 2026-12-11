@@ -132,6 +132,8 @@ for path in sorted(glob.glob(os.path.join(GEN, 'ppu_recomp_*.cpp'))):
                 print(f'[hotfix] {fname} in {os.path.basename(path)}')
     if changed:
         open(path, 'w', encoding='utf-8', errors='surrogateescape', newline='').write(src)
+    if len(done) == len(FIXES):
+        break   # every target found: skip reading the remaining (~40 MB each) sources
 missing = [f for f, _ in FIXES if f not in done]
 if missing:
     raise SystemExit('hotfix targets not found: ' + ', '.join(missing))

@@ -51,4 +51,5 @@ rem EA's position-independent SPU modules (audio/animation plugins) are not lift
 rem relocatably yet; interpret them when the job kernel branches into them.
 set "SPU_INTERP_UNLIFTED=1"
 echo [run_game] ELF=%NCAA_ELF% 1>&2
-"%ROOT%\build\game\ncaa14.exe" "%NCAA_ELF%" %*
+if not defined NCAA_BUILD set "NCAA_BUILD=%ROOT%\build\game"
+"%NCAA_BUILD%\ncaa14.exe" "%NCAA_ELF%" %*

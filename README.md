@@ -1,3 +1,10 @@
+# ⚠️ UNTESTED · UNFINISHED · STILL HAS ISSUES ⚠️
+
+> # **THIS PROJECT IS NOT PLAYABLE.**
+> ## **UNTESTED. UNFINISHED. EXPECT CRASHES, HANGS, BLACK SCREENS AND BROKEN GRAPHICS.**
+> **This is an early, in-progress research project. Nothing here is guaranteed to build or run
+> on your machine. Do not expect a working game.**
+
 # NCAA Football 14 — PS3 static recompilation
 
 A static recompilation of **NCAA Football 14 (PS3, BLUS31159, v1.02)** to native Windows x64,
@@ -10,8 +17,16 @@ built on [ps3recomp](https://github.com/sp00nznet/ps3recomp) with a D3D12 backen
 
 ## Status
 
-Boots through the intro and title screen into the menus and in-game 3D view. See
-[docs/progress.md](docs/progress.md) for the detailed log.
+**🚧 WORK IN PROGRESS — UNTESTED ON THE v1.02 BASE 🚧**
+
+- **The current build and run scripts have NOT been verified end to end on the official v1.02 EBOOT.**
+- Development builds have reached the intro, title screen, menus and parts of the in-game
+  3D view, but **with many known issues**: stalls, missing or wrong rendering, audio gaps and
+  crashes after extended play.
+- **A full build takes ~1 hour and needs ~32 GB RAM** (the generated sources are ~6 GB of C++).
+- Gameplay, saves and modes are **not** working reliably.
+
+See [docs/progress.md](docs/progress.md) for the detailed log.
 
 ## Requirements
 

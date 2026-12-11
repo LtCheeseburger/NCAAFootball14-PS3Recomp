@@ -77,6 +77,14 @@ message(STATUS "Lifted sources:  ${RECOMP_SOURCE_COUNT} file(s)")
 add_subdirectory("${PS3RECOMP_DIR}" "${CMAKE_BINARY_DIR}/ps3recomp_sdk"
                  EXCLUDE_FROM_ALL)
 
+# RelWithDebInfo's default /Ob1 inlines only functions marked inline. The runtime
+# (memory access, GCM drain, RSX backend) is small enough to build with full
+# inlining; the huge lifted PPU TUs keep /Ob1 so their build time stays sane.
+# The last /Ob on the command line wins.
+if(MSVC AND TARGET ps3recomp_runtime)
+    target_compile_options(ps3recomp_runtime PRIVATE $<$<CONFIG:RelWithDebInfo>:/Ob2>)
+endif()
+
 # ---------------------------------------------------------------------------
 # The HLE NID table
 # ---------------------------------------------------------------------------
