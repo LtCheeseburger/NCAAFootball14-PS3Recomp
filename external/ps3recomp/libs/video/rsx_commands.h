@@ -101,6 +101,7 @@ extern "C" {
 
 /* Draw commands */
 #define NV4097_SET_BEGIN_END                    0x00001808
+#define NV4097_INLINE_ARRAY                     0x00001818
 #define NV4097_DRAW_ARRAYS                     0x00001814
 #define NV4097_SET_INDEX_ARRAY_ADDRESS         0x0000181C
 #define NV4097_SET_INDEX_ARRAY_DMA             0x00001820
@@ -395,6 +396,16 @@ typedef struct rsx_state {
     int stencil_dirty;
     int texture_dirty;
     int vertex_dirty;
+
+    /* NV4097_INLINE_ARRAY (0x1818): vertex data pushed into the command stream
+     * between BEGIN_END(prim) and BEGIN_END(0). While a draw of it is being
+     * recorded, rsx_fetch_attrib reads every enabled attribute from this
+     * big-endian buffer instead of guest memory: vertex vi, attribute i at
+     * inline_buf + vi * inline_stride + inline_attr_off[i]. */
+    int        inline_active;
+    const u8*  inline_buf;
+    u32        inline_stride;
+    u32        inline_attr_off[16];
 } rsx_state;
 
 /* ---------------------------------------------------------------------------

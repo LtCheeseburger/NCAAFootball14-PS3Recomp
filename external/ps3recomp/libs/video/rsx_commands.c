@@ -299,6 +299,11 @@ static int process_texture_control3(rsx_state* state, u32 method, u32 data)
  * OFFSET registers: 0x1680 + attrib*4  (16 attributes)
  * -----------------------------------------------------------------------*/
 
+/* NV4097_INLINE_ARRAY bytes of the current BEGIN/END batch (see the 0x1818
+ * handler). 512 KB covers 2047-dword headers many times over. */
+static u8  s_inline[512 * 1024];
+static u32 s_inline_n;
+
 static int process_vertex_attrib_method(rsx_state* state, u32 method, u32 data)
 {
     if (method >= NV4097_SET_VERTEX_DATA_ARRAY_FORMAT &&
@@ -836,9 +841,55 @@ int rsx_process_method(rsx_state* state, u32 method, u32 data)
     }
 
 
+    /* NV4097_INLINE_ARRAY: vertex data inside the command stream. Collect it
+     * (as big-endian bytes, the layout rsx_fetch_attrib decodes) until
+     * BEGIN_END(0), which draws it. It was dropped entirely before: NCAA 14
+     * draws its menu UI this way, so the tiles' texture stayed empty. */
+    if (method == NV4097_INLINE_ARRAY) {
+        if (s_inline_n + 4 <= sizeof s_inline) {
+            s_inline[s_inline_n++] = (u8)(data >> 24); s_inline[s_inline_n++] = (u8)(data >> 16);
+            s_inline[s_inline_n++] = (u8)(data >> 8);  s_inline[s_inline_n++] = (u8)data;
+        }
+        return 0;
+    }
+
     /* Draw */
+    if (method == NV4097_SET_BEGIN_END && data == 0 && s_inline_n) {
+        /* End of an inline-array batch: enabled attributes are interleaved in
+         * index order, each taking its host size (RPCS3's layout: s1/sf/s32k 2
+         * bytes per component, f 4, ub/ub256 always 4 bytes, cmp 4). */
+        u32 stride = 0;
+        for (int i = 0; i < RSX_MAX_VERTEX_ATTRIBS && i < 16; i++) {
+            const rsx_vertex_attrib* a = &state->vertex_attribs[i];
+            state->inline_attr_off[i] = stride;
+            if (!a->size) continue;
+            u32 sz;
+            switch (a->type) {
+            case 1: case 3: case 5: sz = 2u * a->size; break;   /* S1, SF, S32K */
+            case 4: case 7: case 6: sz = 4u; break;              /* UB, UB256, CMP */
+            default: sz = 4u * a->size; break;                   /* F */
+            }
+            stride += sz;
+        }
+        const u32 nverts = stride ? s_inline_n / stride : 0;
+        { static int _n = 0; if (PS3_LOG_FIRST(_n, 12) || getenv("INLINE_DBG"))
+            fprintf(stderr, "[RSX] INLINE_ARRAY prim=%u bytes=%u stride=%u -> %u verts (fp=0x%X surf=0x%X)\n",
+                    state->primitive_type, s_inline_n, stride, nverts, state->shader_program,
+                    state->surface_color_offset[0]); }
+        if (nverts && s_backend && s_backend->draw_arrays) {
+            state->inline_buf = s_inline;
+            state->inline_stride = stride;
+            state->inline_active = 1;
+            s_backend->draw_arrays(s_backend->userdata, state->primitive_type, 0, nverts);
+            state->inline_active = 0;
+        }
+        s_inline_n = 0;
+        state->in_begin_end = 0;
+        return 0;
+    }
     if (method == NV4097_SET_BEGIN_END) {
         if (data != 0) {
+            s_inline_n = 0;
             state->primitive_type = data;
             state->in_begin_end = 1;
             state->begin_epoch++;
