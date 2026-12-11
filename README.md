@@ -49,7 +49,7 @@ git clone --recursive <this repo>
    $env:NCAA14_DISC = "D:\path\to\BLUS31159"          # disc folder (contains PS3_GAME)
    $env:NCAA14_GAME = "D:\path\to\dev_hdd0\game\BLUS31159"  # installed v1.02 update
    ```
-3. Lift the PPU/SPU code into `build\gen\` (see [docs/ps3recomp-notes.md](docs/ps3recomp-notes.md) and [docs/spu-modules.md](docs/spu-modules.md)).
+3. Lift the PPU/SPU code into `build\gen\`: `tools\lift_all.bat` (needs only `inputs\EBOOT.ELF`; the PPU lift is long and RAM-heavy). Details: [docs/ps3recomp-notes.md](docs/ps3recomp-notes.md), [docs/spu-modules.md](docs/spu-modules.md).
 4. Build: `tools\build_game.bat` (applies `patches/ps3recomp/*` to the submodule, applies hotfixes to the generated code, builds `ncaa14.exe`).
 5. Test (no game files needed): `python -I tools\run_tests.py`
 6. Run: `tools\run_game.bat`. Writable state (saves, cache) goes to the git-ignored `run\`.
