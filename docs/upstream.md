@@ -45,3 +45,6 @@ Implements Initialize, Finalize, StartContentSearch, and End for an empty offlin
 
 ## D3D12 texture gamma and expansion inputs (patch 0010)
 The legacy backend passed zero color masks to the shared fragment decompiler. NCAA gameplay capture 62 requests RGB gamma decoding on many textures (ADDRESS 70710101/70710303; derived mask 7). Derive per-unit masks using rsx_texture_gamma_mask/expand_mask, restrict them to shader-referenced fetches, pass them through the buffered volume-capable decompiler, and key/hash/compare/store both arrays with the PSO. RSX_TEXTURE_COLOR=0 provides an A/B diagnostic. This corrects missing semantics; it does not repair all remaining model/UI defects. Run 63's actual compiled HLSL dumps include gamma helpers, with no observed compiler failure/device loss.
+
+## cellPad host provider (patch 0023)
+`cellPad_set_host_provider(poll, rumble)` lets a port supply its own pad state per host port (here: SDL3 gamepads from `game/sdl_input.cpp`). The provider overrides the built-in XInput/SDL2 backend only on the ports it reports connected; the keyboard fallback and PAD_FILE/PAD_SCRIPT are unchanged, and `cellPadSetActDirect` on a provider port goes to its rumble callback. Upstream candidate: it would let ports move to SDL3 without the runtime itself depending on SDL3. Test: `tools/test_pad_host_provider.py`.

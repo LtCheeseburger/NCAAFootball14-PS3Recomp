@@ -33,6 +33,7 @@ See [docs/progress.md](docs/progress.md) for the detailed log.
 - Windows 10/11 x64, a D3D12 GPU
 - Visual Studio 2022 (clang-cl), CMake, Ninja (bundled with VS)
 - Python 3.10+
+- Git and network access on the first configure: CMake fetches SDL3 (pinned `release-3.4.22`) into the build tree and links it statically. To use an installed SDL3 instead, configure with `-DNCAA_SYSTEM_SDL3=ON` (and `-DSDL3_DIR=...`); an MSYS2/MinGW SDL3 does not build with clang-cl.
 - MSYS2 ucrt64 gcc (`C:\msys64\ucrt64\bin\gcc.exe`, or set `CC`), only for the unit tests
 - RPCS3, only to decrypt your own EBOOT
 - Your own NCAA Football 14 disc dump (BLUS31159, **unmodified**) + the official v1.02 update
@@ -53,6 +54,12 @@ git clone --recursive <this repo>
 4. Build: `tools\build_game.bat` (applies `patches/ps3recomp/*` to the submodule, applies hotfixes to the generated code, builds `ncaa14.exe`).
 5. Test (no game files needed): `python -I tools\run_tests.py`
 6. Run: `tools\run_game.bat`. Writable state (saves, cache) goes to the git-ignored `run\`.
+
+## Controls
+
+Controllers come in through SDL3 (`game/sdl_input.cpp`): Xbox, DualShock 4, DualSense, Switch Pro and other pads SDL knows, with hotplug, up to 4 (pad ports 0-3 in connect order). Buttons map by position: bottom = Cross, right = Circle, left = Square, top = Triangle; View/Share = SELECT, Menu/Options = START. The log shows `[sdl3] gamepad connected: ... -> pad port N`.
+
+A port SDL has no pad on falls back to the runtime's XInput backend, and port 0 then to the keyboard (arrows = d-pad, Z/X/A/S = Cross/Circle/Square/Triangle, Q/W = L1/R1, 1/2 = L2/R2, Enter = START, Tab = SELECT). `PAD_FILE` / `PAD_SCRIPT` scripted input overrides all of these. `NCAA_NO_SDL=1` turns SDL off; `PAD_NO_KEYBOARD=1` turns the keyboard off.
 
 ## Layout
 
