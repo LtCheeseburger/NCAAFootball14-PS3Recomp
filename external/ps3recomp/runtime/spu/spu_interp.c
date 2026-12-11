@@ -433,7 +433,7 @@ uint32_t spu_interp_run_until(spu_context* ctx, uint32_t start_lsa, uint32_t sto
         /* Credit an entry inside a resident code region to the image that
          * owns it, so the list names the lift that's missing the entry. */
         uint32_t pc = start_lsa & 0x3FFFC, key = pc; int owner = ctx->image_id;
-        for (unsigned s = 0; s < 4; ++s)
+        for (unsigned s = 0; s < SPU_RESIDENT_CODE_SLOTS; ++s)
             if (ctx->resident_code[s].image_id && pc >= ctx->resident_code[s].lsa &&
                 pc - ctx->resident_code[s].lsa < ctx->resident_code[s].size) {
                 owner = ctx->resident_code[s].image_id;

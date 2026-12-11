@@ -10,6 +10,11 @@
 #ifndef SPU_CONTEXT_H
 #define SPU_CONTEXT_H
 
+#ifndef SPU_RESIDENT_CODE_SLOTS
+/* Concurrently resident relocatable/bounded code images per SPU (NCAA14: AudioCore
+ * exhausts 16 slots with simultaneously resident Sound graph plugins). */
+#define SPU_RESIDENT_CODE_SLOTS 64u
+#endif
 #include "../../include/ps3emu/ps3types.h"
 #include "../../include/ps3emu/log_first.h"
 #include <stdint.h>
@@ -306,7 +311,7 @@ typedef struct spu_context {
          * (spu_overlay_register_region_reloc): its functions are registered at
          * canon + offset, wherever the title placed this copy. 0 = ordinary placed lift. */
         uint32_t canon;
-    } resident_code[4];
+    } resident_code[SPU_RESIDENT_CODE_SLOTS];
     /* Placement minus canonical base of the relocatable code running now (spu_lifter.py
      * --reloc): lifted relocatable code adds it to every address it derives from its own
      * pc. Set by the dispatcher on entry into such code; only that code reads it. */
