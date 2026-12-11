@@ -1,3 +1,4 @@
+import os
 """Exercise the real offline cellSearch HLE lifecycle and callback ABI."""
 from pathlib import Path
 import subprocess
@@ -37,5 +38,5 @@ int main(void) {
 '''
 fixture=out/'test.c'
 fixture.write_text(source)
-subprocess.run([r'C:\msys64\ucrt64\bin\gcc.exe','-std=c11','-UNDEBUG','-I'+str(root/'external/ps3recomp/include'),'-I'+str(root/'external/ps3recomp/libs/system'),str(fixture),str(root/'external/ps3recomp/libs/system/cellSearch.c'),'-o',str(out/'test.exe')],check=True)
+subprocess.run([(os.environ.get('CC') or (r'C:\msys64\ucrt64\bin\gcc.exe' if os.path.exists(r'C:\msys64\ucrt64\bin\gcc.exe') else __import__('shutil').which('gcc'))),'-std=c11','-UNDEBUG','-I'+str(root/'external/ps3recomp/include'),'-I'+str(root/'external/ps3recomp/libs/system'),str(fixture),str(root/'external/ps3recomp/libs/system/cellSearch.c'),'-o',str(out/'test.exe')],check=True)
 subprocess.run([str(out/'test.exe')],check=True)

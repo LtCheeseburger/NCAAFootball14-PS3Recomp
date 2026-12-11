@@ -33,6 +33,7 @@ See [docs/progress.md](docs/progress.md) for the detailed log.
 - Windows 10/11 x64, a D3D12 GPU
 - Visual Studio 2022 (clang-cl), CMake, Ninja (bundled with VS)
 - Python 3.10+
+- MSYS2 ucrt64 gcc (`C:\msys64\ucrt64\bin\gcc.exe`, or set `CC`), only for the unit tests
 - RPCS3, only to decrypt your own EBOOT
 - Your own NCAA Football 14 disc dump (BLUS31159, **unmodified**) + the official v1.02 update
 
@@ -50,7 +51,8 @@ git clone --recursive <this repo>
    ```
 3. Lift the PPU/SPU code into `build\gen\` (see [docs/ps3recomp-notes.md](docs/ps3recomp-notes.md) and [docs/spu-modules.md](docs/spu-modules.md)).
 4. Build: `tools\build_game.bat` (applies `patches/ps3recomp/*` to the submodule, applies hotfixes to the generated code, builds `ncaa14.exe`).
-5. Run: `tools\run_game.bat`. Writable state (saves, cache) goes to the git-ignored `run\`.
+5. Test (no game files needed): `python -I tools\run_tests.py`
+6. Run: `tools\run_game.bat`. Writable state (saves, cache) goes to the git-ignored `run\`.
 
 ## Layout
 

@@ -49,7 +49,7 @@ int main(void) {
 '''
 (out/'fixture.c').write_text(fixture)
 units=['spu_channels.c','spu_drain.c','spu_lockstep.c','spu_coherency.c','spu_workload.c','spurs_policy.c','spurs_job.c','spu_tsp_weak.c','spu_vm_pagemap.c','spurs_policy_blob_weak.c','spu_interp.c']
-cc=os.environ.get('CC',r'C:\msys64\ucrt64\bin\gcc.exe')
+cc=(os.environ.get('CC') or (r'C:\msys64\ucrt64\bin\gcc.exe' if os.path.exists(r'C:\msys64\ucrt64\bin\gcc.exe') else __import__('shutil').which('gcc')))
 cmd=[cc,'-std=gnu17','-O1','-UNDEBUG','-I'+str(root/'external/ps3recomp/include'),'-I'+str(spu),'-I'+str(root/'external/ps3recomp/runtime/platform'),str(out/'fixture.c')]
 cmd += [str(p) for n in ('a','b') for p in (out/n).glob('*.c')]
 cmd += [str(spu/u) for u in units]+[str(root/'external/ps3recomp/runtime/platform/win32_compat.c'),'-pthread','-lm','-Wl,--wrap=spu_drain_call','-o',str(out/'test.exe')]

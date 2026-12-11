@@ -5,7 +5,7 @@ root = Path(__file__).resolve().parents[1]
 spu = root / 'external/ps3recomp/runtime/spu'
 out = root / 'build/spu-handoff'
 out.mkdir(exist_ok=True)
-cc = os.environ.get('CC', r'C:\msys64\ucrt64\bin\gcc.exe')
+cc = (os.environ.get('CC') or (r'C:\msys64\ucrt64\bin\gcc.exe' if os.path.exists(r'C:\msys64\ucrt64\bin\gcc.exe') else __import__('shutil').which('gcc')))
 source = (spu/'tests/test_spu_interpreter_handoff.c').read_text()
 source = source.replace('../spu_helpers.h', 'spu_helpers.h').replace('../spu_interp.h', 'spu_interp.h')
 # Keep the real runtime; only provide the unused renderer's diagnostic flag.

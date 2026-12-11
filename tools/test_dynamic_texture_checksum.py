@@ -36,6 +36,6 @@ int main(void) {
 }
 '''
 (out/'test.c').write_text(source)
-subprocess.run([r'C:\msys64\ucrt64\bin\gcc.exe','-std=c11','-O2','-UNDEBUG',str(out/'test.c'),'-o',str(out/'test.exe')],check=True)
+subprocess.run([(os.environ.get('CC') or (r'C:\msys64\ucrt64\bin\gcc.exe' if os.path.exists(r'C:\msys64\ucrt64\bin\gcc.exe') else __import__('shutil').which('gcc'))),'-std=c11','-O2','-UNDEBUG',str(out/'test.c'),'-o',str(out/'test.exe')],check=True)
 subprocess.run([str(out/'test.exe')],check=True)
 
