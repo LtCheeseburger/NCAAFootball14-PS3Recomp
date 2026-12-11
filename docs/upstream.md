@@ -48,3 +48,6 @@ The legacy backend passed zero color masks to the shared fragment decompiler. NC
 
 ## Render-target substitution checks the texture format (patch 0022)
 A sampler bound to an offscreen render target (exact offset match) or, for display-sized samplers, to the frame copy (`SCREEN_AS_TEX`) read that GPU surface even when the texture format could not alias it. NCAA 14's FMV player decodes a 1280x720 B8 Y plane; the display-size rule bound the frame being rendered to it, so every movie fed back into itself (blown out, mirrored), while the 640x360 chroma planes read guest memory correctly. B8, G8B8 and DXT samplers now always read guest memory (`rt_tex_compatible`); `RT_FMT_STRICT=0` restores the old binding. Verified: intro FMV renders correctly on the official v1.02 EBOOT.
+
+## cellPad host provider (patch 0023)
+`cellPad_set_host_provider(poll, rumble)` lets a port supply its own pad state per host port (here: SDL3 gamepads from `game/sdl_input.cpp`). The provider overrides the built-in XInput/SDL2 backend only on the ports it reports connected; the keyboard fallback and PAD_FILE/PAD_SCRIPT are unchanged, and `cellPadSetActDirect` on a provider port goes to its rumble callback. Upstream candidate: it would let ports move to SDL3 without the runtime itself depending on SDL3. Test: `tools/test_pad_host_provider.py`.

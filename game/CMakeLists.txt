@@ -230,6 +230,46 @@ target_link_libraries(${PROJECT_NAME} PRIVATE
     ps3recomp_runtime
 )
 
+# ---------------------------------------------------------------------------
+# SDL3 (gamepad input)
+# ---------------------------------------------------------------------------
+# game/sdl_input.cpp feeds SDL3 gamepads into cellPad. By default the pinned
+# release is fetched once into the build tree (needs git + network on the first
+# configure) and linked statically, so a fresh clone builds with no setup and
+# the exe needs no DLL. -DNCAA_SYSTEM_SDL3=ON uses an installed SDL3 instead
+# (find_package; -DSDL3_DIR=...). It is off by default because an MSYS2/MinGW
+# SDL3 on the PATH is found first and its headers do not build with clang-cl.
+set(NCAA_SDL3_TAG "release-3.4.22" CACHE STRING "SDL3 git tag fetched when NCAA_SYSTEM_SDL3 is off")
+option(NCAA_SYSTEM_SDL3 "Use an installed SDL3 (find_package) instead of fetching it" OFF)
+if(NCAA_SYSTEM_SDL3)
+    find_package(SDL3 CONFIG REQUIRED)
+endif()
+if(NCAA_SYSTEM_SDL3)
+    message(STATUS "SDL3:            installed (${SDL3_DIR})")
+else()
+    message(STATUS "SDL3:            fetching ${NCAA_SDL3_TAG} (static)")
+    include(FetchContent)
+    set(SDL_SHARED OFF CACHE BOOL "" FORCE)
+    set(SDL_STATIC ON CACHE BOOL "" FORCE)
+    set(SDL_TEST_LIBRARY OFF CACHE BOOL "" FORCE)
+    set(SDL_EXAMPLES OFF CACHE BOOL "" FORCE)
+    set(SDL_INSTALL OFF CACHE BOOL "" FORCE)
+    FetchContent_Declare(SDL3
+        GIT_REPOSITORY https://github.com/libsdl-org/SDL.git
+        GIT_TAG        ${NCAA_SDL3_TAG}
+        GIT_SHALLOW    TRUE)
+    FetchContent_MakeAvailable(SDL3)
+endif()
+# Its own library so that SDL3's include directory stays off the game target:
+# a new include path there changes the compile command of every lifted TU and
+# costs a full rebuild. Only the link requirements reach the executable.
+add_library(ncaa_sdl_input STATIC sdl_input.cpp)
+target_include_directories(ncaa_sdl_input PRIVATE
+    "${PS3RECOMP_DIR}/include" "${PS3RECOMP_DIR}/libs/input")
+target_link_libraries(ncaa_sdl_input PRIVATE SDL3::SDL3)
+target_compile_definitions(ncaa_sdl_input PRIVATE _CRT_SECURE_NO_WARNINGS)
+target_link_libraries(${PROJECT_NAME} PRIVATE ncaa_sdl_input)
+
 # The runtime is C++, and on Apple also Objective-C. Letting CMake infer the
 # link language from the generated C would leave the C++ standard library out.
 set_target_properties(${PROJECT_NAME} PROPERTIES LINKER_LANGUAGE CXX)

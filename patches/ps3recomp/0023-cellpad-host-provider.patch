@@ -1,0 +1,106 @@
+diff --git a/libs/input/cellPad.c b/libs/input/cellPad.c
+index 5f8a2fa2..9e9d8be4 100644
+--- a/libs/input/cellPad.c
++++ b/libs/input/cellPad.c
+@@ -776,6 +776,48 @@ static unsigned long long pad_now_ms(void)
+ #endif
+ }
+ 
++/* Host provider (cellPad_set_host_provider). */
++static cellPad_host_poll_fn   s_host_poll;
++static cellPad_host_rumble_fn s_host_rumble;
++static int                    s_host_owned[PAD_MAX_HOST_PORTS];
++
++void cellPad_set_host_provider(cellPad_host_poll_fn poll, cellPad_host_rumble_fn rumble)
++{
++    pad_lock();
++    s_host_poll = poll;
++    s_host_rumble = rumble;
++    memset(s_host_owned, 0, sizeof s_host_owned);
++    pad_unlock();
++}
++
++static void pad_poll_host_provider(void)
++{
++    for (int i = 0; i < PAD_MAX_HOST_PORTS; i++) {
++        CellPadHostReport r;
++        memset(&r, 0, sizeof r);
++        r.lx = r.ly = r.rx = r.ry = 128;
++        s_host_owned[i] = s_host_poll(i, &r) ? 1 : 0;
++        if (!s_host_owned[i]) continue;
++        PadHostState* hs = &s_host_state[i];
++        const u16 b = r.buttons;
++        hs->connected = 1;
++        hs->buttons = b;
++        hs->analog_lx = r.lx; hs->analog_ly = r.ly;
++        hs->analog_rx = r.rx; hs->analog_ry = r.ry;
++        hs->trigger_l2 = r.l2; hs->trigger_r2 = r.r2;
++        hs->press_up       = (b & CELL_PAD_CTRL_UP)       ? 255 : 0;
++        hs->press_down     = (b & CELL_PAD_CTRL_DOWN)     ? 255 : 0;
++        hs->press_left     = (b & CELL_PAD_CTRL_LEFT)     ? 255 : 0;
++        hs->press_right    = (b & CELL_PAD_CTRL_RIGHT)    ? 255 : 0;
++        hs->press_triangle = (b & CELL_PAD_CTRL_TRIANGLE) ? 255 : 0;
++        hs->press_circle   = (b & CELL_PAD_CTRL_CIRCLE)   ? 255 : 0;
++        hs->press_cross    = (b & CELL_PAD_CTRL_CROSS)    ? 255 : 0;
++        hs->press_square   = (b & CELL_PAD_CTRL_SQUARE)   ? 255 : 0;
++        hs->press_l1       = (b & CELL_PAD_CTRL_L1)       ? 255 : 0;
++        hs->press_r1       = (b & CELL_PAD_CTRL_R1)       ? 255 : 0;
++    }
++}
++
+ static void pad_poll_backend(void)
+ {
+     static unsigned long long s_last_ms = 0;
+@@ -793,6 +835,8 @@ static void pad_poll_backend(void)
+ #elif PAD_BACKEND_SDL2
+     pad_poll_sdl2();
+ #endif
++    /* The provider overrides the built-in backend port by port. */
++    if (s_host_poll) pad_poll_host_provider();
+     if (!s_host_state[0].connected) pad_poll_keyboard();
+     pad_track_assign();
+     pad_unlock();
+@@ -1485,6 +1529,11 @@ s32 cellPadSetActDirect(u32 port_no, CellPadActParam* param)
+     s_rumble[port_no].lo = lo;
+     s_rumble[port_no].hi = hi;
+ 
++    if (s_host_owned[port_no]) {
++        if (s_host_rumble) s_host_rumble((int)port_no, lo, hi);
++        return CELL_OK;
++    }
++
+ #if PAD_BACKEND_XINPUT
+     /* XInput keeps the motors at what they were last set to: no renewal. */
+     if (s_host_state[port_no].connected) {
+diff --git a/libs/input/cellPad.h b/libs/input/cellPad.h
+index b35fcb6d..c14c5fc8 100644
+--- a/libs/input/cellPad.h
++++ b/libs/input/cellPad.h
+@@ -202,6 +202,27 @@ s32 cellPadClearBuf(u32 port_no);
+ /* Internal: call once per frame to update pad state from host input */
+ void cellPad_poll(void);
+ 
++/* Host pad provider: a port's own input layer (SDL3 gamepads, say) that the
++ * runtime asks for each host port's state in place of its built-in backend
++ * (XInput on Windows, SDL2 elsewhere). The built-in backend still serves any
++ * port the provider leaves disconnected, and the keyboard fallback still fills
++ * port 0 when neither has a pad there, so registering one takes nothing away.
++ *
++ * poll(port, out): fill *out and return nonzero if a pad is on host port
++ * `port` (0-3); return 0 to leave the port to the built-in backend. Called
++ * with the pad lock held, at most every 4 ms, from whichever guest thread
++ * polls: it must not block -- copy a snapshot, do not pump events.
++ * rumble(port, lo, hi): motor levels 0-65535 (lo = large/left motor). May be
++ * NULL. Register before cellPadInit, or pass NULLs to unregister. */
++typedef struct CellPadHostReport {
++    u16 buttons;            /* CELL_PAD_CTRL_* */
++    u8  lx, ly, rx, ry;     /* 0-255, 128 centred, up/left = 0 */
++    u8  l2, r2;             /* trigger travel 0-255 */
++} CellPadHostReport;
++typedef int  (*cellPad_host_poll_fn)(int port, CellPadHostReport* out);
++typedef void (*cellPad_host_rumble_fn)(int port, u16 lo, u16 hi);
++void cellPad_set_host_provider(cellPad_host_poll_fn poll, cellPad_host_rumble_fn rumble);
++
+ #ifdef __cplusplus
+ }
+ #endif

@@ -501,6 +501,7 @@ static int run_guest(uint32_t entry, uint32_t stack_top) { return ppu_run(entry,
 #endif
 
 /* NCAA14 watchdog hooks (see NCAA_WATCHDOG in main). */
+extern "C" void ncaa_sdl_input_start(void);  /* game/sdl_input.cpp */
 extern "C" void ncaa_dump_sync_objects(void); /* game/ncaa_debug.c */
 extern "C" void ncaa_dump_watch_words(void);  /* game/ncaa_debug.c */
 extern "C" const char* g_hle_inflight[];      /* ppu_hle.cpp, 64 entries */
@@ -523,6 +524,8 @@ int main(int argc, char** argv)
 #endif
 
     printf("=== ps3recomp game runner ===\n");
+
+    ncaa_sdl_input_start();   /* SDL3 gamepads -> cellPad (game/sdl_input.cpp) */
 
     if (!alloc_guest_vm()) {
         fprintf(stderr, "ERROR: could not allocate the guest address space\n");
