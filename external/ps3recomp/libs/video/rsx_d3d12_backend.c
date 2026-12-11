@@ -189,6 +189,7 @@ static u32 s_gf_rawgen;   /* bumped whenever the raw ring is reset */
 #define FP_MAX_BYTES 32768u
 #define FPS_ARENA_SIZE (16u << 20)
 static u8* s_fps_arena; static u32 s_fps_off; static u32 s_fps_last;   /* s_fps_last: offset+1 of the newest snapshot */
+#define FP_CTRL_SRGB_OUT 0x80000000u  /* fp_ctrl: sRGB colour output (rec_fp_ctrl) */
 static const u8* s_fp_ucode_override;   /* vp_get_fp_pso: read this instead of guest memory */
 static u32 s_cap_fpsnap[4096];   /* rsxcap: the last batch's fp_snap, kept past the reset */
 static int s_fp_dump_tiny;   /* vp_get_fp_pso: this draw renders to a 1x1 target */
@@ -1952,7 +1953,7 @@ static void rsx_capture_frame(u32 fi, u32 ndraws, u32 capidx)
                       FILE* hf = fopen(pth, "r");
                       if (hf) fclose(hf);
                       else { static char hb[262144];
-                             if (rsx_fp_decompile(src, FP_MAX_BYTES, r->fp_ctrl, hb, sizeof hb) > 0) {
+                             if (rsx_fp_decompile(src, FP_MAX_BYTES, r->fp_ctrl & ~FP_CTRL_SRGB_OUT, hb, sizeof hb) > 0) {
                                  hf = fopen(pth, "w"); if (hf) { fputs(hb, hf); fclose(hf); } } }
                       extern u32 rsx_fp_code_hash(const u8*, u32);
                       fprintf(mf, "      hlsl=fp_%08X.hlsl (%u bytes) code=%08X\n", fh, psz,
@@ -3008,6 +3009,8 @@ static ID3D12PipelineState* vp_get_fp_pso(int vs_idx, u32 fp_addr, u32 blend, in
      * RSX_FP_CTRL_AUTO=1 restores the guess. */
     static int ctrl_auto = -1;
     if (ctrl_auto < 0) ctrl_auto = getenv("RSX_FP_CTRL_AUTO") ? 1 : 0;
+    const int srgb_out = (ctrl & FP_CTRL_SRGB_OUT) != 0;
+    ctrl &= ~FP_CTRL_SRGB_OUT;
     u32 fp_ctrl = ctrl_auto ? RSX_FP_CTRL_AUTO : ctrl;
     /* Inline constants come from b1 (fp_k[], refilled from the ucode every draw,
      * see the b1 upload), not literals: the pipeline cache is keyed on a hash
@@ -3044,6 +3047,9 @@ static ID3D12PipelineState* vp_get_fp_pso(int vs_idx, u32 fp_addr, u32 blend, in
     if (unnorm_mask) {
         rsx_fp_apply_unnorm_scale(hlsl, sizeof(hlsl), unnorm_mask, (const u32 (*)[3])unnorm_dim, cube_mask & 0xFFFFu, 0);
     }
+    if (srgb_out && rsx_fp_apply_srgb_output(hlsl, sizeof(hlsl)) < 0) {
+        static int _w = 0; if (PS3_LOG_FIRST(_w, 8))
+            fprintf(stderr, "[FP] fp=0x%08X: sRGB output requested but not applied%c", fp_addr, 10); }
     /* FP_LIST=1: every program the title actually compiles, with its size. A
      * fragment program that hangs the GPU shows up here as an implausible
      * instruction count long before it shows up as a TDR. */
@@ -4465,10 +4471,22 @@ static void vp_record_cb(u32 slot, int vs_idx, const D3D12DrawRecord* dr)
 
 /* The SET_SHADER_CONTROL bits a guest FP's translation depends on. */
 #define FP_CTRL_BITS (CELL_GCM_SHADER_CONTROL_32_BITS_EXPORTS | CELL_GCM_SHADER_CONTROL_DEPTH_EXPORT)
+/* Not a SHADER_CONTROL bit: the draw's SET_SHADER_PACKER asks for sRGB-encoded
+ * colour writes (rsx_fp_srgb_output_enabled). Carried in fp_ctrl so it is part
+ * of the pipeline key; stripped before the decompiler sees the word. NCAA 14
+ * composites its UI layer with a gamma-decoding fetch and relies on this to
+ * re-encode: without it every menu came out at in^2.2 (near black).
+ * RSX_NO_SRGB_OUT=1 ignores the register. */
 static u32 rec_fp_ctrl(void)
 {
     const rsx_state* st = s_d3d.current_rsx_state;
-    return st ? (st->shader_control & FP_CTRL_BITS) : CELL_GCM_SHADER_CONTROL_32_BITS_EXPORTS;
+    if (!st) return CELL_GCM_SHADER_CONTROL_32_BITS_EXPORTS;
+    u32 c = st->shader_control & FP_CTRL_BITS;
+    static int off = -1; if (off < 0) off = getenv("RSX_NO_SRGB_OUT") ? 1 : 0;
+    if (!off && rsx_fp_srgb_output_enabled(st->shader_packer, st->shader_control,
+                                           st->surface_format & 0x1Fu))
+        c |= FP_CTRL_SRGB_OUT;
+    return c;
 }
 
 /* The draw's depth surface (none when the surface format has no depth), and
