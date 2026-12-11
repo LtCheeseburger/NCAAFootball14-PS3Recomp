@@ -51,3 +51,14 @@ A sampler bound to an offscreen render target (exact offset match) or, for displ
 
 ## cellPad host provider (patch 0023)
 `cellPad_set_host_provider(poll, rumble)` lets a port supply its own pad state per host port (here: SDL3 gamepads from `game/sdl_input.cpp`). The provider overrides the built-in XInput/SDL2 backend only on the ports it reports connected; the keyboard fallback and PAD_FILE/PAD_SCRIPT are unchanged, and `cellPadSetActDirect` on a provider port goes to its rumble callback. Upstream candidate: it would let ports move to SDL3 without the runtime itself depending on SDL3. Test: `tools/test_pad_host_provider.py`.
+
+## D3D12 backend honours SET_SHADER_PACKER sRGB output (patch 0025)
+
+`NV4097_SET_SHADER_PACKER` (0x1FEC) asks for sRGB-encoded colour writes to an
+integer surface. The draw engine already handled it; the D3D12 backend ignored
+the register. NCAA 14 composites its UI render target with a gamma-decoding
+texture fetch and relies on the packer to re-encode, so every menu reached the
+screen at roughly in^2.2 (tiles near black). The decoder now records the
+register, `rec_fp_ctrl` folds "sRGB out" into the pipeline key, and the
+compiled HLSL gets `rsx_fp_apply_srgb_output`. `RSX_NO_SRGB_OUT=1` disables it.
+Upstream candidate: yes, generic RSX behaviour.
