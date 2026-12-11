@@ -7077,6 +7077,55 @@ skip_dump_consider: ;
             }
         }
       } }
+    /* F12 (game window focused): capture one whole frame. An in-game frame is
+     * several batches (shadow/reflection/scene/post/UI) and only the last one
+     * draws to the display, so a single batch misses most of the scene. After
+     * the key, wait for the current frame to end (a display batch), then save
+     * every batch up to and including the next display batch as
+     * <RSX_CAP_DIR>/frame_NNN/frame_KK, one per batch (same RSX_CAP_TEX / RSX_CAP_HLSL extras;
+     * the last batch holds the backbuffer). NNN continues after the highest
+     * frame_NNN already there, from 100. RSX_CAP_KEY=0 disables. */
+    { static int on = -1, state = 0; static u32 kidx = 0, kb = 0;
+      static char saved_dir[300];
+      if (on < 0) { const char* e = getenv("RSX_CAP_KEY"); on = !(e && e[0] == '0'); }
+      if (on && s_dbg_last_draws > 0) {
+          int disp = 0;
+          for (u32 _i = 0; _i < s_dbg_last_draws && _i < MAX_DRAWS; _i++)
+              if (!s_d3d.draws[_i].is_clear && s_d3d.draws[_i].rt_off == 0) { disp = 1; break; }
+          if (state == 0 && (GetAsyncKeyState(VK_F12) & 1) && GetForegroundWindow() == s_d3d.hwnd)
+              state = 1;
+          /* RSX_CAP_KEY_AT=<frame_count>: press it once from a script. */
+          { static int parsed = 0; static u32 at = 0;
+            if (!parsed) { parsed = 1; const char* e = getenv("RSX_CAP_KEY_AT"); at = e ? (u32)atoi(e) : 0; }
+            if (at && state == 0 && s_d3d.frame_count >= at) { state = 1; at = 0; } }
+          if (state == 1 && disp) {            /* current frame ends here */
+              const char* base = getenv("RSX_CAP_DIR");
+              if (!base || !*base) base = "rsxcap";
+              snprintf(saved_dir, sizeof saved_dir, "%s", base);
+              if (!kidx) {
+                  kidx = 100;
+                  for (u32 _n = 100; _n < 1000; _n++) {
+                      char pth[340]; snprintf(pth, sizeof pth, "%s/frame_%u", base, _n);
+                      if (GetFileAttributesA(pth) != INVALID_FILE_ATTRIBUTES) kidx = _n + 1;
+                  }
+              }
+              CreateDirectoryA(saved_dir, NULL);
+              char fd[340]; snprintf(fd, sizeof fd, "%s/frame_%u", saved_dir, kidx);
+              CreateDirectoryA(fd, NULL);
+              _putenv_s("RSX_CAP_DIR", fd);  /* rsx_capture_frame -> <fd>/frame_KK */
+              kb = 0; state = 2;
+          } else if (state == 2) {
+              rsx_capture_frame(fi, s_dbg_last_draws, kb);
+              fprintf(stderr, "[RSXCAP] F12 frame_%u batch %u (%u draws%s)%c", kidx, kb,
+                      s_dbg_last_draws, disp ? ", display" : "", 10);
+              kb++;
+              if (disp || kb >= 64) {
+                  _putenv_s("RSX_CAP_DIR", saved_dir);
+                  fprintf(stderr, "[RSXCAP] F12 capture -> frame_%u (%u batches)%c", kidx, kb, 10);
+                  kidx++; state = 0;
+              }
+          }
+      } }
 
     /* Present, on the vblank unless D3D12_VSYNC=0: that one is for measuring a
      * title past the display's rate. Skipped for an offscreen-only batch. */
