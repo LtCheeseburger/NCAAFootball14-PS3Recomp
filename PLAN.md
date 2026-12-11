@@ -21,6 +21,25 @@ Reference emulator: **RPCS3**.
 
 ---
 
+## Roadmap to a full recomp (current, 2026-12)
+
+Phases 0–4 below are done: the build boots through intro, menus, coin toss and live gameplay
+with continuous audio. Remaining work, in order:
+
+| Phase | Goal | Exit criteria |
+|---|---|---|
+| **A. Reproducible build** | Fresh clone builds and runs from the README alone | Patches apply to a clean submodule; no step depends on files outside the repo + user inputs; one script runs all tests |
+| **B. Correct rendering** | Match RPCS3 output | Turf, stadium, jerseys (team palette LUT), glyphs correct; reference frames match RPCS3 captures per draw |
+| **C. SPU correctness** | No interpreter fallback in normal play | Patch 0017 rejoin stall fixed; every module RPCS3 runs in gameplay runs lifted; lift-vs-interp differential test per module |
+| **D. HLE coverage** | No MISSING imports | SaveData (incl. FixedDelete), OSK, cellSpurs, offline sceNp, Celp no-op; saves round-trip; controller input |
+| **E. Performance** | 60 presented FPS in gameplay | FIFO walker split from D3D12 recording; vertex fetch cost cut; outside-render_frame time profiled and fixed |
+| **F. Stability** | Full playthrough | 2-hour soak without crash; every mode (Play Now, Dynasty, RTG, UT offline, Practice, Mini-games) reachable; audio matches RPCS3 by ear |
+| **G. Release** | Phase 6/7 below | Mod loading, enhancements, "unplayable" banner removed |
+
+"Done" = all of A–F exit criteria met on the pinned v1.02 EBOOT.
+
+---
+
 ## Phase 0 — Inventory and pin the executable (≈1 week)
 
 1. Hash (SHA-256) every EBOOT/BIN, `.ast`, and `.og` file → `docs/inputs.md`.

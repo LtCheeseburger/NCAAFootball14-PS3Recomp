@@ -1,10 +1,12 @@
 diff --git a/runtime/ppu/ppu_loader.cpp b/runtime/ppu/ppu_loader.cpp
+index d8b6744..bab9e9e 100644
 --- a/runtime/ppu/ppu_loader.cpp
 +++ b/runtime/ppu/ppu_loader.cpp
-@@ -2136,6 +2136,21 @@ extern "C" void ppu_ww_note_atomic(uint32_t ea, uint32_t val, int width, void* r
+@@ -2135,6 +2135,22 @@ extern "C" void ppu_ww_note_atomic(uint32_t ea, uint32_t val, int width, void* r
+ {
      barrier_watch_hit(ea, val, width, ra);
  }
- 
++
 +/* Vector stores (stvx and friends) go through the generated header's inline
 + * vm_raw_st16, which never reached the store watch, so PPU_WVAL/PPU_WWATCH could
 + * not see who writes a matrix or vertex-constant row. The header calls this only
