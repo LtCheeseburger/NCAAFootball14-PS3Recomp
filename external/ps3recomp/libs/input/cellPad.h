@@ -202,6 +202,27 @@ s32 cellPadClearBuf(u32 port_no);
 /* Internal: call once per frame to update pad state from host input */
 void cellPad_poll(void);
 
+/* Host pad provider: a port's own input layer (SDL3 gamepads, say) that the
+ * runtime asks for each host port's state in place of its built-in backend
+ * (XInput on Windows, SDL2 elsewhere). The built-in backend still serves any
+ * port the provider leaves disconnected, and the keyboard fallback still fills
+ * port 0 when neither has a pad there, so registering one takes nothing away.
+ *
+ * poll(port, out): fill *out and return nonzero if a pad is on host port
+ * `port` (0-3); return 0 to leave the port to the built-in backend. Called
+ * with the pad lock held, at most every 4 ms, from whichever guest thread
+ * polls: it must not block -- copy a snapshot, do not pump events.
+ * rumble(port, lo, hi): motor levels 0-65535 (lo = large/left motor). May be
+ * NULL. Register before cellPadInit, or pass NULLs to unregister. */
+typedef struct CellPadHostReport {
+    u16 buttons;            /* CELL_PAD_CTRL_* */
+    u8  lx, ly, rx, ry;     /* 0-255, 128 centred, up/left = 0 */
+    u8  l2, r2;             /* trigger travel 0-255 */
+} CellPadHostReport;
+typedef int  (*cellPad_host_poll_fn)(int port, CellPadHostReport* out);
+typedef void (*cellPad_host_rumble_fn)(int port, u16 lo, u16 hi);
+void cellPad_set_host_provider(cellPad_host_poll_fn poll, cellPad_host_rumble_fn rumble);
+
 #ifdef __cplusplus
 }
 #endif

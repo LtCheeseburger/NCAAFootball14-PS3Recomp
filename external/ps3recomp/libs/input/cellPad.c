@@ -776,6 +776,48 @@ static unsigned long long pad_now_ms(void)
 #endif
 }
 
+/* Host provider (cellPad_set_host_provider). */
+static cellPad_host_poll_fn   s_host_poll;
+static cellPad_host_rumble_fn s_host_rumble;
+static int                    s_host_owned[PAD_MAX_HOST_PORTS];
+
+void cellPad_set_host_provider(cellPad_host_poll_fn poll, cellPad_host_rumble_fn rumble)
+{
+    pad_lock();
+    s_host_poll = poll;
+    s_host_rumble = rumble;
+    memset(s_host_owned, 0, sizeof s_host_owned);
+    pad_unlock();
+}
+
+static void pad_poll_host_provider(void)
+{
+    for (int i = 0; i < PAD_MAX_HOST_PORTS; i++) {
+        CellPadHostReport r;
+        memset(&r, 0, sizeof r);
+        r.lx = r.ly = r.rx = r.ry = 128;
+        s_host_owned[i] = s_host_poll(i, &r) ? 1 : 0;
+        if (!s_host_owned[i]) continue;
+        PadHostState* hs = &s_host_state[i];
+        const u16 b = r.buttons;
+        hs->connected = 1;
+        hs->buttons = b;
+        hs->analog_lx = r.lx; hs->analog_ly = r.ly;
+        hs->analog_rx = r.rx; hs->analog_ry = r.ry;
+        hs->trigger_l2 = r.l2; hs->trigger_r2 = r.r2;
+        hs->press_up       = (b & CELL_PAD_CTRL_UP)       ? 255 : 0;
+        hs->press_down     = (b & CELL_PAD_CTRL_DOWN)     ? 255 : 0;
+        hs->press_left     = (b & CELL_PAD_CTRL_LEFT)     ? 255 : 0;
+        hs->press_right    = (b & CELL_PAD_CTRL_RIGHT)    ? 255 : 0;
+        hs->press_triangle = (b & CELL_PAD_CTRL_TRIANGLE) ? 255 : 0;
+        hs->press_circle   = (b & CELL_PAD_CTRL_CIRCLE)   ? 255 : 0;
+        hs->press_cross    = (b & CELL_PAD_CTRL_CROSS)    ? 255 : 0;
+        hs->press_square   = (b & CELL_PAD_CTRL_SQUARE)   ? 255 : 0;
+        hs->press_l1       = (b & CELL_PAD_CTRL_L1)       ? 255 : 0;
+        hs->press_r1       = (b & CELL_PAD_CTRL_R1)       ? 255 : 0;
+    }
+}
+
 static void pad_poll_backend(void)
 {
     static unsigned long long s_last_ms = 0;
@@ -793,6 +835,8 @@ static void pad_poll_backend(void)
 #elif PAD_BACKEND_SDL2
     pad_poll_sdl2();
 #endif
+    /* The provider overrides the built-in backend port by port. */
+    if (s_host_poll) pad_poll_host_provider();
     if (!s_host_state[0].connected) pad_poll_keyboard();
     pad_track_assign();
     pad_unlock();
@@ -1484,6 +1528,11 @@ s32 cellPadSetActDirect(u32 port_no, CellPadActParam* param)
                       param->motor[CELL_PAD_ACTUATOR_PARAM_LARGE], &lo, &hi);
     s_rumble[port_no].lo = lo;
     s_rumble[port_no].hi = hi;
+
+    if (s_host_owned[port_no]) {
+        if (s_host_rumble) s_host_rumble((int)port_no, lo, hi);
+        return CELL_OK;
+    }
 
 #if PAD_BACKEND_XINPUT
     /* XInput keeps the motors at what they were last set to: no renewal. */
