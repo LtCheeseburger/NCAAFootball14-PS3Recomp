@@ -20,7 +20,7 @@ $refdir = Join-Path $root 'build\rpcs3ref'
 New-Item -ItemType Directory -Force $refdir | Out-Null
 
 function Initialize-Rpcs3Ref {
-    $cfg = Join-Path $refdir 'config_ref.yml'
+    $cfg = Join-Path $refdir ("config_ref_" + (Split-Path $Rpcs3 -Leaf) + '.yml')
     if (-not (Test-Path $cfg)) {
         (Get-Content "$Rpcs3\config\custom_configs\config_BLUS31159.yml") -replace '^(\s+Resolution Scale:) \d+', '$1 100' |
             Set-Content $cfg
@@ -47,11 +47,13 @@ function Invoke-Qrd([string]$script) {
 switch ($Cmd) {
     'capture' {
         $cfg = Initialize-Rpcs3Ref
-        if (-not $Disc) { throw 'set NCAA14_DISC (or -Disc) to the disc folder' }
+        if (-not $Savestate -and -not $Disc) { throw 'set NCAA14_DISC (or -Disc) to the disc folder' }
         $boot = if ($Savestate) { "--savestate `"$Savestate`"" } else { "`"$Disc\PS3_GAME\USRDIR\EBOOT.BIN`"" }
+        # keys need the keyboard profile; a savestate boot needs none (and old builds quit on --input-config)
+        $inp = if ($Savestate) { '' } else { '--input-config NcaaRef' }
         $keyList = @(); foreach ($k in ($Keys -split ',' | ? { $_ })) { $t, $n = $k -split ':'; $keyList += ,@([double]$t, $n.ToUpper()) }
         $json = @{ exe = "$Rpcs3\rpcs3.exe"; out = $Out; captures = $Captures; keys = $keyList; tail = 10
-                   args = "--no-gui --config `"$cfg`" --input-config NcaaRef $boot" } | ConvertTo-Json -Depth 4
+                   args = "--no-gui --config `"$cfg`" $inp $boot" } | ConvertTo-Json -Depth 4
         $jf = Join-Path $refdir 'last_capture.json'; Set-Content $jf $json
         $env:RDREF_CFG = $jf; Invoke-Qrd 'capture_rpcs3.py'
         Get-Content (Join-Path $Out 'capture_log.txt')
