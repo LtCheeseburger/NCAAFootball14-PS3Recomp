@@ -54,6 +54,24 @@ options in `config.toml`, investigate a 60 FPS gameplay unlock.
 
 ---
 
+
+### Status notes (2026-12-11)
+
+- Fixed: near-black menus (patch 0025, SET_SHADER_PACKER sRGB output);
+  PSO thrash and GPU TDRs it caused (patch 0026).
+- Tooling: F12 whole-frame capture; `RSX_CAP_KEY_AT` / `RSX_CAP_KEY_EVERY`
+  for unattended captures; a scripted PAD_SCRIPT route (START x6 from 32 s,
+  then CROSS every 10 s from 105 s) reaches the Nike Skills Trainer drill.
+- Open: jersey numbers render point-reflected (rotated 180 degrees about the
+  number patch: "35" shows as "SE"). Digit atlas (256x4096 DXT5) is upright;
+  attribute 8 (half4) decodes correctly; FP inline constants are sane (two
+  placements, positive scale). Two shaders sample the atlas (codes 986D5762,
+  FFCA3C2C). Next: log attribute 8 for the jersey decal vertices (size 4,
+  z != 0) with VP constants c462..c465, decide whether the VS digit-swap
+  condition codes or the FP mapping is wrong.
+- Open: `RSX_CAP=start:count:stride` capture lost the device once at the
+  menu (before the 0026 fix; recheck).
+
 ## Phase 0 — Inventory and pin the executable (≈1 week)
 
 1. Hash (SHA-256) every EBOOT/BIN, `.ast`, and `.og` file → `docs/inputs.md`.

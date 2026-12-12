@@ -62,3 +62,15 @@ screen at roughly in^2.2 (tiles near black). The decoder now records the
 register, `rec_fp_ctrl` folds "sRGB out" into the pipeline key, and the
 compiled HLSL gets `rsx_fp_apply_srgb_output`. `RSX_NO_SRGB_OUT=1` disables it.
 Upstream candidate: yes, generic RSX behaviour.
+
+## PSO cache: sRGB key fix, deferred release on eviction (patch 0026)
+
+Patch 0025 stripped the sRGB-output bit from `ctrl` before the pipeline was
+stored, so every sRGB draw missed the cache and compiled a new PSO (240,000
+misses in four minutes of NCAA 14). The 65,536-entry cache then evicted, and
+eviction released pipelines still bound by recorded or in-flight command
+lists: GPU "Shader Program Header Error" TDRs (nvlddmkm 13/153). The key now
+keeps the bit, and evicted pipelines wait for a fence before release
+(`pso_retire` / `pso_grave_collect`). Also adds `RSX_CAP_KEY_EVERY=<n>` to
+repeat the scripted F12 capture. Upstream candidate: yes (deferred release).
+

@@ -1,0 +1,92 @@
+diff --git a/libs/video/rsx_d3d12_backend.c b/libs/video/rsx_d3d12_backend.c
+index 0b63625..1592196 100644
+--- a/libs/video/rsx_d3d12_backend.c
++++ b/libs/video/rsx_d3d12_backend.c
+@@ -1649,6 +1649,42 @@ static void wait_for_gpu(void)
+     }
+ }
+ 
++/* Pipelines evicted from the FP cache while command lists that bind them may
++ * still be recorded or in flight. Releasing them at eviction freed shader
++ * memory the GPU then executed: "Shader Program Header Error" TDRs (nvlddmkm
++ * 13/153) a few minutes into NCAA 14. Each waits for a fence value signalled
++ * after the batch that evicted it. */
++#define PSO_GRAVE_MAX 32768
++static struct { ID3D12PipelineState* pso; u64 tag; } s_pso_grave[PSO_GRAVE_MAX];
++static u32 s_pso_grave_n;
++static u64 fence_next_tag(void)
++{
++    u64 m = 0;
++    for (int i = 0; i < FRAME_COUNT; i++) if (s_d3d.fence_values[i] > m) m = s_d3d.fence_values[i];
++    return m + 1;
++}
++static void pso_retire(ID3D12PipelineState* p)
++{
++    if (!p) return;
++    if (s_pso_grave_n >= PSO_GRAVE_MAX) {   /* overflow: drain the GPU, then free all */
++        wait_for_gpu();
++        for (u32 i = 0; i < s_pso_grave_n; i++) s_pso_grave[i].pso->lpVtbl->Release(s_pso_grave[i].pso);
++        s_pso_grave_n = 0;
++    }
++    s_pso_grave[s_pso_grave_n].pso = p; s_pso_grave[s_pso_grave_n].tag = fence_next_tag(); s_pso_grave_n++;
++}
++static void pso_grave_collect(void)
++{
++    if (!s_pso_grave_n) return;
++    const u64 done = s_d3d.fence->lpVtbl->GetCompletedValue(s_d3d.fence);
++    u32 w = 0;
++    for (u32 i = 0; i < s_pso_grave_n; i++) {
++        if (s_pso_grave[i].tag <= done) s_pso_grave[i].pso->lpVtbl->Release(s_pso_grave[i].pso);
++        else s_pso_grave[w++] = s_pso_grave[i];
++    }
++    s_pso_grave_n = w;
++}
++
+ static void move_to_next_frame(void)
+ {
+     u64 current_fence = s_d3d.fence_values[s_d3d.frame_index];
+@@ -1669,6 +1705,7 @@ static void move_to_next_frame(void)
+     }
+ 
+     s_d3d.fence_values[s_d3d.frame_index] = current_fence + 1;
++    pso_grave_collect();
+ }
+ 
+ /* ---------------------------------------------------------------------------
+@@ -3009,9 +3046,10 @@ static ID3D12PipelineState* vp_get_fp_pso(int vs_idx, u32 fp_addr, u32 blend, in
+      * RSX_FP_CTRL_AUTO=1 restores the guess. */
+     static int ctrl_auto = -1;
+     if (ctrl_auto < 0) ctrl_auto = getenv("RSX_FP_CTRL_AUTO") ? 1 : 0;
++    /* The sRGB bit is part of the cache key (ctrl is stored below as is) but
++     * not a SHADER_CONTROL bit: strip it only from what the decompiler sees. */
+     const int srgb_out = (ctrl & FP_CTRL_SRGB_OUT) != 0;
+-    ctrl &= ~FP_CTRL_SRGB_OUT;
+-    u32 fp_ctrl = ctrl_auto ? RSX_FP_CTRL_AUTO : ctrl;
++    u32 fp_ctrl = ctrl_auto ? RSX_FP_CTRL_AUTO : (ctrl & ~FP_CTRL_SRGB_OUT);
+     /* Inline constants come from b1 (fp_k[], refilled from the ucode every draw,
+      * see the b1 upload), not literals: the pipeline cache is keyed on a hash
+      * that skips them, so a literal compile kept the FIRST draw's constants for
+@@ -3478,8 +3516,9 @@ static ID3D12PipelineState* vp_get_fp_pso(int vs_idx, u32 fp_addr, u32 blend, in
+     /* insert (evict oldest when full) */
+     if (s_d3d.vp_fp_n >= VP_FP_CACHE) {   /* full: drop the oldest quarter at once, reindex once */
+         const int drop = VP_FP_CACHE / 4;
+-        for (int i = 0; i < drop; i++)
+-            if (s_d3d.vp_fp[i].pso) s_d3d.vp_fp[i].pso->lpVtbl->Release(s_d3d.vp_fp[i].pso);
++        { static int _w = 0; if (PS3_LOG_FIRST(_w, 8))
++              fprintf(stderr, "[FP] PSO cache full (%d): retiring the oldest %d%c", VP_FP_CACHE, drop, 10); }
++        for (int i = 0; i < drop; i++) pso_retire(s_d3d.vp_fp[i].pso);
+         memmove(&s_d3d.vp_fp[0], &s_d3d.vp_fp[drop], sizeof(VPFPEntry) * (VP_FP_CACHE - drop));
+         s_d3d.vp_fp_n = VP_FP_CACHE - drop;
+         fp_idx_rebuild();
+@@ -7115,7 +7154,10 @@ skip_dump_consider: ;
+           /* RSX_CAP_KEY_AT=<frame_count>: press it once from a script. */
+           { static int parsed = 0; static u32 at = 0;
+             if (!parsed) { parsed = 1; const char* e = getenv("RSX_CAP_KEY_AT"); at = e ? (u32)atoi(e) : 0; }
+-            if (at && state == 0 && s_d3d.frame_count >= at) { state = 1; at = 0; } }
++            /* RSX_CAP_KEY_EVERY=<n>: and again every n frames after that. */
++            static int pe = 0; static u32 every = 0;
++            if (!pe) { pe = 1; const char* e = getenv("RSX_CAP_KEY_EVERY"); every = e ? (u32)atoi(e) : 0; }
++            if (at && state == 0 && s_d3d.frame_count >= at) { state = 1; at = every ? s_d3d.frame_count + every : 0; } }
+           if (state == 1 && disp) {            /* current frame ends here */
+               const char* base = getenv("RSX_CAP_DIR");
+               if (!base || !*base) base = "rsxcap";
