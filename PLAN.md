@@ -62,6 +62,14 @@ options in `config.toml`, investigate a 60 FPS gameplay unlock.
 - Tooling: F12 whole-frame capture; `RSX_CAP_KEY_AT` / `RSX_CAP_KEY_EVERY`
   for unattended captures; a scripted PAD_SCRIPT route (START x6 from 32 s,
   then CROSS every 10 s from 105 s) reaches the Nike Skills Trainer drill.
+- Built: RPCS3 reference diff (`tools/rpcs3ref`). `rpcs3ref.ps1 capture` boots the
+  CFBR disc in RPCS3 under RenderDoc (100% resolution config, keyboard profile
+  NcaaRef) and triggers captures on a timer; `extract` replays a capture into
+  per-pass PNGs + passes.json; `diff` aligns its passes/draws with an rsxcap
+  frame and ranks image differences. Validated on the CFBR credits screen:
+  2 passes / 7 draws on both sides, pixel-identical. RPCS3 boots slower than
+  ours (credits at ~100 s vs ~30 s), and key presses take window focus, so
+  in-game references should come from an RPCS3 savestate (`-Savestate`).
 - Open: jersey numbers render point-reflected (rotated 180 degrees about the
   number patch: "35" shows as "SE"). Digit atlas (256x4096 DXT5) is upright;
   attribute 8 (half4) decodes correctly; FP inline constants are sane (two
