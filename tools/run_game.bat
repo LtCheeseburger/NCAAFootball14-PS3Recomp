@@ -45,8 +45,9 @@ rem NCAA 14 always patches its self-JUMP parks, but a hitch (a load between
 rem plays) can delay the patch past the runtime's 50 ms grace; the forced
 rem "jump-park" resync then skipped commands the game waits on and it froze.
 if not defined GCM_PARK_GRACE_MS set "GCM_PARK_GRACE_MS=1000"
-rem F12 in the game window captures the next full frame (manifest, render targets,
-rem textures, decompiled shaders) to build\rsxcap\frame_1NN (patch 0024). Free until pressed.
+rem F12 in the game window captures one whole frame, every GPU batch (manifest, render
+rem targets, textures, shaders) to build\rsxcap\frame_NNN\frame_KK (patch 0024). Numbering
+rem continues past existing folders. RSX_CAP_KEY_AT=<frame> triggers it from a script.
 if not defined RSX_CAP_DIR set "RSX_CAP_DIR=%ROOT%\build\rsxcap"
 if not exist "%RSX_CAP_DIR%" mkdir "%RSX_CAP_DIR%"
 if not defined RSX_CAP_TEX set "RSX_CAP_TEX=1"
