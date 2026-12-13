@@ -21,6 +21,10 @@
  *  - Memory inside a render target that an earlier draw of the frame wrote is
  *    not captured: the replay renders it itself, and guest memory here never
  *    holds GPU-rendered pixels.
+ *  - A linear A8R8G8B8 or W16Z16Y16X16 texture level that a render target of an
+ *    earlier frame holds is captured from that target (rsx_d3d12_rrc_rt_bytes),
+ *    not from guest memory, which never received those pixels. RSX_RRC_RT=0
+ *    captures guest memory as before.
  *  - The vertex constants live when the frame starts are uploaded by a
  *    synthetic preamble; RPCS3's captures leave them out.
  *  - Tile and zcull state are not recorded (all unbound). */
@@ -35,6 +39,12 @@ extern u32 gcm_io_offset_to_ea(u32 io);
 extern u32 gcm_local_offset_to_ea(u32 off);
 extern int gcm_display_buffer_info(u32 index, u32* w, u32* h, u32* pitch, u32* offset);
 extern u32 rsx_fp_program_size(const u8* ucode, u32 max_bytes);
+#ifdef _WIN32
+extern int rsx_d3d12_rrc_rt_bytes(u32 off, u32 base_fmt, u32 w, u32 h, u32 pitch, u8* dst, u32 size);
+#else
+static int rsx_d3d12_rrc_rt_bytes(u32 off, u32 base_fmt, u32 w, u32 h, u32 pitch, u8* dst, u32 size)
+{ (void)off; (void)base_fmt; (void)w; (void)h; (void)pitch; (void)dst; (void)size; return 0; }
+#endif
 
 #define REG(off) s_regs[((off) & 0xFFFCu) >> 2]
 #define NOP_HEADER 0x40u          /* NV4097_NO_OPERATION (register index), count 0 */
@@ -114,13 +124,55 @@ static int in_rendered_rt(u32 offset, u32 location, u32 size)
     return 0;
 }
 
+typedef struct { u32 fmt, w, h, mips, pitch; } tex_desc_t;   /* linear texture whose levels may be targets */
+
+static u32 s_rt_fills;
+typedef struct { u32 off, w, h, fmt, len; u8* p; } rtfill_t;
+static rtfill_t s_fill[256]; static u32 s_nfill;
+static void fill_from_targets(u32 offset, u32 size, const tex_desc_t* t, u8* buf)
+{
+    static int on = -1; if (on < 0) { const char* e = getenv("RSX_RRC_RT"); on = !(e && e[0] == '0'); }
+    if (!on) return;
+    rsx_tex_level lv[RSX_MAX_TEXTURE_LEVELS];
+    const u32 n = rsx_texture_mip_chain(t->fmt, t->w, t->h, t->mips, t->pitch, lv);
+    const u32 bpp = (t->fmt & 0x9Fu) == 0x9Au ? 8u : 4u;
+    for (u32 k = 0; k < n; k++) {
+        if (lv[k].offset >= size) break;
+        const u32 lo = offset + lv[k].offset;
+        u32 len = t->pitch * (lv[k].h - 1) + lv[k].w * bpp;
+        if (len > size - lv[k].offset) len = size - lv[k].offset;
+        /* One GPU readback per level per capture: thousands of draws bind the same few. */
+        rtfill_t* f = NULL;
+        for (u32 i = 0; i < s_nfill; i++)
+            if (s_fill[i].off == lo && s_fill[i].w == lv[k].w && s_fill[i].h == lv[k].h &&
+                s_fill[i].fmt == t->fmt && s_fill[i].len == len) { f = &s_fill[i]; break; }
+        if (!f && s_nfill < 256) {
+            f = &s_fill[s_nfill++];
+            *f = (rtfill_t){ lo, lv[k].w, lv[k].h, t->fmt, len, NULL };
+            u8* tmp = malloc(len);
+            if (tmp) {
+                memcpy(tmp, buf + lv[k].offset, len);
+                if (rsx_d3d12_rrc_rt_bytes(lo, t->fmt & 0x9Fu, lv[k].w, lv[k].h, t->pitch, tmp, len)) {
+                    f->p = tmp;
+                    if (s_rt_fills++ < 64)
+                        fprintf(stderr, "[RRC] level %u of 0x%08X (%ux%u fmt 0x%02X) from its render target\n",
+                                k, offset, lv[k].w, lv[k].h, t->fmt);
+                } else free(tmp);
+            }
+        }
+        if (f && f->p) memcpy(buf + lv[k].offset, f->p, len);
+        else if (k) break;
+    }
+}
+
 /* Attach a copy of guest memory to the last recorded command. */
-static void attach_block(u32 offset, u32 location, u32 size)
+static void attach_block_tex(u32 offset, u32 location, u32 size, const tex_desc_t* tex)
 {
     if (!s_ncmd || !size || size > (64u << 20)) return;
     if (in_rendered_rt(offset, location, size)) return;
     u8* buf = malloc(size);
     if (!buf || !read_guest(offset, location, size, buf)) { free(buf); return; }
+    if (tex && location == 0) fill_from_targets(offset, size, tex, buf);
     const u64 h = fnv64(buf, size);
     u64 data_id = 0;
     for (u32 i = s_ndata; i-- > 0;)
@@ -140,6 +192,8 @@ static void attach_block(u32 offset, u32 location, u32 size)
     s_mem[s_nmem++] = blk_id; c->nmem++;
     c->tile = s_tile_id; c->disp = s_disp_id;
 }
+
+static void attach_block(u32 offset, u32 location, u32 size) { attach_block_tex(offset, location, size, NULL); }
 
 static u32 vertex_type_size(u32 type, u32 size)
 {
@@ -173,7 +227,11 @@ static void capture_texture(u32 base, u32 control3)
     const u32 fmt = REG(base + 0x04);
     const u32 loc = (fmt & 3u) - 1u;
     if (loc > 1) return;
-    attach_block(REG(base), loc, texture_bytes(fmt, REG(base + 0x18), control3));
+    const u32 tf = (fmt >> 8) & 0xFFu, bf = tf & 0x9Fu, rect = REG(base + 0x18);
+    const tex_desc_t t = { tf, rect >> 16, rect & 0xFFFFu, (fmt >> 16) & 0xFFFFu, control3 & 0xFFFFFu };
+    const int rt_like = (tf & 0x20u) && !((fmt >> 2) & 1u) && ((fmt >> 4) & 0xFu) == 2 &&
+                        (bf == 0x85u || bf == 0x9Au) && t.pitch;
+    attach_block_tex(REG(base), loc, texture_bytes(fmt, rect, control3), rt_like ? &t : NULL);
 }
 
 static u32 be_index(const u8* p, int u16) { return u16 ? (u32)(p[0] << 8 | p[1]) : (u32)p[0] << 24 | p[1] << 16 | p[2] << 8 | p[3]; }
@@ -313,7 +371,9 @@ void rsx_rrc_start(const rsx_state* st)
     if (!rsx_rrc_enabled() || s_active) return;
     s_ncmd = s_nmem = s_nblk = 0;
     for (u32 i = 0; i < s_ndata; i++) free(s_data[i].p);
-    s_ndata = 0; s_indexer = 0x1234; s_pending_args = 0; s_nrt = 0; s_nranges = 0;
+    s_ndata = 0; s_indexer = 0x1234; s_pending_args = 0; s_nrt = 0; s_nranges = 0; s_rt_fills = 0;
+    for (u32 i = 0; i < s_nfill; i++) free(s_fill[i].p);
+    s_nfill = 0;
     memcpy(s_regs0, s_regs, sizeof s_regs);
     memcpy(s_written0, s_written, sizeof s_written);
     memset(s_tp0, 0, sizeof s_tp0);

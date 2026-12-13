@@ -9675,6 +9675,76 @@ void rsx_d3d12_guest_read(u32 raw, u32 guest_pitch, u32 w, u32 h)
     rb->lpVtbl->Release(rb);
 }
 
+/* RSX_CAP_RRC: guest bytes of a render target an earlier frame drew, for the
+ * .rrc. Guest memory never receives GPU-rendered pixels, so RPCS3's replay of
+ * a captured frame read stale memory wherever the frame sampled such a target:
+ * the crowd seat map, the previous frame's 1x1 exposure, and similar history.
+ * Writes the surface at `off` (linear, `pitch`) into dst[0..size) when a target
+ * of exactly w x h and a matching format is cached there and the guest has not
+ * rewritten its memory since the title last drew into it. Returns 1 if filled. */
+int rsx_d3d12_rrc_rt_bytes(u32 off, u32 base_fmt, u32 w, u32 h, u32 pitch, u8* dst, u32 size)
+{
+    if (!s_d3d.initialized || !w || !h || !pitch) return 0;
+    const int slot = off_rt_find(off);
+    if (slot < 0) return 0;
+    OffRT* r = &s_d3d.off_rt[slot];
+    u32 bpp;
+    if (base_fmt == 0x85u && r->dxgi == DXGI_FORMAT_R8G8B8A8_UNORM) bpp = 4;
+    else if (base_fmt == 0x9Au && r->dxgi == DXGI_FORMAT_R16G16B16A16_FLOAT) bpp = 8;
+    else return 0;
+    if (!r->res || r->w != w || r->h != h || pitch < w * bpp ||
+        (u64)pitch * (h - 1) + (u64)w * bpp > size) return 0;
+    if (r->gsnap_ok) { u32 n; if (rt_guest_csum(r, &n) != r->gsnap) return 0; }
+    const u32 row_pitch = (w * bpp + 255u) & ~255u;
+    D3D12_HEAP_PROPERTIES hp = {0}; hp.Type = D3D12_HEAP_TYPE_READBACK;
+    D3D12_RESOURCE_DESC rd = {0}; rd.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+    rd.Width = (u64)row_pitch * h; rd.Height = 1; rd.DepthOrArraySize = 1;
+    rd.MipLevels = 1; rd.SampleDesc.Count = 1; rd.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+    ID3D12Resource* rb = NULL;
+    if (FAILED(s_d3d.device->lpVtbl->CreateCommittedResource(s_d3d.device, &hp,
+        D3D12_HEAP_FLAG_NONE, &rd, D3D12_RESOURCE_STATE_COPY_DEST, NULL,
+        &IID_ID3D12Resource, (void**)&rb))) return 0;
+    wait_for_gpu();
+    const u32 fi = s_d3d.frame_index;
+    s_d3d.cmd_allocators[fi]->lpVtbl->Reset(s_d3d.cmd_allocators[fi]);
+    s_d3d.cmd_list->lpVtbl->Reset(s_d3d.cmd_list, s_d3d.cmd_allocators[fi], NULL);
+    D3D12_RESOURCE_BARRIER b = {0}; b.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+    b.Transition.pResource = r->res; b.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+    b.Transition.StateBefore = r->st; b.Transition.StateAfter = D3D12_RESOURCE_STATE_COPY_SOURCE;
+    if (r->st != D3D12_RESOURCE_STATE_COPY_SOURCE) s_d3d.cmd_list->lpVtbl->ResourceBarrier(s_d3d.cmd_list, 1, &b);
+    D3D12_TEXTURE_COPY_LOCATION dl = {0}, sl = {0};
+    dl.pResource = rb; dl.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+    dl.PlacedFootprint.Footprint.Format = (DXGI_FORMAT)r->dxgi;
+    dl.PlacedFootprint.Footprint.Width = w; dl.PlacedFootprint.Footprint.Height = h;
+    dl.PlacedFootprint.Footprint.Depth = 1; dl.PlacedFootprint.Footprint.RowPitch = row_pitch;
+    sl.pResource = r->res; sl.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+    s_d3d.cmd_list->lpVtbl->CopyTextureRegion(s_d3d.cmd_list, &dl, 0, 0, 0, &sl, NULL);
+    if (r->st != D3D12_RESOURCE_STATE_COPY_SOURCE) {
+        b.Transition.StateBefore = D3D12_RESOURCE_STATE_COPY_SOURCE; b.Transition.StateAfter = r->st;
+        s_d3d.cmd_list->lpVtbl->ResourceBarrier(s_d3d.cmd_list, 1, &b);
+    }
+    s_d3d.cmd_list->lpVtbl->Close(s_d3d.cmd_list);
+    ID3D12CommandList* lists[] = {(ID3D12CommandList*)s_d3d.cmd_list};
+    s_d3d.cmd_queue->lpVtbl->ExecuteCommandLists(s_d3d.cmd_queue, 1, lists);
+    wait_for_gpu();
+    int ok = 0;
+    void* mapped = NULL; D3D12_RANGE read_range = {0, (SIZE_T)row_pitch * h};
+    if (SUCCEEDED(rb->lpVtbl->Map(rb, 0, &read_range, &mapped)) && mapped) {
+        for (u32 y = 0; y < h; y++) {
+            const u8* q = (const u8*)mapped + (u64)y * row_pitch;
+            u8* d = dst + (u64)y * pitch;
+            if (bpp == 4)   /* RGBA8 target -> guest A8R8G8B8 bytes */
+                for (u32 x = 0; x < w; x++, q += 4, d += 4) { d[0] = q[3]; d[1] = q[0]; d[2] = q[1]; d[3] = q[2]; }
+            else            /* RGBA16F -> big-endian halves, R first */
+                for (u32 x = 0; x < w * 4u; x++, q += 2, d += 2) { d[0] = q[1]; d[1] = q[0]; }
+        }
+        D3D12_RANGE written = {0, 0}; rb->lpVtbl->Unmap(rb, 0, &written);
+        ok = 1;
+    }
+    rb->lpVtbl->Release(rb);
+    return ok;
+}
+
 static u32 ui_guest_hash(u32 ea, u32 bytes)
 {
     extern u8* vm_base;
