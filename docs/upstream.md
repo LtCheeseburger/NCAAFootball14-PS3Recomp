@@ -98,3 +98,9 @@ RenderDoc capture of the same frame. Upstream candidate: yes (the reset values).
 bits (`& 0x70`), so the min/max LOD that `rsx_sampler_desc` decodes from CONTROL0 [30:19]/[18:7]
 were always 0 and mipmapped textures sampled mip 0 only (minification aliasing). The key now keeps
 `& 0x7FFFFFF0`. Upstream candidate: yes.
+
+## Null texture unbinds the unit (patch 0030)
+`libs/video/rsx_d3d12_backend.c`, `d3d12_bind_texture`. A unit set to a 0x0 image or offset
+0xFFFFFFFF returned early, leaving the previous draw's texture bound; a shader that samples the unit
+read that texture instead of zero. The unit is now marked unset and takes the null SRV.
+Upstream candidate: yes.

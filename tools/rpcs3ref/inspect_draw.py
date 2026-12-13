@@ -54,6 +54,10 @@ def dump(ctrl, eid, f):
             t = texs.get(rid)
             if t is None: continue
             w('  tex slot %s: %dx%d mips %d fmt %s' % (u.access.index, t.width, t.height, t.mips, t.format.Name()))
+            if os.environ.get('RDREF_SAVETEX'):
+                ts = rd.TextureSave(); ts.resourceId = rid; ts.destType = rd.FileType.PNG
+                ts.mip = 0; ts.slice.sliceIndex = 0; ts.alpha = rd.AlphaMapping.Preserve
+                ctrl.SaveTexture(ts, os.path.join(OUT, 'draw_%d_t%s.png' % (eid, u.access.index)))
             sd = getattr(u, 'sampler', None)   # Vulkan combined image-sampler
             if sd is not None and getattr(sd, 'filter', None) is not None and api != rd.GraphicsAPI.D3D12:
                 w('    combined smp: filter min %s mag %s mip %s  addr %s %s  lod %.2f..%.2f bias %.2f' % (
@@ -66,6 +70,18 @@ def dump(ctrl, eid, f):
                 sd.addressU, sd.addressV, sd.minLOD, sd.maxLOD, sd.mipBias))
     except Exception:
         w('tex err', traceback.format_exc())
+    if os.environ.get('RDREF_DISASM'):
+        try:
+            refl = ps.GetShaderReflection(rd.ShaderStage.Pixel)
+            src = ''
+            if refl and refl.debugInfo and len(refl.debugInfo.files):
+                src = refl.debugInfo.files[0].contents
+            if not src and refl:
+                tgt = ctrl.GetDisassemblyTargets(True)[0]
+                src = ctrl.DisassembleShader(ps.GetGraphicsPipelineObject(), refl, tgt)
+            w('--- pixel shader ---'); f.write(src + '\n--- end ---\n')
+        except Exception:
+            w('disasm err', traceback.format_exc())
     act = ctrl.GetRootActions()
     # post-VS clip positions
     try:

@@ -121,9 +121,23 @@ options in `config.toml`, investigate a 60 FPS gameplay unlock.
   2x and 3.9-4.5 at 1x, the residue of the main pass it downsamples (filters,
   blend and draws match). Drill at 1x: backbuffer 3.37, main pass 6.04,
   shadow map 0.26.
-- Open (drill, RenderDoc both sides, 1x): main pass 6.04 -> rank its draws
-  at 1x; skin and helmets posterized; one 1280x720 full-screen pass is ours
-  only.
+- Fixed: yellow band over the LED ribbon (patch 0030). The title leaves
+  texture units enabled as null textures (offset 0xFFFFFFFF, format byte 0,
+  0x0); d3d12_bind_texture returned early on 0x0 and the unit kept the
+  previous draw's texture, which the ribbon's shader sampled. The unit is now
+  unset and gets the null SRV (samples zero, as RPCS3). Ribbon draw error
+  167 -> 8.
+- Open, exposure: the final image is ~20% brighter than RPCS3's. The 1x1
+  auto-exposure value (fp 0x0CF8AB41: 22-column scan of the 20x11 luminance
+  map, E *= 1 + 0.5*(0.4 - L), clamp [0.1, 0.5], packed 256R+G+B/256) sits
+  at the 0.5 ceiling in ours, ~0.337 in RPCS3. A single replayed frame can't
+  settle it: the value carries across frames, the game patches the shader's
+  constants each frame, and the captured frame is a paused tutorial (RPCS3
+  returns E unchanged). Next: log E per frame in ours during play, and
+  compare L for the same input against RPCS3's shader with live constants.
+- Open: per-player mesh n=1731 (~200 px, error 70-80 per player) tops the
+  main-pass ranking: likely the skin/helmet posterization. One 1280x720
+  full-screen pass is ours only.
 - Open: `RSX_CAP=start:count:stride` capture lost the device once at the
   menu (before the 0026 fix; recheck).
 
