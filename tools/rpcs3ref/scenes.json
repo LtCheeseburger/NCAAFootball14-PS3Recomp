@@ -1,0 +1,13 @@
+{
+  "_doc": "Reference scenes for scoreboard.ps1 (docs/road-to-good.md section 4). pad = PAD_SCRIPT (second:buttonmask,..., wall clock; 0x8 START, 0x4000 CROSS), at = guest frame for the F12 capture (RSX_CAP_KEY_AT), secs = how long the run lasts. A scene with an empty pad is not scripted yet and is skipped. Routes were recorded on the EBOOT named in 'elf'; re-record them when the pinned executable changes.",
+  "scenes": [
+    { "id": "S1", "name": "main_menu",   "pad": "", "at": 0, "secs": 0, "elf": "" },
+    { "id": "S2", "name": "team_select", "pad": "", "at": 0, "secs": 0, "elf": "" },
+    { "id": "S3", "name": "closeup",     "pad": "", "at": 0, "secs": 0, "elf": "" },
+    { "id": "S4", "name": "flyover",     "pad": "", "at": 0, "secs": 0, "elf": "" },
+    { "id": "S5", "name": "cointoss",    "pad": "", "at": 0, "secs": 0, "elf": "" },
+    { "id": "S6", "name": "drill",
+      "pad": "32:8,40:8,48:8,70:8,80:8,90:8,105:16384,115:16384,125:16384,135:16384,145:16384,155:16384,165:16384,175:16384,185:16384,195:16384,205:16384,215:16384,225:16384,235:16384,245:16384,255:16384,265:16384,275:16384,285:16384,295:16384",
+      "at": 11400, "secs": 360, "elf": "official v1.02 EBOOT.ELF (sha1 cd09c327)" }
+  ]
+}

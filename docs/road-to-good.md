@@ -81,6 +81,11 @@ Pick one before M1 and write it at the top of `PLAN.md`:
 
 Everything below assumes one pinned executable; every measurement records which one.
 
+**Decided 2026-12-13: A, official v1.02** (`inputs/EBOOT.ELF`, sha1 cd09c327). The intro-loop
+note above is stale: the fresh-clone v1.02 build (`build/gen/ppu_v102`) reaches the Nike drill
+frame, and the drill captures behind patches 0028-0030 came from it. Run measurements with
+`NCAA_ELF` pointing at that ELF and `NCAA_BUILD` at a build configured against its lift.
+
 ---
 
 ## 4. Reference scenes
