@@ -118,6 +118,9 @@ decode:;
             out[0] = (float)x / 1023.0f;
             out[1] = (float)y / 1023.0f;
             out[2] = (float)z / 511.0f;
+            /* CMP size 1 denotes one packed word, not a scalar.
+             * Preserve all three decoded components during expansion. */
+            n = 3;
             out[3] = 1.0f;
         }
         break;
