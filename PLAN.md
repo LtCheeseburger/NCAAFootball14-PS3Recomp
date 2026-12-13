@@ -135,9 +135,22 @@ options in `config.toml`, investigate a 60 FPS gameplay unlock.
   constants each frame, and the captured frame is a paused tutorial (RPCS3
   returns E unchanged). Next: log E per frame in ours during play, and
   compare L for the same input against RPCS3's shader with live constants.
-- Open: per-player mesh n=1731 (~200 px, error 70-80 per player) tops the
-  main-pass ranking: likely the skin/helmet posterization. One 1280x720
-  full-screen pass is ours only.
+- Open, player posterization (diagnosed, not fixed): the per-player mesh
+  (n=1731, the legs/pants; drill4 ours eid 21708 / RPCS3 4867) outputs ~4.2x
+  RPCS3's value at the same primitive and depth (2.31 vs 0.548, HDR target),
+  so tone mapping clips it flat white. Three of its four textures match
+  byte-for-byte; the fourth, a 512x512 A8R8G8B8 texture at 0x0A022000
+  (5 mips, linear), is solid white in ours and real data in RPCS3 (mean
+  147/64/76/133), which RPCS3 reads from guest memory. We bind our cached
+  GPU render target for that offset (manifest gpu_rt=6), but nothing renders
+  to it this frame: it was produced earlier and our GPU copy has gone white
+  while guest memory holds the right data. Next: find when slot 6 is
+  created/cleared/evicted (a RT_SEQDBG=1 RT_EVICT_DBG=1 log run to the drill
+  is in build/rtlog.err of the fresh clone), then either keep that RT's
+  content or prefer guest memory when the RT was not rendered since it was
+  written back. Same texture is t3 on many draws (fp 0x0CF60601, ...), so
+  this likely affects most lit geometry.
+- Open: one 1280x720 full-screen pass is ours only.
 - Open: `RSX_CAP=start:count:stride` capture lost the device once at the
   menu (before the 0026 fix; recheck).
 
