@@ -105,9 +105,17 @@ options in `config.toml`, investigate a 60 FPS gameplay unlock.
   ranking the main pass: draw 0 (turf) erred over ~800k pixels; RenderDoc
   showed MaxLOD 0 on all its samplers. Drill vs RPCS3: backbuffer mean diff
   9.7 -> 4.4, main pass 10.4 -> 7.1.
-- Open (from the drill diff): skin and helmets posterized; RPCS3's frame is
-  slightly softer overall (a post pass); a reused 640x640 target (0x04372000,
-  second use) is white in ours and black in RPCS3, 15 draws vs 5.
+- Not a bug: the 640x640 target (0x04372000) is the player shadow map
+  (matches RPCS3, 0.91). Its second pass matched exactly; the 255 came from
+  diff_passes pairing our end-of-frame readback (after the title clears the
+  map to white for the next frame) with RPCS3's image at the pass's last
+  draw. Our 15 draws vs 5 are the same indices (246+384+384 per 1014).
+  diff_passes now compares two RenderDoc extractions at the same draw and
+  aligns on shape and total indices.
+- Open (from the drill diff, RenderDoc on both sides): the 160x90 -> 80x45
+  -> 20x11 chain (likely bloom / auto-exposure) differs by 8-12 (exhibition
+  stadium haze?); skin and helmets posterized; one 1280x720 full-screen pass
+  is ours only; RPCS3's frame is slightly softer overall.
 - Open: `RSX_CAP=start:count:stride` capture lost the device once at the
   menu (before the 0026 fix; recheck).
 

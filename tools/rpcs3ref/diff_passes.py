@@ -1,6 +1,14 @@
 """Compare an rsxcap frame (ours) with an extracted RenderDoc capture of RPCS3.
 
     python tools/rpcs3ref/diff_passes.py <rsxcap frame dir> <rdc _x dir> [out dir]
+    python tools/rpcs3ref/diff_passes.py <our rdc _x dir>   <rdc _x dir> [out dir]
+
+The second form compares two RenderDoc extractions (ours from F12 under
+RenderDoc, see run_game.bat NCAA_LAUNCHER). Every aligned pass is then compared
+at the same point, its last draw, on both sides. Prefer it: the rsxcap form
+compares our target's end-of-batch state, which misleads when the title clears
+or reuses a target after its last pass (NCAA 14 clears its shadow map to white
+for the next frame).
 
 <rsxcap frame dir> is one batch folder (holding manifest.txt; an F12 capture's
 frame_NNN/frame_KK). Both sides are reduced to passes: runs of draws to one
@@ -46,8 +54,15 @@ def main():
     ours_dir, x_dir = sys.argv[1], sys.argv[2]
     out = sys.argv[3] if len(sys.argv) > 3 else os.path.join(ours_dir, 'vs_rpcs3')
     os.makedirs(out, exist_ok=True)
-    A, B = our_passes(ours_dir), their_passes(x_dir)
+    rdc_mode = os.path.exists(os.path.join(ours_dir, 'passes.json'))
+    A = their_passes(ours_dir) if rdc_mode else our_passes(ours_dir)
+    B = their_passes(x_dir)
     sig = lambda p: (len(p['n']) > 0, tuple(p['n'][:8]))
+    if rdc_mode:
+        # Both sides are RenderDoc: align on shape and total indices. Our D3D12
+        # backend sometimes splits one guest draw into several (246+384+384 for
+        # RPCS3's 1014), and RPCS3 may run at a resolution scale.
+        sig = lambda p: (round(p['w'] / max(1, p['h']), 2), sum(p['n']))
     sm = difflib.SequenceMatcher(None, [sig(p) for p in A], [sig(p) for p in B], autojunk=False)
     rep = ['ours: %d passes / %d draws   rpcs3: %d passes / %d draws' %
            (len(A), sum(len(p['n']) for p in A), len(B), sum(len(p['n']) for p in B)), '']
@@ -61,10 +76,24 @@ def main():
                 if first is not None or len(a['n']) != len(b['n']):
                     rep.append('   pass %d (rt 0x%08X %dx%d, %d draws) ~ rpcs3 pass %d (%dx%d, %d draws): first differing draw %s'
                                % (i1 + k, a['rt'], a['w'], a['h'], len(a['n']), j1 + k, b['w'], b['h'], len(b['n']), first))
+    results = []
+    if rdc_mode:
+        for i, j in sorted(pair.items()):
+            if not A[i].get('png') or not B[j].get('png'): continue
+            a = load(os.path.join(ours_dir, A[i]['png'])); b = load(os.path.join(x_dir, B[j]['png']), (a.shape[1], a.shape[0]))
+            d = np.abs(a - b); name = 'side_by_side_pass%03d.png' % i
+            Image.fromarray(np.concatenate([a, b, np.clip(d * 4, 0, 255)], 1).astype(np.uint8)).save(os.path.join(out, name))
+            results.append((float(d.mean()), i, i, j, name))
+        rep.append('')
+        rep.append('image differences at the last draw of each pass (mean |ours - rpcs3|, 0..255), worst first:')
+        for score, _, i, j, name in sorted(results, reverse=True):
+            rep.append('  %6.2f  ours pass %d (%dx%d, %d draws) vs rpcs3 pass %d  %s'
+                       % (score, i, A[i]['w'], A[i]['h'], len(A[i]['n']), j, name))
+        open(os.path.join(out, 'report.txt'), 'w').write('\n'.join(rep) + '\n')
+        print('\n'.join(rep)); return
     # last pass per our RT
     last = {}
     for i, p in enumerate(A): last[p['rt']] = i
-    results = []
     for rt, i in last.items():
         j = pair.get(i)
         f = os.path.join(ours_dir, 'rt_%08X.bmp' % rt)
