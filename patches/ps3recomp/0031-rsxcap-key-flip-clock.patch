@@ -1,0 +1,38 @@
+diff --git a/libs/video/rsx_d3d12_backend.c b/libs/video/rsx_d3d12_backend.c
+index 8f44a1bf..b4394120 100644
+--- a/libs/video/rsx_d3d12_backend.c
++++ b/libs/video/rsx_d3d12_backend.c
+@@ -47,6 +47,7 @@
+ #include <d3dcompiler.h>
+ #include <ctype.h>
+ #include "rsx_d3d12_device.h"
++extern u32 cellGcm_flip_request_count(void);   /* cellGcmSys.c; RSX_CAP_KEY_CLOCK=flips */
+ 
+ /* Link libraries */
+ #pragma comment(lib, "d3d12.lib")
+@@ -7176,11 +7177,23 @@ skip_dump_consider: ;
+             was_down = down; }
+           /* RSX_CAP_KEY_AT=<frame_count>: press it once from a script. */
+           { static int parsed = 0; static u32 at = 0;
+-            if (!parsed) { parsed = 1; const char* e = getenv("RSX_CAP_KEY_AT"); at = e ? (u32)atoi(e) : 0; }
++            /* RSX_CAP_KEY_AT=<a>,<b>,...: a list presses it at each (ascending), so one
++             * scripted run captures several scenes of the same route. */
++            static u32 at_list[32]; static int n_at = 0, i_at = 0;
++            if (!parsed) { parsed = 1; const char* e = getenv("RSX_CAP_KEY_AT");
++                for (const char* q = e; q && *q && n_at < 32; ) { at_list[n_at++] = (u32)strtoul(q, (char**)&q, 10); while (*q == ',' || *q == ' ') q++; }
++                at = n_at ? at_list[i_at++] : 0; }
+             /* RSX_CAP_KEY_EVERY=<n>: and again every n frames after that. */
+             static int pe = 0; static u32 every = 0;
+             if (!pe) { pe = 1; const char* e = getenv("RSX_CAP_KEY_EVERY"); every = e ? (u32)atoi(e) : 0; }
+-            if (at && state == 0 && s_d3d.frame_count >= at) { state = 1; at = every ? s_d3d.frame_count + every : 0; } }
++            /* RSX_CAP_KEY_CLOCK=flips: at/every count guest flip requests, the clock
++             * PAD_CLOCK=flips uses, so a scripted route and its captures stay in
++             * step. Under RenderDoc only ~70% of rendered frames are flipped and
++             * the two counters drift apart by thousands within a few minutes. */
++            static int fclk = -1;
++            if (fclk < 0) { const char* e = getenv("RSX_CAP_KEY_CLOCK"); fclk = e && !strcmp(e, "flips"); }
++            u32 now = fclk ? cellGcm_flip_request_count() : s_d3d.frame_count;
++            if (at && state == 0 && now >= at) { state = 1; at = i_at < n_at ? at_list[i_at++] : every ? now + every : 0; } }
+           if (state == 1 && disp) {            /* current frame ends here */
+               const char* base = getenv("RSX_CAP_DIR");
+               if (!base || !*base) base = "rsxcap";

@@ -1,0 +1,33 @@
+diff --git a/libs/video/rsx_d3d12_backend.c b/libs/video/rsx_d3d12_backend.c
+index b4394120..def758bb 100644
+--- a/libs/video/rsx_d3d12_backend.c
++++ b/libs/video/rsx_d3d12_backend.c
+@@ -205,7 +205,10 @@ typedef struct {
+     D3D12_RESOURCE_STATES st;          /* tracked resource state */
+     int                   used;        /* referenced this frame */
+ } OffRT;
+-#define MAX_OFF_RTS  64  /* titles with bloom pyramids and cubemap RTT passes allocate 20+ surfaces */
++#define MAX_OFF_RTS  160 /* titles with bloom pyramids and cubemap RTT passes allocate 20+ surfaces; NCAA 14's
++                           * in-game frame holds 64 (about 45 of them 128..16 px mip chains), and with the pool
++                           * full every new target evicted one the frame had not used yet -- the occasionally
++                           * rendered 512x512 lighting target among them -- or was dropped. */
+ 
+ /* Depth surface, one per guest zeta offset. The pass chain keeps several
+  * (God of War HD: the scene's 2x-AA depth at 0x17F0000 and the resolved depth
+@@ -221,13 +224,14 @@ typedef struct {
+     u64                   last_frame;  /* frame_count of the last pass that bound it */
+ } OffDS;
+ #define MAX_OFF_DS   6
+-#define RT_SRV_BASE  5   /* SRV heap slots 5..68 hold offscreen-RT SRVs */
+-#define DS_SRV_BASE  70  /* SRV heap slots 70..81 hold depth + stencil SRVs (2 per OffDS) */
++#define RT_SRV_BASE  5   /* SRV heap slots 5..164 hold offscreen-RT SRVs */
++#define DS_SRV_BASE  (RT_SRV_BASE + MAX_OFF_RTS + 1)  /* then depth + stencil SRVs (2 per OffDS) */
+ /* Per-draw SRV windows: each VP draw gets 16 consecutive descriptors (t0-t15)
+  * so multi-unit fragment programs see all their textures. */
+ #define DRAW_SRV_BASE 256
+ #define DRAW_SRV_STRIDE 16
+ #define SRV_HEAP_SIZE (DRAW_SRV_BASE + MAX_DRAWS * DRAW_SRV_STRIDE)
++_Static_assert(DS_SRV_BASE + 2 * MAX_OFF_DS <= DRAW_SRV_BASE, "RT + DS SRV slots overlap the per-draw windows");
+ 
+ /* Per-frame VP texture slot: a guest texture uploaded for this frame's VP
+  * draws (re-uploaded every frame -- gcm/cube's plasma animates in guest

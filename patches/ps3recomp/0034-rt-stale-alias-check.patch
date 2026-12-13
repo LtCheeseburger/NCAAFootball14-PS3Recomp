@@ -1,0 +1,115 @@
+diff --git a/libs/video/rsx_d3d12_backend.c b/libs/video/rsx_d3d12_backend.c
+index b3fedd62..1e577e67 100644
+--- a/libs/video/rsx_d3d12_backend.c
++++ b/libs/video/rsx_d3d12_backend.c
+@@ -205,6 +205,10 @@ typedef struct {
+     D3D12_RESOURCE_STATES st;          /* tracked resource state */
+     int                   used;        /* referenced this frame */
+     u32                   last_flip;   /* guest flip of the last bind or sample (LRU eviction) */
++    /* Fingerprint of the guest bytes under the surface, taken once per flip in
++     * which the title draws into it (rt_alias_reject). */
++    u32                   gsnap, gbytes, snap_flip, chk_flip;
++    int                   gsnap_ok, chk_alias;
+ } OffRT;
+ #define MAX_OFF_RTS  160 /* titles with bloom pyramids and cubemap RTT passes allocate 20+ surfaces; NCAA 14's
+                            * in-game frame holds 64 (about 45 of them 128..16 px mip chains), and with the pool
+@@ -4661,6 +4665,53 @@ static int rt_tex_compatible(u32 fmt)
+     return !(bf == 0x81u || bf == 0x8Bu || (bf >= 0x86u && bf <= 0x88u));
+ }
+ 
++/* Stale-target check (after the NHL Legacy port's local patch #172/#243, MIT).
++ * off_rt_find matches on the raw offset only. Once the title reuses a render
++ * target's memory for a real texture (a CPU or DMA upload), the old surface was
++ * sampled instead of the new texture. Nothing on the GPU side writes guest memory
++ * under a surface (rsx_d3d12_guest_read forgets the fingerprint), so guest bytes
++ * that changed since the title last drew into it mean a texture now lives there.
++ * Opt-in (RT_ALIAS=1): on NCAA 14 it fires on three player/composite surfaces the
++ * title rewrites itself, with no visible gain. Default logs only; [RTALIAS] logs the first 64. */
++static u32 rt_guest_csum(const OffRT* r, u32* nbytes)
++{
++    extern u8* vm_base;
++    u32 n = r->w * r->h * (r->dxgi == DXGI_FORMAT_R16G16B16A16_FLOAT ? 8u : 4u);
++    if (n > (16u << 20)) n = 16u << 20;
++    if (r->off >= 0x10000000u || r->off + n > 0x10000000u) { *nbytes = 0; return 0; }
++    *nbytes = n;
++    return tex_csum(vm_base + 0xC0000000u + r->off, n);
++}
++static void rt_guest_snap(int rt)
++{
++    OffRT* r = &s_d3d.off_rt[rt];
++    const u32 fc = cellGcm_flip_request_count();
++    if (r->gsnap_ok && r->snap_flip == fc) return;
++    r->snap_flip = fc; r->chk_flip = 0; r->chk_alias = 0;
++    r->gsnap = rt_guest_csum(r, &r->gbytes);
++    r->gsnap_ok = r->gbytes != 0;
++}
++static int rt_alias_reject(const D3D12DrawRecord* dr, int u, int rt)
++{
++    static int mode = -1;
++    if (mode < 0) { const char* e = getenv("RT_ALIAS"); mode = (e && *e == '1') ? 1 : 0; }
++    OffRT* r = &s_d3d.off_rt[rt];
++    if (!r->gsnap_ok) return 0;
++    const u32 fc = cellGcm_flip_request_count();
++    if (r->snap_flip == fc) return 0;   /* drawn this flip: the surface is current */
++    if (r->chk_flip != fc) {
++        u32 n; r->chk_flip = fc;
++        r->chk_alias = rt_guest_csum(r, &n) != r->gsnap;
++    }
++    if (!r->chk_alias) return 0;
++    { static int n = 0;
++      if (n < 64) { n++;
++          fprintf(stderr, "[RTALIAS] %s unit %d fp=0x%X tex raw=0x%08X %ux%u fmt=0x%02X vs rt %ux%u: guest rewritten\n",
++                  mode ? "guest" : "kept-rt(log only)", u, dr->fp_addr, dr->tex[u].raw, dr->tex[u].w,
++                  dr->tex[u].h, dr->tex[u].fmt, r->w, r->h); } }
++    return mode;
++}
++
+ /* Ensure an RT resource exists for this surface; (re)creates the RTV at
+  * rt_rtv_heap[i] and the SRV at srv_heap[RT_SRV_BASE+i]. */
+ static int off_rt_get(u32 off, u32 w, u32 h, u32 rsx_fmt)
+@@ -5877,11 +5928,15 @@ static void render_frame(void)
+               if (s >= 0) s_d3d.off_rt[s].used = 1; } } }
+     for (u32 _d = 0; _d < s_d3d.draw_count && _d < MAX_DRAWS; _d++) {
+         D3D12DrawRecord* dr = &s_d3d.draws[_d];
+-        if (dr->is_vp && dr->rt_off)
+-            off_rt_get(dr->rt_off, dr->rt_w, dr->rt_h, dr->rt_fmt);
++        if (dr->is_vp && dr->rt_off) {
++            const int _s = off_rt_get(dr->rt_off, dr->rt_w, dr->rt_h, dr->rt_fmt);
++            if (_s >= 0) rt_guest_snap(_s);
++        }
+         for (int _m = 0; _m < 3; _m++)
+-            if (dr->is_vp && dr->rt_mrt[_m])
+-                off_rt_get(dr->rt_mrt[_m], dr->rt_w, dr->rt_h, dr->rt_fmt);
++            if (dr->is_vp && dr->rt_mrt[_m]) {
++                const int _s = off_rt_get(dr->rt_mrt[_m], dr->rt_w, dr->rt_h, dr->rt_fmt);
++                if (_s >= 0) rt_guest_snap(_s);
++            }
+         if (dr->is_vp && dr->zeta_off && (dr->rt_off || dr->no_color))
+             off_ds_get(dr->zeta_off, dr->rt_w, dr->rt_h);
+         for (int _u = 0; _u < 16; _u++) dr->tex_ds[_u] = -1;   /* set below for draws */
+@@ -6018,7 +6073,8 @@ static void render_frame(void)
+              * the display buffer; the screen-copy rule below bound the previous
+              * backbuffer instead, so the composite showed a stale/cleared frame. */
+             if (dr->tex[_u].set) {
+-                const int rt0 = rt_tex_compatible(dr->tex[_u].fmt) ? off_rt_find(dr->tex[_u].raw) : -1;
++                int rt0 = rt_tex_compatible(dr->tex[_u].fmt) ? off_rt_find(dr->tex[_u].raw) : -1;
++                if (rt0 >= 0 && rt_alias_reject(dr, _u, rt0)) rt0 = -1;
+                 if (rt0 >= 0) {
+                     dr->tex_rt[_u] = rt0;
+                     srv_write(wslot, s_d3d.off_rt[rt0].res, (DXGI_FORMAT)s_d3d.off_rt[rt0].dxgi,
+@@ -6065,6 +6121,7 @@ static void render_frame(void)
+             }
+             if (dr->tex[_u].set) {
+                 int rt = rt_tex_compatible(dr->tex[_u].fmt) ? off_rt_find(dr->tex[_u].raw) : -1;
++                if (rt >= 0 && rt_alias_reject(dr, _u, rt)) rt = -1;
+                 if (rt >= 0) {
+                     dr->tex_rt[_u] = rt;
+                     s_d3d.off_rt[rt].last_flip = cellGcm_flip_request_count();
+@@ -9374,6 +9431,7 @@ void rsx_d3d12_guest_read(u32 raw, u32 guest_pitch, u32 w, u32 h)
+         static int logs; if (PS3_LOG_FIRST(logs, 128))
+             fprintf(stderr, "[GUESTREAD] RT=%08X off=%08X %ux%u rgb_nonzero=%u/%u\n", r->off,raw,w,h,nonzero,w*h);
+         D3D12_RANGE written = {0, 0}; rb->lpVtbl->Unmap(rb, 0, &written);
++        r->gsnap_ok = 0;   /* our own write: not a texture upload (rt_alias_reject) */
+     }
+     rb->lpVtbl->Release(rb);
+ }

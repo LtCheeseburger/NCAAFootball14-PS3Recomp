@@ -1,6 +1,9 @@
 """Rank the draws of one pass by how much each one disagrees with RPCS3.
 
-    python diff_draws.py <ours _x dir> <rpcs3 _x dir> <pass> <out dir> [top]
+    python diff_draws.py <ours _x dir> <rpcs3 _x dir> <pass> <out dir> [top] [rpcs3 pass]
+
+<rpcs3 pass> defaults to <pass>; give it when diff_passes.py aligned our pass with a
+different RPCS3 pass index (one side has an extra pass before it).
 
 Both sides come from extract_rdc.py with RDREF_DRAWS=<pass>: pass_NNN/dDDDD.png is
 the colour target after each draw. Draw k is judged only where draw k changed
@@ -18,8 +21,9 @@ from PIL import Image
 
 ours_x, ref_x, pidx, out = sys.argv[1], sys.argv[2], int(sys.argv[3]), sys.argv[4]
 top = int(sys.argv[5]) if len(sys.argv) > 5 else 15
+ridx = int(sys.argv[6]) if len(sys.argv) > 6 else pidx
 os.makedirs(out, exist_ok=True)
-od, rd_ = (os.path.join(x, 'pass_%03d' % pidx) for x in (ours_x, ref_x))
+od, rd_ = os.path.join(ours_x, 'pass_%03d' % pidx), os.path.join(ref_x, 'pass_%03d' % ridx)
 names = sorted(f for f in os.listdir(od) if f.endswith('.png'))
 rnames = sorted(f for f in os.listdir(rd_) if f.endswith('.png'))
 n = min(len(names), len(rnames))
@@ -27,8 +31,8 @@ draws_o = json.load(open(os.path.join(ours_x, 'passes.json')))
 draws_r = json.load(open(os.path.join(ref_x, 'passes.json')))
 
 
-def meta(d, k):
-    p = d['passes'][pidx]; r = d['draws'][p['draws'][k]]
+def meta(d, k, i=None):
+    p = d['passes'][pidx if i is None else i]; r = d['draws'][p['draws'][k]]
     return 'eid %d n %d' % (r['eid'], r['n'])
 
 
@@ -62,7 +66,7 @@ with open(os.path.join(out, 'report.txt'), 'w') as f:
     f.write('pass %d: %d draws compared (ours %d, rpcs3 %d)\n' % (pidx, n, len(names), len(rnames)))
     f.write('draw  err  ours_px  rpcs3_px  whole-image  | ours / rpcs3\n')
     for k, err, co, cr, whole in rows:
-        f.write('%4d %6.1f %8d %9d %8.2f   | %s / %s\n' % (k, err, co, cr, whole, meta(draws_o, k), meta(draws_r, k)))
+        f.write('%4d %6.1f %8d %9d %8.2f   | %s / %s\n' % (k, err, co, cr, whole, meta(draws_o, k), meta(draws_r, k, ridx)))
 
 # weight by area so a 3-pixel sliver doesn't outrank a jersey
 worst = sorted(rows, key=lambda r: -r[1] * min(1.0, max(r[2], r[3]) / 2000.0))[:top]
@@ -78,4 +82,4 @@ for k, err, co, cr, whole in worst:
 print(open(os.path.join(out, 'report.txt')).read().split('\n')[0])
 print('worst (draw, err, ours_px, rpcs3_px):')
 for k, err, co, cr, whole in worst:
-    print('  %4d %6.1f %8d %8d   %s / %s' % (k, err, co, cr, meta(draws_o, k), meta(draws_r, k)))
+    print('  %4d %6.1f %8d %8d   %s / %s' % (k, err, co, cr, meta(draws_o, k), meta(draws_r, k, ridx)))

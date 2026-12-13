@@ -1,0 +1,60 @@
+diff --git a/libs/video/rsx_d3d12_backend.c b/libs/video/rsx_d3d12_backend.c
+index ec7400ac..1db4cd51 100644
+--- a/libs/video/rsx_d3d12_backend.c
++++ b/libs/video/rsx_d3d12_backend.c
+@@ -2890,6 +2890,45 @@ static u32 dr_unnorm_units(const D3D12DrawRecord* dr, u32 dim[16][3])
+     return mask;
+ }
+ 
++/* Per-draw alpha test (after ps3recomp PR #928, MIT). The backend writes the
++ * guest's alpha test into b1 slot 4 for every draw (x enable, y ref/255,
++ * z func & 7), but no shader read it, so ALPHA_TEST_ENABLE did nothing: cutout
++ * geometry drew its transparent texels. The test reads colour target 0's alpha
++ * (one input however many targets the program feeds) and is not part of the
++ * pipeline key. Only for the buffered path, which declares _rsx_b1_head.
++ * RSX_ALPHATEST=0 turns it off. */
++static int fp_apply_dynamic_alpha_test(char* hlsl, u32 out_size)
++{
++    static int on = -1;
++    if (on < 0) { const char* e = getenv("RSX_ALPHATEST"); on = (e && *e == '0') ? 0 : 1; }
++    if (!on || !strstr(hlsl, "_rsx_b1_head[5]")) return 0;
++    char* marker = NULL;
++    for (char* p = strstr(hlsl, "    return "); p; p = strstr(p + 1, "    return ")) marker = p;
++    if (!marker) return -1;
++    char* expr = marker + strlen("    return ");
++    char* term = strstr(expr, ";\n}\n");
++    if (!term || term == expr || (size_t)(term - expr) >= 160) return -1;
++    char output[160];
++    memcpy(output, expr, (size_t)(term - expr)); output[term - expr] = '\0';
++    const int mrt = strstr(hlsl, "struct PSOutput") != NULL;
++    char suffix[768];
++    const int n = snprintf(suffix, sizeof suffix,
++        "    %s _rsx_out = %s;\n"
++        "    if (_rsx_b1_head[4].x != 0) {\n"
++        "        float _a = %s.a, _r = _rsx_b1_head[4].y; uint _f = (uint)_rsx_b1_head[4].z;\n"
++        "        bool _p = _f == 7 || (_f == 1 && _a < _r) || (_f == 2 && _a == _r) || (_f == 3 && _a <= _r) ||\n"
++        "                  (_f == 4 && _a > _r) || (_f == 5 && _a != _r) || (_f == 6 && _a >= _r);\n"
++        "        if (!_p) discard;\n"
++        "    }\n"
++        "    return _rsx_out;\n}\n",
++        mrt ? "PSOutput" : "float4", output, mrt ? "_rsx_out.t0" : "_rsx_out");
++    if (n < 0 || (u32)n >= sizeof suffix) return -1;
++    const size_t prefix = (size_t)(marker - hlsl);
++    if (prefix + (size_t)n + 1 > out_size) return -1;
++    memcpy(marker, suffix, (size_t)n + 1);
++    return 1;
++}
++
+ static ID3D12PipelineState* vp_get_fp_pso(int vs_idx, u32 fp_addr, u32 blend, int nrt,
+                                           DXGI_FORMAT rtfmt, u32 ctrl, u32 cmask, u32 cull,
+                                           u32 cube_mask, u32 unnorm_mask, const u32 unnorm_dim[16][3], u64 zs, const D3D12DrawRecord* dr)
+@@ -3119,6 +3158,9 @@ static ID3D12PipelineState* vp_get_fp_pso(int vs_idx, u32 fp_addr, u32 blend, in
+     if (unnorm_mask) {
+         rsx_fp_apply_unnorm_scale(hlsl, sizeof(hlsl), unnorm_mask, (const u32 (*)[3])unnorm_dim, cube_mask & 0xFFFFu, 0);
+     }
++    if (nrt > 0 && fp_apply_dynamic_alpha_test(hlsl, sizeof(hlsl)) < 0) {
++        static int _w = 0; if (PS3_LOG_FIRST(_w, 8))
++            fprintf(stderr, "[FP] fp=0x%08X: alpha test not applied (output not found)%c", fp_addr, 10); }
+     if (srgb_out && rsx_fp_apply_srgb_output(hlsl, sizeof(hlsl)) < 0) {
+         static int _w = 0; if (PS3_LOG_FIRST(_w, 8))
+             fprintf(stderr, "[FP] fp=0x%08X: sRGB output requested but not applied%c", fp_addr, 10); }

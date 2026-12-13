@@ -1,0 +1,72 @@
+diff --git a/libs/video/rsx_d3d12_backend.c b/libs/video/rsx_d3d12_backend.c
+index def758bb..b3fedd62 100644
+--- a/libs/video/rsx_d3d12_backend.c
++++ b/libs/video/rsx_d3d12_backend.c
+@@ -204,6 +204,7 @@ typedef struct {
+     u32                   dxgi;        /* DXGI_FORMAT of the resource */
+     D3D12_RESOURCE_STATES st;          /* tracked resource state */
+     int                   used;        /* referenced this frame */
++    u32                   last_flip;   /* guest flip of the last bind or sample (LRU eviction) */
+ } OffRT;
+ #define MAX_OFF_RTS  160 /* titles with bloom pyramids and cubemap RTT passes allocate 20+ surfaces; NCAA 14's
+                            * in-game frame holds 64 (about 45 of them 128..16 px mip chains), and with the pool
+@@ -4676,10 +4677,11 @@ static int off_rt_get(u32 off, u32 w, u32 h, u32 rsx_fmt)
+     { static int f8 = -1;
+       if (f8 < 0) { const char* e = getenv("RT_FORCE_RGBA8"); f8 = e ? atoi(e) : 0; }
+       if (f8) want_fmt = DXGI_FORMAT_R8G8B8A8_UNORM; }
++    const u32 flip_now = cellGcm_flip_request_count();
+     int slot = off_rt_find(off);
+     if (slot >= 0) {
+         OffRT* r = &s_d3d.off_rt[slot];
+-        if (r->w == w && r->h == h && r->dxgi == (u32)want_fmt) { r->used = 1; return slot; }
++        if (r->w == w && r->h == h && r->dxgi == (u32)want_fmt) { r->used = 1; r->last_flip = flip_now; return slot; }
+         /* The frame in flight still references this resource -- releasing it here
+          * is "was deleted prior to closing the command list" (D3D12 message 921),
+          * and every draw recorded against it silently lands nowhere while the
+@@ -4692,9 +4694,26 @@ static int off_rt_get(u32 off, u32 w, u32 h, u32 rsx_fmt)
+         for (int i = 0; i < MAX_OFF_RTS; i++)
+             if (!s_d3d.off_rt[i].res) { slot = i; break; }
+         if (slot < 0) {   /* evict an entry not used this frame */
+-            for (int i = 0; i < MAX_OFF_RTS; i++)
+-                if (!s_d3d.off_rt[i].used) { slot = i; break; }
+-            if (slot < 0) return -1;
++            /* Least recently used by guest flip (from the NHL Legacy port, MIT, its
++             * local patch #243). "used" is per batch, and NCAA 14 renders a frame in
++             * several batches, so the first unused slot was often a target a later
++             * batch of the same frame samples, evicted and recreated from stale guest
++             * memory. RT_LRU=0 restores the first-unused rule. */
++            static int lru = -1;
++            if (lru < 0) { const char* e = getenv("RT_LRU"); lru = (e && *e == '0') ? 0 : 1; }
++            u32 best_age = 0;
++            for (int i = 0; i < MAX_OFF_RTS; i++) {
++                if (s_d3d.off_rt[i].used) continue;
++                if (!lru) { slot = i; break; }
++                const u32 age = flip_now - s_d3d.off_rt[i].last_flip;
++                if (slot < 0 || age > best_age) { slot = i; best_age = age; }
++            }
++            if (slot < 0) {
++                static int nf = 0;
++                if (nf++ < 20) fprintf(stderr, "[OFFRT] table full (%d in use this batch): no RT for 0x%08X %ux%u\n",
++                                       MAX_OFF_RTS, off, w, h);
++                return -1;
++            }
+             { static int ed = -1; static int en = 0; if (ed < 0) ed = getenv("RT_EVICT_DBG") ? 1 : 0;
+               if (ed && en < 4000) { en++; fprintf(stderr, "[RTEVICT] slot %d 0x%X %ux%u for new 0x%X %ux%u\n", slot,
+                       s_d3d.off_rt[slot].off, s_d3d.off_rt[slot].w, s_d3d.off_rt[slot].h, off, w, h); } }
+@@ -4724,7 +4743,7 @@ static int off_rt_get(u32 off, u32 w, u32 h, u32 rsx_fmt)
+         return -1;
+     r->off = off; r->w = w; r->h = h; r->dxgi = (u32)want_fmt;
+     r->st = D3D12_RESOURCE_STATE_COPY_DEST;
+-    r->used = 1;
++    r->used = 1; r->last_flip = flip_now;
+     rdoc_name((ID3D12Object*)r->res, "rt 0x%08X %ux%u rsxfmt %02X", off, w, h, rsx_fmt);
+ 
+     /* Populate the new RT from guest memory: titles CPU-initialise their
+@@ -6048,6 +6067,7 @@ static void render_frame(void)
+                 int rt = rt_tex_compatible(dr->tex[_u].fmt) ? off_rt_find(dr->tex[_u].raw) : -1;
+                 if (rt >= 0) {
+                     dr->tex_rt[_u] = rt;
++                    s_d3d.off_rt[rt].last_flip = cellGcm_flip_request_count();
+                     srv_write(wslot, s_d3d.off_rt[rt].res, (DXGI_FORMAT)s_d3d.off_rt[rt].dxgi,
+                               rt_srv_mapping(s_d3d.off_rt[rt].dxgi, dr->tex[_u].fmt, dr->tex[_u].ctrl1));
+                     continue;
