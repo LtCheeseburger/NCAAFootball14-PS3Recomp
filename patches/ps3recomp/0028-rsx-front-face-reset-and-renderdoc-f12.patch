@@ -1,0 +1,84 @@
+diff --git a/libs/video/rsx_commands.c b/libs/video/rsx_commands.c
+index e063050e..64d8250f 100644
+--- a/libs/video/rsx_commands.c
++++ b/libs/video/rsx_commands.c
+@@ -71,8 +71,12 @@ void rsx_state_init(rsx_state* state)
+     state->depth_mask = 1;
+ 
+     /* Default cull */
+-    state->cull_face = 1; /* BACK */
+-    state->front_face = 0; /* CW */
++    /* RSX reset values (RPCS3 rsx_state::init): CULL_FACE BACK 0x0405, FRONT_FACE
++     * CCW 0x0901. NCAA 14 never writes FRONT_FACE, so the reset value decides
++     * which side culling removes: CW here culled every front face and drew back
++     * faces instead (one-sided geometry such as the LED ribbon board vanished). */
++    state->cull_face = 0x0405; /* BACK */
++    state->front_face = 0x0901; /* CCW */
+ 
+     /* Colour target A, as libgcm sets up. With 0 (NONE) a title that never
+      * writes the register would look like it draws depth only. */
+diff --git a/libs/video/rsx_d3d12_backend.c b/libs/video/rsx_d3d12_backend.c
+index 369986c5..560c8253 100644
+--- a/libs/video/rsx_d3d12_backend.c
++++ b/libs/video/rsx_d3d12_backend.c
+@@ -2608,8 +2608,8 @@ static u8 gl_blend_op_d3d(u32 e)
+ /* Pack the guest's face-culling state for the PSO key.
+  * bit0 = cull enabled, bit1 = cull FRONT (else BACK), bit2 = front face is CCW.
+  * RSX/GL enums: CULL_FACE FRONT=0x0404 BACK=0x0405 FRONT_AND_BACK=0x0408;
+- * FRONT_FACE CW=0x0900 CCW=0x0901. rsx_commands seeds cull_face/front_face with
+- * plain 1/0 before any register arrives, so treat those defaults as BACK/CW. */
++ * FRONT_FACE CW=0x0900 CCW=0x0901. rsx_commands seeds them with the RSX reset
++ * values, BACK and CCW. */
+ static u32 rsx_cull_key(const rsx_state* st)
+ {
+     if (!st) return 0;
+@@ -7142,6 +7142,19 @@ skip_dump_consider: ;
+      * <RSX_CAP_DIR>/frame_NNN/frame_KK, one per batch (same RSX_CAP_TEX / RSX_CAP_HLSL extras;
+      * the last batch holds the backbuffer). NNN continues after the highest
+      * frame_NNN already there, from 100. RSX_CAP_KEY=0 disables. */
++    /* Under RenderDoc (renderdoc.dll injected), F12 also has RenderDoc capture
++     * the same frame, into <frame_NNN>/ours_*.rdc: per-draw state and images
++     * to compare with RPCS3's replay of capture.rrc (tools/rpcs3ref). In-app
++     * API 1.0.0: [11] SetCaptureFilePathTemplate, [15] TriggerCapture. */
++    static void** rdoc_api = NULL; static int rdoc_tried = 0;
++    if (!rdoc_tried) {
++        rdoc_tried = 1;
++        HMODULE m = GetModuleHandleA("renderdoc.dll");
++        typedef int (__cdecl *get_api_fn)(int, void**);
++        get_api_fn get = m ? (get_api_fn)(void*)GetProcAddress(m, "RENDERDOC_GetAPI") : NULL;
++        if (get && get(10000, (void**)&rdoc_api) != 1) rdoc_api = NULL;
++        if (rdoc_api) fprintf(stderr, "[RSXCAP] RenderDoc present: F12 also captures an .rdc%c", 10);
++    }
+     { static int on = -1, state = 0; static u32 kidx = 0, kb = 0;
+       static char saved_dir[300];
+       if (on < 0) { const char* e = getenv("RSX_CAP_KEY"); on = !(e && e[0] == '0'); }
+@@ -7149,8 +7162,13 @@ skip_dump_consider: ;
+           int disp = 0;
+           for (u32 _i = 0; _i < s_dbg_last_draws && _i < MAX_DRAWS; _i++)
+               if (!s_d3d.draws[_i].is_clear && s_d3d.draws[_i].rt_off == 0) { disp = 1; break; }
+-          if (state == 0 && (GetAsyncKeyState(VK_F12) & 1) && GetForegroundWindow() == s_d3d.hwnd)
+-              state = 1;
++          /* Edge-detect the key-down bit: the "pressed since last call" bit is
++           * per process, and RenderDoc's own F12 hotkey polling consumes it. */
++          { static int was_down = 0;
++            int down = (GetAsyncKeyState(VK_F12) & 0x8000) != 0;
++            if (state == 0 && down && !was_down && GetForegroundWindow() == s_d3d.hwnd)
++                state = 1;
++            was_down = down; }
+           /* RSX_CAP_KEY_AT=<frame_count>: press it once from a script. */
+           { static int parsed = 0; static u32 at = 0;
+             if (!parsed) { parsed = 1; const char* e = getenv("RSX_CAP_KEY_AT"); at = e ? (u32)atoi(e) : 0; }
+@@ -7174,6 +7192,13 @@ skip_dump_consider: ;
+               CreateDirectoryA(fd, NULL);
+               _putenv_s("RSX_CAP_DIR", fd);  /* rsx_capture_frame -> <fd>/frame_KK */
+               kb = 0; state = 2;
++              if (rdoc_api) {
++                  typedef void (__cdecl *path_fn)(const char*);
++                  typedef void (__cdecl *trig_fn)(void);
++                  char tp[360]; snprintf(tp, sizeof tp, "%s/ours", fd);
++                  ((path_fn)rdoc_api[11])(tp);
++                  ((trig_fn)rdoc_api[15])();   /* the next Present-to-Present: this frame */
++              }
+               /* RSX_CAP_RRC=1: record the same frame for RPCS3 (capture.rrc). */
+               if (s_d3d.current_rsx_state) rsx_rrc_start(s_d3d.current_rsx_state);
+           } else if (state == 2) {

@@ -84,3 +84,11 @@ memory rendered earlier in the frame). The vertex program and 468 vertex constan
 uploaded as a preamble. `capture.rrc.written` marks which registers the title set.
 RPCS3 `--rsx-capture` replays it, giving a reference render of exactly our frame.
 Upstream candidate: yes, as a debugging aid.
+
+## RSX front-face / cull-face reset values (patch 0028)
+`libs/video/rsx_commands.c`. `rsx_state` seeded FRONT_FACE as CW (and CULL_FACE as a bare 1).
+The RSX resets FRONT_FACE to CCW 0x0901 and CULL_FACE to BACK 0x0405 (RPCS3 `rsx_state::init`).
+A title that enables culling without writing FRONT_FACE (NCAA 14) lost every front face.
+Also in `rsx_d3d12_backend.c`: F12 is edge-detected on the key-down bit (RenderDoc's hotkey polling
+consumes the "pressed since last call" bit), and under RenderDoc F12 also triggers an in-app
+RenderDoc capture of the same frame. Upstream candidate: yes (the reset values).

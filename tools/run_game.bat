@@ -59,4 +59,7 @@ rem relocatably yet; interpret them when the job kernel branches into them.
 set "SPU_INTERP_UNLIFTED=1"
 echo [run_game] ELF=%NCAA_ELF% 1>&2
 if not defined NCAA_BUILD set "NCAA_BUILD=%ROOT%\build\game"
-"%NCAA_BUILD%\ncaa14.exe" "%NCAA_ELF%" %*
+rem NCAA_LAUNCHER runs the game through another program, e.g. under RenderDoc:
+rem   set NCAA_LAUNCHER="C:\Program Files\RenderDoc\renderdoccmd.exe" capture
+rem (then F12 also writes a RenderDoc capture of that frame; see tools/rpcs3ref).
+%NCAA_LAUNCHER% "%NCAA_BUILD%\ncaa14.exe" "%NCAA_ELF%" %*

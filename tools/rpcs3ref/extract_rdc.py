@@ -7,6 +7,8 @@ Writes next to the capture, in <capture>_x/:
                 target) grouped into passes: runs of draws to the same colour
                 target, as rsxcap groups ours.
   pass_NNN.png  the colour target after the pass's last draw.
+  pass_NNN/dDDDD.png  with RDREF_DRAWS=<pass>[,<pass>...]: the colour target
+                after each draw of those passes.
 """
 import json, os, traceback
 import renderdoc as rd
@@ -47,19 +49,26 @@ def main():
         cur['draws'].append(len(recs)); cur['last_eid'] = a.eventId
         recs.append({'eid': a.eventId, 'n': a.numIndices, 'inst': a.numInstances, 'rt': key,
                      'pass': cur['idx'], 'name': a.GetName(cap.GetStructuredData()) if hasattr(a, 'GetName') else ''})
-    for p in passes:
-        if not p['rt'] or not p['w']: continue
-        ctrl.SetFrameEvent(p['last_eid'], True)
+    def save(rt, eid, png):
+        ctrl.SetFrameEvent(eid, True)
         ts = rd.TextureSave()
         ts.resourceId = rd.ResourceId.Null()
         for rid in tex:
-            if int(rid) == p['rt']: ts.resourceId = rid
+            if int(rid) == rt: ts.resourceId = rid
         ts.destType = rd.FileType.PNG
         ts.mip = 0; ts.slice.sliceIndex = 0
         ts.alpha = rd.AlphaMapping.Discard
-        png = os.path.join(OUT, 'pass_%03d.png' % p['idx'])
         ctrl.SaveTexture(ts, png)
+    want = {int(x) for x in os.environ.get('RDREF_DRAWS', '').split(',') if x.strip()}
+    for p in passes:
+        if not p['rt'] or not p['w']: continue
+        png = os.path.join(OUT, 'pass_%03d.png' % p['idx'])
+        save(p['rt'], p['last_eid'], png)
         p['png'] = os.path.basename(png)
+        if p['idx'] in want:
+            d = os.path.join(OUT, 'pass_%03d' % p['idx']); os.makedirs(d, exist_ok=True)
+            for k, ri in enumerate(p['draws']):
+                save(p['rt'], recs[ri]['eid'], os.path.join(d, 'd%04d.png' % k))
     json.dump({'rdc': RDC, 'draws': recs, 'passes': passes}, open(os.path.join(OUT, 'passes.json'), 'w'), indent=1)
     LOG.write('draws %d passes %d\n' % (len(recs), len(passes)))
     ctrl.Shutdown(); cap.Shutdown()

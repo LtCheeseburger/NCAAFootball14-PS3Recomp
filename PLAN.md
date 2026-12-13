@@ -83,13 +83,25 @@ options in `config.toml`, investigate a 60 FPS gameplay unlock.
   Drill frame: 16/16 passes, 395 vs 389 draws; RPCS3 shows correct jersey
   numbers, crimson, unclipped stadium lights, the LED ribbon board, and a
   clean turf sideline. Credits: 1.5 mean diff.
-- Open: jersey numbers render point-reflected (rotated 180 degrees about the
-  number patch: "35" shows as "SE"). Digit atlas (256x4096 DXT5) is upright;
-  attribute 8 (half4) decodes correctly; FP inline constants are sane (two
-  placements, positive scale). Two shaders sample the atlas (codes 986D5762,
-  FFCA3C2C). Next: log attribute 8 for the jersey decal vertices (size 4,
-  z != 0) with VP constants c462..c465, decide whether the VS digit-swap
-  condition codes or the FP mapping is wrong.
+- Fixed: face culling (patch 0028). NCAA 14 never writes SET_FRONT_FACE, so
+  the reset value decides which side BACK culling removes. We seeded CW; the
+  RSX resets to CCW (0x0901, RPCS3 rsx_state::init). Every culled draw (218 of
+  246 in the drill's main pass) dropped its front faces and showed back faces:
+  jersey numbers read point-reflected (the decal seen from behind), the LED
+  ribbon board and other one-sided geometry vanished. Found with the replay
+  diff: draw 203 painted 82k pixels in RPCS3 and none in ours; same post-VS
+  positions, RenderDoc pixel history said backface-culled. Drill frame vs
+  RPCS3: backbuffer mean diff 18.7 -> 9.7, main pass 23.6 -> 10.4.
+- Per-draw diff: run the game with NCAA_LAUNCHER="<renderdoccmd.exe> capture"
+  and RSX_CAP_RRC=1; F12 then writes capture.rrc and ours_frameN.rdc of the
+  same frame. Replay the .rrc in RPCS3 under RenderDoc, extract both with
+  RDREF_DRAWS=<pass>, and `diff_draws.py` ranks that pass's draws by the
+  error each one adds. `inspect_draw.py` dumps a draw's state, post-VS
+  positions, and RenderDoc pixel history (RDREF_PIXEL=x,y); `rrc_draws.py`
+  lists register values per draw from the .rrc.
+- Open (from the drill diff): white speckle noise across the turf; skin and
+  helmets posterized; RPCS3's frame is slightly softer overall (a post pass);
+  left sideline strip missing.
 - Open: `RSX_CAP=start:count:stride` capture lost the device once at the
   menu (before the 0026 fix; recheck).
 
