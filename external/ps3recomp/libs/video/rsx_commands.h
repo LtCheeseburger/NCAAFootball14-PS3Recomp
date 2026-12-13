@@ -477,6 +477,13 @@ void rsx_set_backend(rsx_backend* backend);
 /* Get the current backend (or NULL if none set). */
 rsx_backend* rsx_get_backend(void);
 
+/* RPCS3 frame capture writer (rsx_rrc.c), on with RSX_CAP_RRC=1. */
+int  rsx_rrc_enabled(void);
+int  rsx_rrc_active(void);
+void rsx_rrc_word(u32 reg, u32 value, int non_increment, u32 i, u32 count, const rsx_state* st);
+void rsx_rrc_start(const rsx_state* st);
+int  rsx_rrc_finish(const char* path);
+
 #ifdef __cplusplus
 }
 #endif

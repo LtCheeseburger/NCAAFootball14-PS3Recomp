@@ -1065,6 +1065,16 @@ static u32 gcm_io2ea(u32 io)
 
 /* For the RSX method layer: semaphores aimed at main memory carry IO offsets. */
 u32 gcm_io_offset_to_ea(u32 io) { return gcm_io2ea(io); }
+/* RSX local memory offset to guest EA (the .rrc writer reads draw inputs). */
+u32 gcm_local_offset_to_ea(u32 off) { return s_config.localAddress + off; }
+/* Display buffer `index` as cellGcmSetDisplayBuffer set it; 0 when unset. */
+int gcm_display_buffer_info(u32 index, u32* w, u32* h, u32* pitch, u32* offset)
+{
+    if (index >= CELL_GCM_MAX_DISPLAY_BUFFER_NUM || !s_display_buffer_set[index]) return 0;
+    *w = s_display_buffers[index].width; *h = s_display_buffers[index].height;
+    *pitch = s_display_buffers[index].pitch; *offset = s_display_buffers[index].offset;
+    return 1;
+}
 
 /* RSX get pointer (IO offset) + one-deep CALL return slot. The FIFO-wrap
  * recycle path teleports these when it resets a ring without a JUMP command. */
@@ -3042,6 +3052,16 @@ static void gcm_rsx_process_fifo_unlocked(void)
                 if (sem_blocked) { s_sema_blocked_pass = 1; break; }
                 s_fifo_getoff += 4 + count * 4;
                 continue;
+            }
+            /* RSX_CAP_RRC=1: every method word past the semaphore handling
+             * (which can re-read a block) feeds the RPCS3 capture writer. */
+            if (rsx_rrc_enabled()) {
+                for (u32 i = 0; i < count; i++) {
+                    const u32 dea = gcm_io2ea(s_fifo_getoff + 4 + i * 4);
+                    if (!dea) break;
+                    rsx_rrc_word((subch << 13) | (type == 0 ? method + i * 4 : method), vm_read32(dea),
+                                 type != 0, i, count, &s_state);
+                }
             }
             static int s1_2d = -1;
             if (s1_2d < 0) { const char* e = getenv("GCM_SUBCH1_2D"); s1_2d = e ? atoi(e) : 0; }

@@ -7174,6 +7174,8 @@ skip_dump_consider: ;
               CreateDirectoryA(fd, NULL);
               _putenv_s("RSX_CAP_DIR", fd);  /* rsx_capture_frame -> <fd>/frame_KK */
               kb = 0; state = 2;
+              /* RSX_CAP_RRC=1: record the same frame for RPCS3 (capture.rrc). */
+              if (s_d3d.current_rsx_state) rsx_rrc_start(s_d3d.current_rsx_state);
           } else if (state == 2) {
               rsx_capture_frame(fi, s_dbg_last_draws, kb);
               fprintf(stderr, "[RSXCAP] F12 frame_%u batch %u (%u draws%s)%c", kidx, kb,
@@ -7181,6 +7183,10 @@ skip_dump_consider: ;
               kb++;
               if (disp || kb >= 64) {
                   _putenv_s("RSX_CAP_DIR", saved_dir);
+                  if (rsx_rrc_active()) {
+                      char rp[360]; snprintf(rp, sizeof rp, "%s/frame_%u/capture.rrc", saved_dir, kidx);
+                      rsx_rrc_finish(rp);
+                  }
                   fprintf(stderr, "[RSXCAP] F12 capture -> frame_%u (%u batches)%c", kidx, kb, 10);
                   kidx++; state = 0;
               }
