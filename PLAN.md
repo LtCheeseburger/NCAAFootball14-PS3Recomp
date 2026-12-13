@@ -146,7 +146,10 @@ options in `config.toml`, investigate a 60 FPS gameplay unlock.
   to it this frame: it was produced earlier and our GPU copy has gone white
   while guest memory holds the right data. Next: find when slot 6 is
   created/cleared/evicted (a RT_SEQDBG=1 RT_EVICT_DBG=1 log run to the drill
-  is in build/rtlog.err of the fresh clone), then either keep that RT's
+  is in build/rtlog.err of the fresh clone: the title renders 0x0A022000,
+  512x512, only occasionally -- RTSEQ #57068, #74829, #82071 -- and slot 6
+  was taken for it by evicting 0x6AC0C00 128x128; suspect the evict/recreate
+  or an eviction of 0x0A022000 itself between its renders), then keep that RT's
   content or prefer guest memory when the RT was not rendered since it was
   written back. Same texture is t3 on many draws (fp 0x0CF60601, ...), so
   this likely affects most lit geometry.
