@@ -54,6 +54,11 @@ def dump(ctrl, eid, f):
             t = texs.get(rid)
             if t is None: continue
             w('  tex slot %s: %dx%d mips %d fmt %s' % (u.access.index, t.width, t.height, t.mips, t.format.Name()))
+            sd = getattr(u, 'sampler', None)   # Vulkan combined image-sampler
+            if sd is not None and getattr(sd, 'filter', None) is not None and api != rd.GraphicsAPI.D3D12:
+                w('    combined smp: filter min %s mag %s mip %s  addr %s %s  lod %.2f..%.2f bias %.2f' % (
+                    sd.filter.minify, sd.filter.magnify, sd.filter.mip, sd.addressU, sd.addressV,
+                    sd.minLOD, sd.maxLOD, sd.mipBias))
         for u in ps.GetSamplers(rd.ShaderStage.Pixel, False):
             sd = u.sampler
             w('  smp slot %s: filter min %s mag %s mip %s aniso %s  addr %s %s  lod %.2f..%.2f bias %.2f' % (

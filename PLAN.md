@@ -112,10 +112,18 @@ options in `config.toml`, investigate a 60 FPS gameplay unlock.
   draw. Our 15 draws vs 5 are the same indices (246+384+384 per 1014).
   diff_passes now compares two RenderDoc extractions at the same draw and
   aligns on shape and total indices.
-- Open (from the drill diff, RenderDoc on both sides): the 160x90 -> 80x45
-  -> 20x11 chain (likely bloom / auto-exposure) differs by 8-12 (exhibition
-  stadium haze?); skin and helmets posterized; one 1280x720 full-screen pass
-  is ours only; RPCS3's frame is slightly softer overall.
+- Replay at 1x: RPCS3 ignores --config for --rsx-capture and applies its
+  global config.yml (the user's is 200%). The replay uses a private copy of
+  the program files (exe, DLLs, qt6/) in build/rpcs3ref/rpcs3_1x with its own
+  config/config.yml at Resolution Scale 100; the user's install is untouched.
+  At 2x the reference is supersampled, which made our small targets look
+  wrong: the 160x90 -> 80x45 -> 20x11 bloom/exposure chain read 8.5-11.7 at
+  2x and 3.9-4.5 at 1x, the residue of the main pass it downsamples (filters,
+  blend and draws match). Drill at 1x: backbuffer 3.37, main pass 6.04,
+  shadow map 0.26.
+- Open (drill, RenderDoc both sides, 1x): main pass 6.04 -> rank its draws
+  at 1x; skin and helmets posterized; one 1280x720 full-screen pass is ours
+  only.
 - Open: `RSX_CAP=start:count:stride` capture lost the device once at the
   menu (before the 0026 fix; recheck).
 
