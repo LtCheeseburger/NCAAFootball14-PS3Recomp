@@ -10,11 +10,15 @@ built on [ps3recomp](https://github.com/sp00nznet/ps3recomp) with a D3D12 backen
 
 ## Status
 
-**December 13, 2026 · Experimental Windows build · Patch 0040**
+**December 13, 2026 · [v0.1.0-alpha.1](https://github.com/LtCheeseburger/NCAAFootball14-PS3Recomp/releases/tag/v0.1.0-alpha.1) · Windows x64 · Patch 0043**
 
-The official v1.02 executable reaches exhibition play with CFBR data. The test route
-has reached the coin toss, kickoff and play selection. **A complete game, reliable
-saves and stable performance remain unverified.** Expect stalls, crashes and audio gaps.
+**Exhibition play is running.** With the official v1.02 executable and CFBR data,
+the Windows build reaches team selection, stadium introductions, the coin toss,
+kickoff and play calling. **A full game and reliable saves remain unverified.**
+Expect slowdowns, stalls, crashes and audio gaps. Other modes need testing.
+
+This experimental source release includes the host code, build tools and 43
+runtime patches. You build `ncaa14.exe` locally from your own game files.
 
 ![Rendering progress. Menus pass the earlier reference checks. Player shading improved. Stadium lighting and full-game stability remain open.](docs/rendering-status.svg)
 
@@ -23,12 +27,14 @@ saves and stable performance remain unverified.** Expect stalls, crashes and aud
 | Boot and menus | Official v1.02 gets past the intro. Main menu and team select passed the 0037 reference checks. |
 | Players and uniforms | Patch 0040 restored two missing components of packed lighting vectors. Faces, arms and fabric now show smoother shading in the coin-toss close-up. |
 | Kickoff | Patch 0037 corrected a split triangle list that stretched gray bands across the field. The original camera still needs a repeat check. |
-| Stadium | Bright glare, haze and a large dark area on the field remain visible in the flyover. |
+| Stadium | Both renderers show a broad field shadow and glare. Haze, exposure and shadow intensity still need comparison against a reference with the crowd intact. |
+| Renderer | 0041 binds all five observed mip levels of the 512×512 field texture. 0042 records prior GPU texture data for replay. 0043 enables guest-controlled depth clipping, confirmed on a stadium draw. |
+| Performance | One native 0043 exhibition run measured a median 20.85 presented FPS over 50 samples between captures, without RenderDoc. This short sample covers several camera changes. |
 | Gameplay | Kickoff and play calls reached. Full-game stability, other modes, audio and saves still need work. |
 
-The chart tracks individual checks. The last six-scene run used 0037. The 0039
-recheck still missed the reference target on S3 and S5. **0040 has been checked
-visually and with captured vertex data. A full rescore is pending.**
+The 0043 LSU–Alabama flyover differed from RPCS3 by **23.78/255** on the final
+image (target ≤2.0). Much of the replay crowd was missing, so the score includes
+that discrepancy. The last six-scene run used 0037. A full rescore is pending.
 
 [Rendering evidence](docs/rendering-2026-12-13.md) · [Roadmap](docs/road-to-good.md) · [Progress log](docs/progress.md)
 
@@ -45,7 +51,16 @@ visually and with captured vertex data. A full rescore is pending.**
 ## Setup
 
 ```powershell
-git clone --recursive https://github.com/LtCheeseburger/NCAAFootball14-PS3Recomp.git
+git clone --recursive --branch v0.1.0-alpha.1 https://github.com/LtCheeseburger/NCAAFootball14-PS3Recomp.git
+cd NCAAFootball14-PS3Recomp
+```
+
+If you downloaded the source ZIP instead, open PowerShell in the extracted
+project folder and fetch the pinned toolkit before proceeding.
+
+```powershell
+git clone https://github.com/sp00nznet/ps3recomp external/ps3recomp
+git -C external/ps3recomp checkout --detach de4f090328ea08bef6b2f15caec0b85e343a7ece
 ```
 
 1. Decrypt the v1.02 EBOOT to `inputs\EBOOT.ELF` (steps and expected SHA-256 in [docs/inputs.md](docs/inputs.md)).

@@ -64,11 +64,25 @@ function Invoke-Ours($route, [uint32[]]$at, $dir) {
 
 function Invoke-Replay($frame, $out) {
     if (-not (Test-Path "$frame\capture_filled.rrc")) { python "$T\rrc.py" fill "$frame\capture.rrc" $regsRef "$frame\capture_filled.rrc" | Out-Null }
-    $json = @{ exe = $rpcs3; out = $out; captures = @(20, 30); keys = @(); tail = 4
+    # Long in-game frames need a later trigger (RDREF_REPLAY_CAPS=40,65 RDREF_REPLAY_TAIL=20).
+    $capsR = if ($env:RDREF_REPLAY_CAPS) { @($env:RDREF_REPLAY_CAPS -split ',' | % { [int]$_ }) } else { @(20, 30) }
+    $tailR = if ($env:RDREF_REPLAY_TAIL) { [int]$env:RDREF_REPLAY_TAIL } else { 4 }
+    $json = @{ exe = $rpcs3; out = $out; captures = $capsR; keys = @(); tail = $tailR
                args = "--no-gui --rsx-capture `"$frame\capture_filled.rrc`"" } | ConvertTo-Json
     $jf = Join-Path $out '..\replay.json'; Set-Content $jf $json; $env:RDREF_CFG = (Resolve-Path $jf)
     $p = Start-Process "$rd\qrenderdoc.exe" -ArgumentList '--python', "`"$T\capture_rpcs3.py`"" -PassThru
-    if (-not $p.WaitForExit(180000)) { Stop-Process -Id $p.Id -Force }
+    $waitMs = 1000 * ([int](($capsR | Measure-Object -Maximum).Maximum) + $tailR + 150)
+    if (-not $p.WaitForExit($waitMs)) { Stop-Process -Id $p.Id -Force }
+}
+
+function Get-DisplayCandidate($dir) {
+    $path = Join-Path $dir 'passes.json'
+    if (!(Test-Path $path)) { return }
+    $last = (Get-Content $path -Raw | ConvertFrom-Json).passes | Select-Object -Last 1
+    # The private 1x reference and the native runner finish on 8-bit colour.
+    # An interrupted replay can end on a full-size FP16 scene instead.
+    if ($last.png -and $last.fmt -match '^[RB]8G8[BR]8A8_UNORM' -and
+        (Test-Path (Join-Path $dir $last.png))) { return $last }
 }
 
 function Invoke-Extract($rdc, $draws) {
@@ -122,9 +136,20 @@ foreach ($sc in $want) {
     if (-not $ours -or -not (Test-Path "$($frame.FullName)\capture.rrc")) { Set-Content "$sd\status.txt" "no capture (route or crash; see $($runDir[$sc.route]).err)"; continue }
     "[$($sc.id)] replaying in RPCS3 1x"
     Invoke-Replay $frame.FullName "$sd\ref"
-    $ref = Get-ChildItem "$sd\ref" -Filter 'rpcs3_*.rdc' -EA SilentlyContinue | Sort Name | Select -Last 1
-    if (-not $ref) { Set-Content "$sd\status.txt" 'replay failed (see ref\capture_log.txt)'; continue }
-    $ox = Invoke-Extract $ours.FullName $null; $rx = Invoke-Extract $ref.FullName $null
+    $ox = Invoke-Extract $ours.FullName $null
+    $display = Get-DisplayCandidate $ox
+    if (!$display) { Set-Content "$sd\status.txt" 'missing native display pass'; continue }
+    $ref = $null
+    foreach ($candidate in (Get-ChildItem "$sd\ref" -Filter 'rpcs3_*.rdc' -EA SilentlyContinue | Sort-Object Name -Descending)) {
+        $rx = Invoke-Extract $candidate.FullName $null
+        $last = Get-DisplayCandidate $rx
+        if ($last -and $last.w -eq $display.w -and $last.h -eq $display.h) {
+            $ref = $candidate
+            Add-Content "$sd\picked.txt" "reference $($ref.Name)"
+            break
+        }
+    }
+    if (!$ref) { Set-Content "$sd\status.txt" 'no matching final colour target (see ref\capture_log.txt)'; continue }
     python "$T\diff_passes.py" $ox $rx "$sd\diff" | Out-Null
     # rank the draws of the worst pass
     $worst = Select-String -Path "$sd\diff\report.txt" -Pattern '^\s+[\d.]+\s+ours pass (\d+) .*vs rpcs3 pass (\d+)' | Select -First 1

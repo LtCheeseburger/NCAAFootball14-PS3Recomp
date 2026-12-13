@@ -44,6 +44,16 @@ Per-draw diff tool: match draws by order/shader/texture addresses, report the fi
 and which state differs. Exit: one command compares a scene and names the first wrong draw.
 
 **Phase 2 — Rendering correctness (3–6 weeks), by visibility:**
+
+The 0043 flyover reached the final composite with a 23.78 RGB error and
+missing reference crowd. Restore the reference crowd before tuning lighting.
+Finish testing 0041 and 0042 separately. Hold the replay history
+setting fixed while comparing `RT_MIPCHAIN=0` and `1`. Then compare
+`RSX_RRC_RT=0` and `1` with mip sampling fixed. Verify the five levels of
+the 512×512 mask, the 1×1 exposure input and the final composite. Check
+the 320×180 surface separately because a depth-only clear retains colour.
+See [December 13 measurements](docs/rendering-2026-12-13.md).
+
 1. Mirrored jersey numbers/decals (texture address mode or coordinate flip).
 2. Check remaining skin and helmet shading after the packed normal fix in 0040.
 3. Team palette: crimson renders pink (tone-map palette LUT, see OpenCFX `RsfMaterialModel.cs`).

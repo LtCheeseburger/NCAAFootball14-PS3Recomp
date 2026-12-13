@@ -2,6 +2,7 @@
 
     qrenderdoc.exe --python tools/rpcs3ref/inspect_draw.py
     env RDREF_RDC=<capture.rdc>  RDREF_EIDS=<eid>[,<eid>...]
+    RDREF_SAVETEX=1 saves mip zero. RDREF_SAVETEX=all saves every mip.
 
 Writes <capture>_x/draw_<eid>.txt: viewport/scissor, raster, depth, blend, bound
 shaders, and the vertex shader's clip-space output (position range, how many
@@ -56,8 +57,12 @@ def dump(ctrl, eid, f):
             w('  tex slot %s: %dx%d mips %d fmt %s' % (u.access.index, t.width, t.height, t.mips, t.format.Name()))
             if os.environ.get('RDREF_SAVETEX'):
                 ts = rd.TextureSave(); ts.resourceId = rid; ts.destType = rd.FileType.PNG
-                ts.mip = 0; ts.slice.sliceIndex = 0; ts.alpha = rd.AlphaMapping.Preserve
-                ctrl.SaveTexture(ts, os.path.join(OUT, 'draw_%d_t%s.png' % (eid, u.access.index)))
+                ts.slice.sliceIndex = 0; ts.alpha = rd.AlphaMapping.Preserve
+                levels = t.mips if os.environ['RDREF_SAVETEX'] == 'all' else 1
+                for mip in range(levels):
+                    ts.mip = mip
+                    suffix = '_mip%d' % mip if mip else ''
+                    ctrl.SaveTexture(ts, os.path.join(OUT, 'draw_%d_t%s%s.png' % (eid, u.access.index, suffix)))
             sd = getattr(u, 'sampler', None)   # Vulkan combined image-sampler
             if sd is not None and getattr(sd, 'filter', None) is not None and api != rd.GraphicsAPI.D3D12:
                 w('    combined smp: filter min %s mag %s mip %s  addr %s %s  lod %.2f..%.2f bias %.2f' % (

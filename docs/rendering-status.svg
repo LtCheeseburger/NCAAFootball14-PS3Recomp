@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="900" height="454" viewBox="0 0 900 454" role="img" aria-labelledby="title desc">
   <title id="title">NCAA Football 14 development status, December 13, 2026</title>
-  <desc id="desc">Forty patches verified. The exhibition route reaches play selection. Two earlier reference scenes passed, three missed the target and one was missing.</desc>
+  <desc id="desc">Forty-three patches verified. The exhibition route reaches play selection. Two earlier reference scenes passed, three missed the target and one was missing.</desc>
   <style>
     text { font-family: "Segoe UI", Arial, sans-serif; fill: #edf3fa; font-size: 17px }
     .label { font-size: 14px; font-weight: 700; letter-spacing: 1.3px; fill: #afc1d5 }
@@ -19,7 +19,7 @@
   <g text-anchor="middle">
     <text x="531" y="37">PS3 v1.02</text>
     <text x="660" y="37">Win64</text>
-    <text x="802" y="37">Patch 0040</text>
+    <text x="802" y="37">Patch 0043</text>
   </g>
   <rect x="26" y="65" width="253" height="144" rx="6" fill="#135442"/>
   <rect x="285" y="65" width="306" height="69" rx="6" fill="#194775"/>
@@ -54,12 +54,12 @@
   <text x="26" y="281">Patches applied cleanly</text>
   <text x="26" y="319">Unit-length mesh vectors</text>
   <text x="26" y="357">Reference passes · 0037</text>
-  <text x="874" y="281" class="value">40 / 40</text>
+  <text x="874" y="281" class="value">43 / 43</text>
   <text x="874" y="319" class="value">3,550 / 3,550</text>
   <text x="874" y="357" class="value">2 / 6 scenes</text>
   <path d="M26 383H874" stroke="#304155"/>
   <circle cx="33" cy="417" r="6" fill="#46c797"/><text x="47" y="422" class="note">2 passed</text>
   <circle cx="155" cy="417" r="6" fill="#e7a447"/><text x="169" y="422" class="note">3 below target</text>
   <circle cx="318" cy="417" r="6" fill="#72839a"/><text x="332" y="422" class="note">1 missing</text>
-  <text x="874" y="422" text-anchor="end" class="note">0040 full rescore pending  ·  Dec 13, 2026</text>
+  <text x="874" y="422" text-anchor="end" class="note">0043 full rescore pending  ·  Dec 13, 2026</text>
 </svg>

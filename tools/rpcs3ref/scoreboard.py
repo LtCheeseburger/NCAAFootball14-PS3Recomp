@@ -5,7 +5,7 @@
 <run dir> holds one folder per scene (S1_main_menu, ...) with diff/report.txt from
 diff_passes.py and, optionally, draws/report.txt from diff_draws.py. Writes
 <run dir>/summary.md and summary.json. The backbuffer number is the image diff of
-the last aligned pass (the composite to the display). With a baseline, prints and
+the aligned final passes of both captures. With a baseline, prints and
 records every scene whose backbuffer diff rose by more than 0.25.
 """
 import json, os, re, sys
@@ -21,16 +21,26 @@ def scene_result(d):
         if os.path.exists(note): r['status'] = open(note).read().strip()
         return r
     rows = []
+    final_pair = None
     for line in open(rep):
+        counts = re.match(r'ours: (\d+) passes .*rpcs3: (\d+) passes', line)
+        if counts:
+            final_pair = tuple(int(n) - 1 for n in counts.groups())
         m = re.match(r'\s+([\d.]+)\s+ours pass (\d+) \((\d+)x(\d+)', line)
-        if m: rows.append((float(m.group(1)), int(m.group(2)), '%sx%s' % (m.group(3), m.group(4))))
+        if m:
+            rows.append((float(m.group(1)), int(m.group(2)), '%sx%s' % (m.group(3), m.group(4))))
+            ref = re.search(r'vs rpcs3 pass (\d+)', line)
+            if ref and (int(m.group(2)), int(ref.group(1))) == final_pair:
+                r['backbuffer'] = float(m.group(1))
         m = re.match(r'\s+([\d.]+)\s+rt 0x([0-9A-F]+)\s+ours pass (\d+)', line)  # rsxcap-form report
         if m:
             rows.append((float(m.group(1)), int(m.group(3)), 'rt %s' % m.group(2)))
             if int(m.group(2), 16) == 0: r['backbuffer'] = float(m.group(1))
     if rows:
-        if r['backbuffer'] is None: r['backbuffer'] = max(rows, key=lambda x: x[1])[0]
         r['worst_passes'] = sorted(rows, reverse=True)[:5]
+    if r['backbuffer'] is None:
+        r['status'] = 'missing final comparison'
+        return r
     dr = os.path.join(d, 'draws', 'report.txt')
     if os.path.exists(dr):
         for line in open(dr):

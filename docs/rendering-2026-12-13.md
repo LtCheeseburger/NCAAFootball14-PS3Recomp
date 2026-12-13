@@ -113,3 +113,89 @@ pool size or alpha testing. Keep those independent comparisons open.
 
 All 40 patches applied in order to a clean de4f0903 checkout. All 1,040 files
 matched the two local toolkit trees after CRLF normalization.
+
+## Stadium investigation checkpoint
+
+The new 0040 runs used the guest and CFBR paths above with the saved runner
+`E:\Recomp Source\NCAAFB14_fresh\build\exe0040\ncaa14.exe`, SHA-256
+`2C631AF046CA348396A7180935412D58265850A41A0F4C469B4B5ABA6A388343`.
+Both used the exhibition script with the additional Cross at flip 10200.
+Local folders are `ab37x/stadium40` (Auburn) and `ab37x/stadium40early`
+(Mississippi State). Screenshot 64 of the latter shows the dark field and
+glare. Flip 18150, frame_114, shows kickoff play selection over the stadium.
+
+Native frame 18231 and private RPCS3 replay frame 64 both reached the
+kickoff overlay. Final RGB MAD was 28.69/255. The replay has largely
+empty stands (2,200 Vulkan draws versus 2,927 D3D12 draws). Treat this as
+a diagnostic comparison only. The 1280×720 FP16 scene already differs
+before tone mapping, with RGB means (0.117, 0.094, 0.075) versus
+(0.078, 0.071, 0.055). Check crowd inputs and history before attributing
+that difference to exposure. Local comparison is in frame_114/last.jpg.
+
+The fresh clone already contained two changes beyond 0040. They are now
+recorded separately as 0041 (assemble mip levels rendered into separate
+surfaces) and 0042 (capture prior GPU textures for RRC replay). The runner
+at the original build/game path has SHA-256
+`1FF6F3B38B44C67A8C1526A6352C576C5F4E2D6CD1123C411F260EA97D0C0A2A`.
+The incremental VS build reported no work. A clean de4f0903 replay of all
+42 patches matched 1,040 files in each tree after newline normalization.
+The initial verification covered source consistency. Runtime checks follow below.
+
+### Reanalysis of 0039 S3
+
+These measurements use existing captures under `scoreboard/2026-12-13_1359`,
+native frame 24906 and RPCS3 frame 71. The new `RDREF_RAW=1` extraction
+records colour and depth at the last draw of each attachment run.
+`RDREF_SAVETEX=all` in inspect_draw.py exports the bound mip levels.
+
+* The 390-draw 1024×1024 shadow pass used D24S8 on D3D12 and D32 on
+  Vulkan. The background differed (1.0 versus 0.96875). Only 91 pixels
+  differed by more than 0.1. Sampling and border behaviour remain open.
+* The 320×180 FP16 pass cleared depth only (mask 0x01). The 42,552 pixels
+  with clear depth on both sides had mean absolute RGB error 0.15014 in
+  linear buffer units. RPCS3 had zero colour there. The other 15,048
+  pixels had error 0.01930. The private reference has Read Color Buffers
+  disabled. Capturing previous textures alone may leave this attachment
+  history unresolved.
+* Turf draws 16984 and 1178 used matching index counts and viewport.
+  D3D12 exposed one mip for the guest's five-level 512×512 texture.
+  Vulkan exposed five. Base-level mean alpha was 158.4 versus 141.5 on
+  a 0–255 scale. The 1×1 output differed too (RGBA bytes 02 7f 00 00
+  versus 03 00 00 00 after channel ordering). These measurements do
+  not establish the source of the glare.
+
+## Alpha 1 runtime checks
+
+All new runs used the same official guest and CFBR folders listed above.
+The native path was the fresh clone's build/game/ncaa14.exe. Local evidence
+is under build/ab37x. No game files or captures ship with this release.
+
+* stages42 used the 0042 hash above and the exhibition script with the
+  additional Cross at 10200. In frame_101, the 512×512 texture exposed
+  five levels. The recorder read all five from GPU surfaces and preserved
+  the 1×1 feedback input (guest bytes 00 02 7f 00). The native output RGB
+  was 02 7f 00 and replay RGB was 03 00 00. The replay still lacked much
+  of the crowd. Capturing these inputs did not resolve the discrepancy.
+* clip43 and native43 used SHA-256
+  `F7619885DB8459C5E4039B3FE3489A76BA77CE95415D5C7877E238859B1191FC`
+  and an extra Cross at 12500. Patch 0043 tracks SET_ZMIN_MAX_CONTROL,
+  including the reset value 1, in the D3D12 pipeline key. RenderDoc
+  confirmed depth clipping on draw 24179 of native frame 13317.
+  Set RSX_DEPTH_CLIP=0 to compare the old behaviour.
+* In the LSU flyover, RPCS3 frame 59 stopped after seven passes. Frame 51
+  reached the same lower-third graphic as native. Native pass 28 versus
+  reference pass 27 gave final RGB MAD 23.78/255. Both images have glare
+  and a broad shadow. The reference crowd is incomplete. The scoreboard
+  now retries earlier captures when the last target is HDR and requires
+  both terminal passes to align. Confirm the final scene visually too.
+* Native43 ran without RenderDoc. The median was 20.85 presented FPS over
+  50 one-second title samples between the 13050 and 14300 captures,
+  excluding five seconds after the first capture and two before the next.
+  The camera moved through multiple scenes. A nearby 54.1-second interval
+  recorded 2,283 render batches, 1,154 mid-frame flushes and 0.90 seconds
+  of combined start and next-frame waits. This does not isolate a bottleneck.
+* Separate mip-off and history-off controls were stopped or deferred for
+  publication. No isolated visual improvement or speedup is claimed.
+
+All 43 patches applied to de4f0903 in order. Both working trees matched
+all 1,040 files after CRLF normalization. A full six-scene rerun is pending.

@@ -1,0 +1,216 @@
+diff --git a/libs/video/rsx_d3d12_backend.c b/libs/video/rsx_d3d12_backend.c
+--- a/libs/video/rsx_d3d12_backend.c
++++ b/libs/video/rsx_d3d12_backend.c
+@@ -129,6 +129,7 @@
+     } tex[16];
+     int tex_rt[16];     /* pre-pass: OffRT index sampled by unit, -1 = none */
+     int tex_ds[16];     /* pre-pass: OffDS read through unit u (its colour copy is tex_rt), -1 = none */
++    int tex_chain[16];  /* pre-pass: MipChain sampled by unit u (levels are render targets), -1 = none */
+     int tex_slot;       /* legacy single-slot path (atlas); -1 = none */
+     int vs_idx;         /* VPVSEntry slot for this draw's vertex program (-1 = primary) */
+     int blend;          /* guest blend enable at draw time */
+@@ -211,6 +212,7 @@
+     u32                   gsnap, gbytes, snap_flip, chk_flip;
+     int                   gsnap_ok, chk_alias;
+ } OffRT;
++static u32 mip_chain_levels_of(int c);   /* RT_MIPCHAIN: levels of the chain a unit samples, 0 = none */
+ #define MAX_OFF_RTS  160 /* titles with bloom pyramids and cubemap RTT passes allocate 20+ surfaces; NCAA 14's
+                            * in-game frame holds 64 (about 45 of them 128..16 px mip chains), and with the pool
+                            * full every new target evicted one the frame had not used yet -- the occasionally
+@@ -2009,7 +2011,7 @@
+                   } }
+                 for (int u = 0; u < 16; u++)
+                     if (r->tex[u].set)
+-                        fprintf(mf, "      t%d off=0x%08X fmt=0x%02X (%s%s) %ux%u remap=0x%04X mips=%u lod=%.2f..%.2f addr=%08X filter=%08X vol=%u gamma=%X expand=%X pitch=%u gpu_rt=%d\n", u,
++                        fprintf(mf, "      t%d off=0x%08X fmt=0x%02X (%s%s) %ux%u remap=0x%04X mips=%u lod=%.2f..%.2f addr=%08X filter=%08X vol=%u gamma=%X expand=%X pitch=%u gpu_rt=%d mipchain=%u\n", u,
+                                 r->tex[u].off, r->tex[u].fmt,
+                                 (r->tex[u].fmt & 0x20) ? "LN" : "SZ",
+                                 (r->tex[u].fmt & 0x40) ? ",NR" : "",
+@@ -2017,7 +2019,8 @@
+                                 ((r->tex[u].ctrl0 >> 19) & 0xFFFu) / 256.0, ((r->tex[u].ctrl0 >> 7) & 0xFFFu) / 256.0,
+                                 r->tex[u].addr, r->tex[u].filter, r->tex[u].vol,
+                                 rsx_texture_gamma_mask(r->tex[u].fmt,r->tex[u].ctrl1,r->tex[u].filter,r->tex[u].addr),
+-                                rsx_texture_expand_mask(r->tex[u].fmt,r->tex[u].ctrl1,r->tex[u].filter,r->tex[u].addr), r->tex[u].pitch, r->tex_rt[u]);
++                                rsx_texture_expand_mask(r->tex[u].fmt,r->tex[u].ctrl1,r->tex[u].filter,r->tex[u].addr), r->tex[u].pitch, r->tex_rt[u],
++                                mip_chain_levels_of(r->tex_chain[u]));
+                 /* Retain CPU-converted UI vertices for glyph UV diagnosis. */
+                 if (getenv("RSX_CAP_UI") && r->is_vp && !r->gpufetch && !r->indexed &&
+                     s_d3d.vp_vb_mapped && r->tex[0].w == 256 && r->tex[0].h == 256 &&
+@@ -5108,6 +5111,124 @@
+     return f->res;
+ }
+ 
++/* Mipmapped textures whose levels are render targets. A linear RSX texture's
++ * levels follow each other at pitch * height, all with the base pitch, and a
++ * title can build the pyramid itself by rendering each level as its own
++ * surface at that address. NCAA 14 does this for its crowd sprite atlas
++ * (2048x256 down to 256x32, pitch 8192) and for a 512x512 five-level map the
++ * lit materials sample. off_rt_find matched the base surface alone, so the
++ * sampler saw one level and every LOD > 0 read level 0. Copy the level
++ * surfaces into one mipmapped texture, again only after one of them is drawn.
++ * RT_MIPCHAIN=0 binds the base surface alone, as before. */
++#define MIPCHAIN_MAX 32
++typedef struct {
++    ID3D12Resource* res; u32 off, w, h, dxgi, levels;
++    int lv[13]; ID3D12Resource* lvres[13];
++    u64 seq; D3D12_RESOURCE_STATES st;
++} MipChain;
++static MipChain s_mipch[MIPCHAIN_MAX];
++static u64 s_rt_wseq[MAX_OFF_RTS];   /* write sequence of the last draw or clear into each target */
++static u64 s_rt_wseq_now;
++static u32 mip_chain_levels_of(int c) { return (c >= 0 && c < MIPCHAIN_MAX && s_mipch[c].res) ? s_mipch[c].levels : 0u; }
++static void rt_note_write(int rt) { if (rt >= 0 && rt < MAX_OFF_RTS) s_rt_wseq[rt] = ++s_rt_wseq_now; }
++
++static int mip_chain_bind(const D3D12DrawRecord* dr, int u, int rt0)
++{
++    static int on = -1; if (on < 0) { const char* e = getenv("RT_MIPCHAIN"); on = !(e && e[0] == '0'); }
++    const OffRT* r0 = &s_d3d.off_rt[rt0];
++    const u32 mips = dr->tex[u].mips, pitch = dr->tex[u].pitch;
++    if (!on || mips < 2 || !(dr->tex[u].fmt & 0x20u) || dr->tex[u].cube || dr->tex[u].vol || !pitch ||
++        r0->w != dr->tex[u].w || r0->h != dr->tex[u].h)
++        return -1;
++    int lv[13]; lv[0] = rt0;
++    u32 off = r0->off, w = r0->w, h = r0->h, n = 1;
++    for (; n < mips && n < 13 && (w > 1 || h > 1); n++) {
++        off += pitch * h;
++        if (w > 1) w >>= 1;
++        if (h > 1) h >>= 1;
++        const int s = off_rt_find(off);
++        if (s < 0 || s_d3d.off_rt[s].w != w || s_d3d.off_rt[s].h != h || s_d3d.off_rt[s].dxgi != r0->dxgi) break;
++        lv[n] = s;
++    }
++    if (n < 2) return -1;
++    const u32 fc = cellGcm_flip_request_count();
++    for (u32 k = 0; k < n; k++) s_d3d.off_rt[lv[k]].last_flip = fc;
++    int c = -1, fr = -1;
++    for (int i = 0; i < MIPCHAIN_MAX; i++) {
++        const MipChain* m = &s_mipch[i];
++        if (!m->res) { if (fr < 0) fr = i; continue; }
++        if (m->off == r0->off && m->w == r0->w && m->h == r0->h && m->dxgi == r0->dxgi && m->levels == n) { c = i; break; }
++    }
++    if (c < 0) {
++        if (fr < 0) return -1;
++        MipChain* m = &s_mipch[fr];
++        D3D12_RESOURCE_DESC td; r0->res->lpVtbl->GetDesc(r0->res, &td);
++        td.MipLevels = (UINT16)n; td.Flags = D3D12_RESOURCE_FLAG_NONE;
++        D3D12_HEAP_PROPERTIES hp = {0}; hp.Type = D3D12_HEAP_TYPE_DEFAULT;
++        if (FAILED(s_d3d.device->lpVtbl->CreateCommittedResource(s_d3d.device, &hp, D3D12_HEAP_FLAG_NONE, &td,
++                D3D12_RESOURCE_STATE_COPY_DEST, NULL, &IID_ID3D12Resource, (void**)&m->res)))
++            { m->res = NULL; return -1; }
++        m->off = r0->off; m->w = r0->w; m->h = r0->h; m->dxgi = r0->dxgi; m->levels = n;
++        m->st = D3D12_RESOURCE_STATE_COPY_DEST; m->seq = 0;
++        memset(m->lvres, 0, sizeof m->lvres);
++        c = fr;
++        { static int nl = 0; if (PS3_LOG_FIRST(nl, 16))
++            fprintf(stderr, "[MIPCHAIN] 0x%08X %ux%u pitch=%u: %u of %u levels are render targets%c",
++                    r0->off, r0->w, r0->h, pitch, n, mips, 10); }
++    }
++    memcpy(s_mipch[c].lv, lv, sizeof(int) * n);
++    return c;
++}
++
++/* In the command list, before a draw that samples chain c. */
++static void mip_chain_refresh(int c)
++{
++    MipChain* m = &s_mipch[c];
++    int need = 0;
++    for (u32 k = 0; k < m->levels; k++) {
++        const int s = m->lv[k];
++        if (s_d3d.off_rt[s].res != m->lvres[k] || s_rt_wseq[s] > m->seq) need = 1;
++    }
++    if (!need) return;
++    D3D12_RESOURCE_BARRIER b[14] = {{0}};
++    D3D12_RESOURCE_STATES before[13];
++    int nb = 0;
++    for (u32 k = 0; k < m->levels; k++) {
++        OffRT* r = &s_d3d.off_rt[m->lv[k]];
++        before[k] = r->st;
++        if (r->st == D3D12_RESOURCE_STATE_COPY_SOURCE) continue;
++        b[nb].Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION; b[nb].Transition.pResource = r->res;
++        b[nb].Transition.StateBefore = r->st; b[nb].Transition.StateAfter = D3D12_RESOURCE_STATE_COPY_SOURCE;
++        b[nb].Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES; nb++;
++    }
++    if (m->st != D3D12_RESOURCE_STATE_COPY_DEST) {
++        b[nb].Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION; b[nb].Transition.pResource = m->res;
++        b[nb].Transition.StateBefore = m->st; b[nb].Transition.StateAfter = D3D12_RESOURCE_STATE_COPY_DEST;
++        b[nb].Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES; nb++;
++    }
++    if (nb) s_d3d.cmd_list->lpVtbl->ResourceBarrier(s_d3d.cmd_list, (UINT)nb, b);
++    for (u32 k = 0; k < m->levels; k++) {
++        D3D12_TEXTURE_COPY_LOCATION dst = {0}, src = {0};
++        dst.pResource = m->res; dst.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX; dst.SubresourceIndex = k;
++        src.pResource = s_d3d.off_rt[m->lv[k]].res; src.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
++        s_d3d.cmd_list->lpVtbl->CopyTextureRegion(s_d3d.cmd_list, &dst, 0, 0, 0, &src, NULL);
++        m->lvres[k] = s_d3d.off_rt[m->lv[k]].res;
++    }
++    nb = 0;
++    for (u32 k = 0; k < m->levels; k++) {
++        if (before[k] == D3D12_RESOURCE_STATE_COPY_SOURCE) continue;
++        b[nb].Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION; b[nb].Transition.pResource = s_d3d.off_rt[m->lv[k]].res;
++        b[nb].Transition.StateBefore = D3D12_RESOURCE_STATE_COPY_SOURCE; b[nb].Transition.StateAfter = before[k];
++        b[nb].Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES; nb++;
++    }
++    b[nb].Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION; b[nb].Transition.pResource = m->res;
++    b[nb].Transition.StateBefore = D3D12_RESOURCE_STATE_COPY_DEST; b[nb].Transition.StateAfter = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
++    b[nb].Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES; nb++;
++    s_d3d.cmd_list->lpVtbl->ResourceBarrier(s_d3d.cmd_list, (UINT)nb, b);
++    m->st = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
++    m->seq = s_rt_wseq_now;
++}
++
+ /* The component mapping for an offscreen target sampled as an A8R8G8B8
+  * texture: the unit's remap (TEXTURE_CONTROL1), as for a guest texture.
+  * Binding the identity instead lost NCAA 14's depth read: it samples its
+@@ -6020,7 +6141,7 @@
+             }
+         if (dr->is_vp && dr->zeta_off && (dr->rt_off || dr->no_color))
+             off_ds_get(dr->zeta_off, dr->rt_w, dr->rt_h);
+-        for (int _u = 0; _u < 16; _u++) dr->tex_ds[_u] = -1;   /* set below for draws */
++        for (int _u = 0; _u < 16; _u++) dr->tex_ds[_u] = dr->tex_chain[_u] = -1;   /* set below for draws */
+     }
+     for (u32 _d = 0; _d < s_d3d.draw_count && _d < MAX_DRAWS; _d++) {
+         const D3D12DrawRecord* dr = &s_d3d.draws[_d];
+@@ -6135,6 +6256,7 @@
+         for (int _u = 0; _u < DRAW_SRV_STRIDE; _u++) {
+             u32 wslot = DRAW_SRV_BASE + _d * DRAW_SRV_STRIDE + (u32)_u;
+             dr->tex_rt[_u] = -1;
++            dr->tex_chain[_u] = -1;
+             /* A depth surface read as a texture: its colour copy (made in the
+              * RT pre-pass), refreshed from the depth buffer just before this
+              * draw (ds_convert). */
+@@ -6173,6 +6295,13 @@
+             if (dr->tex[_u].set) {
+                 int rt0 = rt_tex_compatible(dr->tex[_u].fmt) ? off_rt_find(dr->tex[_u].raw) : -1;
+                 if (rt0 >= 0 && rt_alias_reject(dr, _u, rt0)) rt0 = -1;
++                const int ch = rt0 >= 0 ? mip_chain_bind(dr, _u, rt0) : -1;
++                if (ch >= 0) {
++                    dr->tex_chain[_u] = ch;
++                    srv_write(wslot, s_mipch[ch].res, (DXGI_FORMAT)s_mipch[ch].dxgi,
++                              rt_srv_mapping(s_mipch[ch].dxgi, dr->tex[_u].fmt, dr->tex[_u].ctrl1));
++                    continue;
++                }
+                 if (rt0 >= 0) {
+                     dr->tex_rt[_u] = rt0;
+                     srv_write(wslot, s_d3d.off_rt[rt0].res, (DXGI_FORMAT)s_d3d.off_rt[rt0].dxgi,
+@@ -6694,6 +6823,8 @@
+                             D3D12_CPU_DESCRIPTOR_HANDLE rhm = off_rt_rtv(cur_m[_m]);
+                             s_d3d.cmd_list->lpVtbl->ClearRenderTargetView(s_d3d.cmd_list, rhm, dr->cc, clr_n, clr_p);
+                         }
++                    rt_note_write(cur_rt);
++                    for (int _m = 0; _m < 3; _m++) rt_note_write(cur_m[_m]);
+                     continue;
+                 }
+                 /* Per-draw pipeline: prefer the guest's own compiled FP; fall
+@@ -6748,6 +6879,12 @@
+                     s_d3d.cmd_list->lpVtbl->RSSetViewports(s_d3d.cmd_list, 1, &dvp);
+                     s_d3d.cmd_list->lpVtbl->RSSetScissorRects(s_d3d.cmd_list, 1, &dsc);
+                 }
++                /* Mipmapped textures built from render targets: refresh the
++                 * copy if a level was drawn since, then count this draw's writes. */
++                for (int _u = 0; _u < 16; _u++)
++                    if (dr->tex_chain[_u] >= 0) mip_chain_refresh(dr->tex_chain[_u]);
++                rt_note_write(cur_rt);
++                for (int _m = 0; _m < 3; _m++) rt_note_write(cur_m[_m]);
+                 /* Per-draw textures: bind this draw's t0-t3 SRV window.
+                  * Any sampled offscreen RT transitions to PSR first (never
+                  * one of the currently-bound colour targets). */

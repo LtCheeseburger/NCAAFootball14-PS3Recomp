@@ -9,6 +9,8 @@ Writes next to the capture, in <capture>_x/:
   pass_NNN.png  the colour target after the pass's last draw.
   pass_NNN/dDDDD.png  with RDREF_DRAWS=<pass>[,<pass>...]: the colour target
                 after each draw of those passes.
+  RDREF_RAW=1 also saves native mip-zero colour and depth bytes at each
+  attachment run's last draw. raw.json records formats and event IDs.
 """
 import json, os, traceback
 import renderdoc as rd
@@ -49,6 +51,27 @@ def main():
         cur['draws'].append(len(recs)); cur['last_eid'] = a.eventId
         recs.append({'eid': a.eventId, 'n': a.numIndices, 'inst': a.numInstances, 'rt': key,
                      'pass': cur['idx'], 'name': a.GetName(cap.GetStructuredData()) if hasattr(a, 'GetName') else ''})
+    if os.environ.get('RDREF_RAW') == '1':
+        raw = []
+        for i, a in enumerate(draws):
+            if i + 1 < len(draws):
+                nxt = draws[i + 1]
+                if (a.outputs[0], a.depthOut) == (nxt.outputs[0], nxt.depthOut):
+                    continue
+            ctrl.SetFrameEvent(a.eventId, True)
+            for role, rid in [('colour', a.outputs[0]), ('depth', a.depthOut)]:
+                t = tex.get(rid)
+                if not t:
+                    continue
+                name = 'eid_%d_%s.bin' % (a.eventId, role)
+                data = ctrl.GetTextureData(rid, rd.Subresource(0, 0, 0))
+                with open(os.path.join(OUT, name), 'wb') as f:
+                    f.write(data)
+                raw.append(dict(file=name, eid=a.eventId, role=role, resource=int(rid),
+                                w=t.width, h=t.height, fmt=t.format.Name(), size=len(data),
+                                pass_index=recs[i]['pass']))
+        with open(os.path.join(OUT, 'raw.json'), 'w') as f:
+            json.dump(raw, f, indent=1)
     def save(rt, eid, png):
         ctrl.SetFrameEvent(eid, True)
         ts = rd.TextureSave()
