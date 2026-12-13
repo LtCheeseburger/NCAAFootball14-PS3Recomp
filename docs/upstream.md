@@ -74,3 +74,13 @@ keeps the bit, and evicted pipelines wait for a fence before release
 (`pso_retire` / `pso_grave_collect`). Also adds `RSX_CAP_KEY_EVERY=<n>` to
 repeat the scripted F12 capture. Upstream candidate: yes (deferred release).
 
+## RPCS3 RSX capture writer (patch 0027)
+`libs/video/rsx_rrc.c`, hooks in `cellGcmSys.c` (FIFO walker) and the F12 block of
+`rsx_d3d12_backend.c`. With `RSX_CAP_RRC=1` an F12 capture also writes
+`capture.rrc`: RPCS3's RSX capture format (v6, `rsx_capture.cpp`). The FIFO is
+recorded the way RPCS3's FIFO recorder records it, and each draw, blit and copy gets the
+memory it reads (fragment program, textures, vertex and index ranges; deduplicated, and skipping
+memory rendered earlier in the frame). The vertex program and 468 vertex constants are
+uploaded as a preamble. `capture.rrc.written` marks which registers the title set.
+RPCS3 `--rsx-capture` replays it, giving a reference render of exactly our frame.
+Upstream candidate: yes, as a debugging aid.

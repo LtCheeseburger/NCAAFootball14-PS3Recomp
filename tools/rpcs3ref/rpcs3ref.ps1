@@ -50,7 +50,7 @@ switch ($Cmd) {
         if (-not $Savestate -and -not $Disc) { throw 'set NCAA14_DISC (or -Disc) to the disc folder' }
         $boot = if ($Savestate) { "--savestate `"$Savestate`"" } else { "`"$Disc\PS3_GAME\USRDIR\EBOOT.BIN`"" }
         # keys need the keyboard profile; a savestate boot needs none (and old builds quit on --input-config)
-        $inp = if ($Savestate) { '' } else { '--input-config NcaaRef' }
+        $inp = if ($Savestate -or -not $Keys) { '' } else { '--input-config NcaaRef' }
         $keyList = @(); foreach ($k in ($Keys -split ',' | ? { $_ })) { $t, $n = $k -split ':'; $keyList += ,@([double]$t, $n.ToUpper()) }
         $json = @{ exe = "$Rpcs3\rpcs3.exe"; out = $Out; captures = $Captures; keys = $keyList; tail = 10
                    args = "--no-gui --config `"$cfg`" $inp $boot" } | ConvertTo-Json -Depth 4

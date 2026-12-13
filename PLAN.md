@@ -70,6 +70,19 @@ options in `config.toml`, investigate a 60 FPS gameplay unlock.
   2 passes / 7 draws on both sides, pixel-identical. RPCS3 boots slower than
   ours (credits at ~100 s vs ~30 s), and key presses take window focus, so
   in-game references should come from an RPCS3 savestate (`-Savestate`).
+- Built: RPCS3 replay of our own frames (patch 0027, `tools/rpcs3ref/rrc.py`).
+  RPCS3 0.0.43 crashes on loading into a game (game heap corruption in
+  `free`, 0xf668a0; same with a fresh user and every accuracy option), so
+  references can't come from RPCS3 playing the game. Instead, with
+  `RSX_CAP_RRC=1` the F12 capture also writes `frame_N/capture.rrc`: an
+  RPCS3 RSX capture (format v6) of the same frame, holding every command
+  plus the memory each draw reads. `rrc.py fill` makes it replayable (the
+  registers the title never set take RPCS3's reset values; null texture
+  units become valid 1x1 textures), and RPCS3 `--rsx-capture` replays it
+  under RenderDoc. Same commands, same memory, so any difference is ours.
+  Drill frame: 16/16 passes, 395 vs 389 draws; RPCS3 shows correct jersey
+  numbers, crimson, unclipped stadium lights, the LED ribbon board, and a
+  clean turf sideline. Credits: 1.5 mean diff.
 - Open: jersey numbers render point-reflected (rotated 180 degrees about the
   number patch: "35" shows as "SE"). Digit atlas (256x4096 DXT5) is upright;
   attribute 8 (half4) decodes correctly; FP inline constants are sane (two
