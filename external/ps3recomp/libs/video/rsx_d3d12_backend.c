@@ -9459,6 +9459,15 @@ static void d3d12_bind_texture(void* ud, u32 unit, const rsx_texture_state* tex)
         }
     }
 
+    /* A null texture (NCAA 14 leaves units enabled with offset 0xFFFFFFFF,
+     * format byte 0, 0x0 image): the unit samples nothing. Returning early
+     * left the previous draw's texture bound, and shaders that read the unit
+     * (the LED ribbon's glow term) sampled that instead: a bright yellow band.
+     * Unset, the unit gets the null SRV and samples zero, as in RPCS3. */
+    if (unit < 16 && (width == 0 || height == 0 || offset == 0xFFFFFFFFu)) {
+        s_d3d.cur_texs[unit].set = 0;
+        return;
+    }
     if (!vm_base || width == 0 || height == 0) return;
 
     /* Record the currently-bound atlas so subsequent quad draws sample it. The
