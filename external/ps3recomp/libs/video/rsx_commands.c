@@ -59,6 +59,7 @@ void rsx_state_init(rsx_state* state)
     /* Default viewport */
     state->viewport_w = 1280;
     state->viewport_h = 720;
+    state->zmin_max_control = 1; /* NV40 reset: clip at near and far planes */
     state->clip_min = 0.0f;
     state->clip_max = 1.0f;
 
@@ -708,6 +709,11 @@ int rsx_process_method(rsx_state* state, u32 method, u32 data)
     /* Depth */
     if (method == NV4097_SET_DEPTH_TEST_ENABLE) {
         state->depth_test_enable = data ? 1 : 0;
+        state->depth_dirty = 1;
+        return 0;
+    }
+    if (method == NV4097_SET_ZMIN_MAX_CONTROL) {
+        state->zmin_max_control = data;
         state->depth_dirty = 1;
         return 0;
     }

@@ -2769,6 +2769,10 @@ static u64 rsx_zs_key(const rsx_state* st)
 {
     if (!st) return 0;
     u64 k = 0;
+    /* Bit 30 travels with each draw and selects a distinct PSO.
+     * Match the draw engine's SET_ZMIN_MAX_CONTROL decoding. */
+    const u32 z = st->zmin_max_control;
+    if ((z & 0x0Fu) && !(z & 0xF0u)) k |= 1ull << 30;
     if (st->depth_test_enable) {
         k |= 1u;
         if (st->depth_mask) k |= 2u;
@@ -3564,6 +3568,15 @@ static ID3D12PipelineState* vp_get_fp_pso(int vs_idx, u32 fp_addr, u32 blend, in
     for (int _r = 0; _r < nrt; _r++)
         pd.BlendState.RenderTarget[_r].RenderTargetWriteMask = (UINT8)(cmask & 0xF);
     pd.DSVFormat = DXGI_FORMAT_D24_UNORM_S8_UINT;
+    /* RSX_DEPTH_CLIP=0 retains the old unconditional clamp for comparisons. */
+    {
+        static int enabled = -1;
+        if (enabled < 0) {
+            const char* opt = getenv("RSX_DEPTH_CLIP");
+            enabled = !(opt && opt[0] == '0');
+        }
+        pd.RasterizerState.DepthClipEnable = enabled && (zs & (1ull << 30)) ? TRUE : FALSE;
+    }
     /* Guest depth/stencil state (rsx_zs_key). This was a fixed LESS_EQUAL
      * depth test with writes and no stencil, whatever the title set: God of
      * War HD's stencil shadow volumes then marked nothing and its shadow pass,
