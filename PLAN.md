@@ -21,6 +21,9 @@ Reference emulator: **RPCS3**.
 
 ---
 
+> **Forward plan:** [docs/road-to-good.md](docs/road-to-good.md) defines "good", orders the
+> remaining work (M0-M7) and has a goal prompt for an agent session. It supersedes the roadmap below.
+
 ## Roadmap to a full recomp (current, 2026-12-11)
 
 Done: reproducible build (fresh clone -> `lift_all.bat` -> `build_game.bat` -> tests), official v1.02
