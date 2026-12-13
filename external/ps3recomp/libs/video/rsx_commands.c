@@ -71,8 +71,12 @@ void rsx_state_init(rsx_state* state)
     state->depth_mask = 1;
 
     /* Default cull */
-    state->cull_face = 1; /* BACK */
-    state->front_face = 0; /* CW */
+    /* RSX reset values (RPCS3 rsx_state::init): CULL_FACE BACK 0x0405, FRONT_FACE
+     * CCW 0x0901. NCAA 14 never writes FRONT_FACE, so the reset value decides
+     * which side culling removes: CW here culled every front face and drew back
+     * faces instead (one-sided geometry such as the LED ribbon board vanished). */
+    state->cull_face = 0x0405; /* BACK */
+    state->front_face = 0x0901; /* CCW */
 
     /* Colour target A, as libgcm sets up. With 0 (NONE) a title that never
      * writes the register would look like it draws depth only. */
