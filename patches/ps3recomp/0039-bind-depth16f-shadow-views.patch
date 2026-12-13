@@ -1,0 +1,94 @@
+diff --git a/libs/video/rsx_d3d12_backend.c b/libs/video/rsx_d3d12_backend.c
+--- a/libs/video/rsx_d3d12_backend.c
++++ b/libs/video/rsx_d3d12_backend.c
+@@ -3004,6 +3004,21 @@
+         const u32 gu = rsx_fp_texture_gamma_units(fpu, FP_MAX_BYTES, gamma);
+         const u32 eu = rsx_fp_texture_expand_units(fpu, FP_MAX_BYTES, expand);
+         for (int i = 0; i < 16; i++) { if (!(gu & (1u << i))) gamma[i] = 0; if (!(eu & (1u << i))) expand[i] = 0; }
++    }
++    /* The guest's float depth view aliases a GPU depth attachment. Its
++     * SRV already returns normalized depth, so use the shared comparison
++     * lowering for normalized depth, without decoding guest float bits. */
++    rsx_fp_shadow_desc shadow[16] = {0};
++    if (dr) for (int u = 0; u < 16; ++u) {
++        if (!dr->tex[u].set || (dr->tex[u].fmt & 0x9Fu) != 0x93u ||
++            !(rsx_fp_texture_units(fpu, FP_MAX_BYTES) & (1u << u))) continue;
++        rsx_fp_shadow_desc_from_texture(&shadow[u], dr->tex[u].fmt & ~1u,
++            2, dr->tex[u].cube, dr->tex[u].mips, dr->tex[u].filter,
++            dr->tex[u].addr, dr->tex[u].ctrl0);
++        if (shadow[u].enabled != 1) { shadow[u].enabled = 0; continue; }
++        /* Comparison mode changes the shader even for identical microcode. */
++        uhash = (uhash ^ (0xD1600000u | (u << 8) | (shadow[u].linear << 5) |
++                  (shadow[u].unnormalized << 4) | shadow[u].func)) * 16777619u;
+     }
+     VPFPEntry _fk; memset(&_fk, 0, sizeof _fk);
+     memcpy(_fk.gamma, gamma, sizeof gamma); memcpy(_fk.expand, expand, sizeof expand);
+@@ -3136,9 +3151,8 @@
+     { static int nokb = -1; if (nokb < 0) nokb = getenv("FP_NO_KBUF") ? 1 : 0;
+       u32 nk = 0;
+       if (!nokb) {
+-          static const rsx_fp_shadow_desc no_shadow[16];
+           n = rsx_fp_decompile_buffered_shadow_color_expand_vol_ex(fpu, FP_MAX_BYTES, fp_ctrl, 0u,
+-                  cube_mask >> 16, no_shadow, gamma, expand, hlsl, sizeof(hlsl), &nk);
++                  cube_mask >> 16, shadow, gamma, expand, hlsl, sizeof(hlsl), &nk);
+           if (n > 0) {
+               char from[160], to[256];
+               snprintf(from, sizeof from, "cbuffer PSConstants : register(b1) {\n"
+@@ -6014,6 +6028,7 @@
+             const int ds = dr->tex[_u].set ? off_ds_find(dr->tex[_u].raw) : -1;
+             if (ds < 0) continue;
+             s_d3d.off_ds[ds].last_frame = s_d3d.frame_count;
++            if ((dr->tex[_u].fmt & 0x9Fu) == 0x93u) continue;
+             off_rt_get(dr->tex[_u].raw, s_d3d.off_ds[ds].w, s_d3d.off_ds[ds].h, 0x08u);
+         }
+     }
+@@ -6125,6 +6140,22 @@
+              * draw (ds_convert). */
+             if (dr->tex[_u].set) {
+                 const int ds = off_ds_find(dr->tex[_u].raw);
++                /* Bind depth itself, not a packed ARGB copy or the previous
++                 * material. A missing or simultaneously written map is null. */
++                if ((dr->tex[_u].fmt & 0x9Fu) == 0x93u) {
++                    OffDS* z = ds >= 0 ? &s_d3d.off_ds[ds] : NULL;
++                    if (z && z->off != dr->zeta_off && z->w == dr->tex[_u].w &&
++                        z->h == dr->tex[_u].h) {
++                        dr->tex_ds[_u] = ds;
++                        static unsigned logged = 0;
++                        if (logged++ < 4)
++                            fprintf(stderr, "[SHADOW] t%d depth %08X %ux%u func=%u\n",
++                                    _u, z->off, z->w, z->h, dr->tex[_u].addr >> 28);
++                    } else z = NULL;
++                    srv_write(wslot, z ? z->res : NULL, DXGI_FORMAT_R24_UNORM_X8_TYPELESS,
++                              D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING);
++                    continue;
++                }
+                 const int crt = ds >= 0 ? off_rt_find(dr->tex[_u].raw) : -1;
+                 if (crt >= 0) {
+                     dr->tex_rt[_u] = crt;
+@@ -6468,7 +6499,7 @@
+                 if (!dr->is_vp) continue;
+                 for (int _u = 0; _u < 16; _u++) {
+                     const int ds = dr->tex_ds[_u];
+-                    if (ds < 0 || ds == cur_z || s_d3d.off_ds[ds].conv_gen == s_d3d.off_ds[ds].gen)
++                    if (ds < 0 || dr->tex_rt[_u] < 0 || ds == cur_z || s_d3d.off_ds[ds].conv_gen == s_d3d.off_ds[ds].gen)
+                         continue;
+                     ds_convert(ds, dr->tex_rt[_u]);
+                     s_d3d.cmd_list->lpVtbl->SetGraphicsRootSignature(s_d3d.cmd_list, s_d3d.vp_root_sig);
+@@ -6722,6 +6753,9 @@
+                  * one of the currently-bound colour targets). */
+                 for (int _u = 0; _u < 16; _u++) {
+                     int rt = dr->tex_rt[_u];
++                    int ds = dr->tex_ds[_u];
++                    if (ds >= 0 && rt < 0 && ds != cur_z)
++                        off_ds_transition(ds, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+                     if (rt >= 0 && rt != cur_rt &&
+                         rt != cur_m[0] && rt != cur_m[1] && rt != cur_m[2])
+                         off_rt_transition(rt, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+@@ -9659,6 +9693,7 @@
+     extern u32 cellGcmResolveLocated(int local, u32 offset);
+     if (unit < 16 &&
+         (base_fmt == 0x81 /* B8 */ || base_fmt == 0x85 /* A8R8G8B8 */ ||
++         base_fmt == 0x93 /* DEPTH16_FLOAT shadow view */ ||
+          base_fmt == 0x8B /* G8B8: LBP's font atlas */ ||
+          (base_fmt >= 0x86 && base_fmt <= 0x88) /* DXT1/23/45 */ ||
+          base_fmt == 0x9A /* W16Z16Y16X16 half-float: RTT intermediates */ ||

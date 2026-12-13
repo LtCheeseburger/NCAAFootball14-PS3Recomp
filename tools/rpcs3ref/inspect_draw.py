@@ -116,7 +116,7 @@ def pixel_history(ctrl, eid, xy, f):
     hist = ctrl.PixelHistory(rid, x, y, rd.Subresource(0, 0, 0), rd.CompType.Typeless)
     f.write('pixel history (%d,%d), %d events:\n' % (x, y, len(hist)))
     for h in hist:
-        if abs(h.eventId - eid) > 40: continue
+        if not os.environ.get('RDREF_FULL_HISTORY') and abs(h.eventId - eid) > 40: continue
         flags = [n for n in ('sampleMasked', 'backfaceCulled', 'depthClipped', 'depthBoundsFailed', 'viewClipped',
                              'scissorClipped', 'shaderDiscarded', 'depthTestFailed', 'stencilTestFailed', 'unboundPS',
                              'predicationSkipped') if getattr(h, n, False)]

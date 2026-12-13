@@ -1,0 +1,65 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="900" height="454" viewBox="0 0 900 454" role="img" aria-labelledby="title desc">
+  <title id="title">NCAA Football 14 development status, December 13, 2026</title>
+  <desc id="desc">Forty patches verified. The exhibition route reaches play selection. Two earlier reference scenes passed, three missed the target and one was missing.</desc>
+  <style>
+    text { font-family: "Segoe UI", Arial, sans-serif; fill: #edf3fa; font-size: 17px }
+    .label { font-size: 14px; font-weight: 700; letter-spacing: 1.3px; fill: #afc1d5 }
+    .head { font-size: 24px; font-weight: 700 }
+    .tile { font-size: 18px; font-weight: 700 }
+    .note { font-size: 15px; fill: #c4d1e0 }
+    .value { text-anchor: end; font-weight: 700 }
+  </style>
+  <rect width="900" height="454" rx="14" fill="#0d1622"/>
+  <text x="26" y="38" class="head">Exhibition progress</text>
+  <g fill="#23354a">
+    <rect x="471" y="15" width="120" height="32" rx="6"/>
+    <rect x="599" y="15" width="123" height="32" rx="6"/>
+    <rect x="730" y="15" width="144" height="32" rx="6"/>
+  </g>
+  <g text-anchor="middle">
+    <text x="531" y="37">PS3 v1.02</text>
+    <text x="660" y="37">Win64</text>
+    <text x="802" y="37">Patch 0040</text>
+  </g>
+  <rect x="26" y="65" width="253" height="144" rx="6" fill="#135442"/>
+  <rect x="285" y="65" width="306" height="69" rx="6" fill="#194775"/>
+  <rect x="285" y="140" width="306" height="69" rx="6" fill="#194775"/>
+  <rect x="597" y="65" width="277" height="69" rx="6" fill="#694418"/>
+  <rect x="597" y="140" width="277" height="69" rx="6" fill="#394354"/>
+  <g class="tile">
+    <text x="43" y="96" class="tile">Boot and menus</text>
+    <text x="302" y="92" class="tile">Players and uniforms</text>
+    <text x="302" y="167" class="tile">Kickoff and play calls</text>
+    <text x="614" y="92" class="tile">Stadium lighting</text>
+    <text x="614" y="167" class="tile">Full-game stability</text>
+  </g>
+  <text x="43" y="126">Official ELF boots</text>
+  <text x="43" y="151">Menu checks passed</text>
+  <text x="43" y="186" class="note">S1 + S2 · build 0037</text>
+  <text x="302" y="117">Smoother skin and fabric</text>
+  <text x="302" y="192">Reached in exhibition</text>
+  <text x="614" y="117">Glare and field shadow open</text>
+  <text x="614" y="192">Still unverified</text>
+  <text x="26" y="247" class="label">VALIDATION CHECKS</text>
+  <text x="874" y="247" class="note" text-anchor="end">Each bar shows its own test set</text>
+  <g fill="#283648">
+    <rect x="305" y="267" width="406" height="16" rx="3"/>
+    <rect x="305" y="305" width="406" height="16" rx="3"/>
+    <rect x="305" y="343" width="406" height="16" rx="3"/>
+  </g>
+  <rect x="305" y="267" width="406" height="16" rx="3" fill="#46c797"/>
+  <rect x="305" y="305" width="406" height="16" rx="3" fill="#46c797"/>
+  <rect x="305" y="343" width="135" height="16" rx="3" fill="#46c797"/>
+  <rect x="441" y="343" width="202" height="16" fill="#e7a447"/>
+  <text x="26" y="281">Patches applied cleanly</text>
+  <text x="26" y="319">Unit-length mesh vectors</text>
+  <text x="26" y="357">Reference passes · 0037</text>
+  <text x="874" y="281" class="value">40 / 40</text>
+  <text x="874" y="319" class="value">3,550 / 3,550</text>
+  <text x="874" y="357" class="value">2 / 6 scenes</text>
+  <path d="M26 383H874" stroke="#304155"/>
+  <circle cx="33" cy="417" r="6" fill="#46c797"/><text x="47" y="422" class="note">2 passed</text>
+  <circle cx="155" cy="417" r="6" fill="#e7a447"/><text x="169" y="422" class="note">3 below target</text>
+  <circle cx="318" cy="417" r="6" fill="#72839a"/><text x="332" y="422" class="note">1 missing</text>
+  <text x="874" y="422" text-anchor="end" class="note">0040 full rescore pending  ·  Dec 13, 2026</text>
+</svg>

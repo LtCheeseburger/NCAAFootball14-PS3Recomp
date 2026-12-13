@@ -1,10 +1,3 @@
-# ⚠️ UNTESTED · UNFINISHED · STILL HAS ISSUES ⚠️
-
-> # **THIS PROJECT IS NOT PLAYABLE.**
-> ## **UNTESTED. UNFINISHED. EXPECT CRASHES, HANGS, BLACK SCREENS AND BROKEN GRAPHICS.**
-> **This is an early, in-progress research project. Nothing here is guaranteed to build or run
-> on your machine. Do not expect a working game.**
-
 # NCAA Football 14 — PS3 static recompilation
 
 A static recompilation of **NCAA Football 14 (PS3, BLUS31159, v1.02)** to native Windows x64,
@@ -17,16 +10,27 @@ built on [ps3recomp](https://github.com/sp00nznet/ps3recomp) with a D3D12 backen
 
 ## Status
 
-**🚧 WORK IN PROGRESS — UNTESTED ON THE v1.02 BASE 🚧**
+**December 13, 2026 · Experimental Windows build · Patch 0040**
 
-- **The current build and run scripts have NOT been verified end to end on the official v1.02 EBOOT.**
-- Development builds have reached the intro, title screen, menus and parts of the in-game
-  3D view, but **with many known issues**: stalls, missing or wrong rendering, audio gaps and
-  crashes after extended play.
-- **A full build takes ~1 hour and needs ~32 GB RAM** (the generated sources are ~6 GB of C++).
-- Gameplay, saves and modes are **not** working reliably.
+The official v1.02 executable reaches exhibition play with CFBR data. The test route
+has reached the coin toss, kickoff and play selection. **A complete game, reliable
+saves and stable performance remain unverified.** Expect stalls, crashes and audio gaps.
 
-See [docs/progress.md](docs/progress.md) for the detailed log.
+![Rendering progress. Menus pass the earlier reference checks. Player shading improved. Stadium lighting and full-game stability remain open.](docs/rendering-status.svg)
+
+| Area | Latest evidence |
+|---|---|
+| Boot and menus | Official v1.02 gets past the intro. Main menu and team select passed the 0037 reference checks. |
+| Players and uniforms | Patch 0040 restored two missing components of packed lighting vectors. Faces, arms and fabric now show smoother shading in the coin-toss close-up. |
+| Kickoff | Patch 0037 corrected a split triangle list that stretched gray bands across the field. The original camera still needs a repeat check. |
+| Stadium | Bright glare, haze and a large dark area on the field remain visible in the flyover. |
+| Gameplay | Kickoff and play calls reached. Full-game stability, other modes, audio and saves still need work. |
+
+The chart tracks individual checks. The last six-scene run used 0037. The 0039
+recheck still missed the reference target on S3 and S5. **0040 has been checked
+visually and with captured vertex data. A full rescore is pending.**
+
+[Rendering evidence](docs/rendering-2026-12-13.md) · [Roadmap](docs/road-to-good.md) · [Progress log](docs/progress.md)
 
 ## Requirements
 
@@ -41,7 +45,7 @@ See [docs/progress.md](docs/progress.md) for the detailed log.
 ## Setup
 
 ```powershell
-git clone --recursive <this repo>
+git clone --recursive https://github.com/LtCheeseburger/NCAAFootball14-PS3Recomp.git
 ```
 
 1. Decrypt the v1.02 EBOOT to `inputs\EBOOT.ELF` (steps and expected SHA-256 in [docs/inputs.md](docs/inputs.md)).
@@ -51,7 +55,7 @@ git clone --recursive <this repo>
    $env:NCAA14_GAME = "D:\path\to\dev_hdd0\game\BLUS31159"  # installed v1.02 update
    ```
 3. Lift the PPU/SPU code into `build\gen\`: `tools\lift_all.bat` (needs only `inputs\EBOOT.ELF`; the PPU lift is long and RAM-heavy). Details: [docs/ps3recomp-notes.md](docs/ps3recomp-notes.md), [docs/spu-modules.md](docs/spu-modules.md).
-4. Build: `tools\build_game.bat` (applies `patches/ps3recomp/*` to the submodule, applies hotfixes to the generated code, builds `ncaa14.exe`).
+4. Set `$env:NCAA_JOBS = "3"` to limit LLVM memory use, then build with `tools\build_game.bat` (applies `patches/ps3recomp/*` to the submodule, applies hotfixes to the generated code, builds `ncaa14.exe`).
 5. Test (no game files needed): `python -I tools\run_tests.py`
 6. Run: `tools\run_game.bat`. Writable state (saves, cache) goes to the git-ignored `run\`.
 

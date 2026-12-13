@@ -17,6 +17,15 @@ Reference emulator: **RPCS3**.
 - Disc `USRDIR\qkl_*.ast`: EA BIG-style asset archives.
 - Update `USRDIR\EBOOT.BIN`: official v1.02 executable (NPDRM SELF). This is the pinned binary.
 
+**Pinned executable decision (2026-12-13, road-to-good.md section 3): option A, official v1.02.**
+The 14F build was a stopgap. The official v1.02 ELF reaches the main menu, coin toss,
+kickoff and play selection with the refreshed CFBR mirror. Record the executable and both asset
+folders for every measurement. Check the local mirror against the installed update
+before diagnosing unexpected menu content as a rendering regression.
+
+See [the December 13 rendering checks](docs/rendering-2026-12-13.md) for the
+kickoff index split, shadow texture bindings and limits of single-frame replays.
+
 **Rule:** the recomp is built against **one pinned executable**. Mods are data and must load on top of that executable, never be baked into it.
 
 ---
@@ -36,9 +45,9 @@ and which state differs. Exit: one command compares a scene and names the first 
 
 **Phase 2 — Rendering correctness (3–6 weeks), by visibility:**
 1. Mirrored jersey numbers/decals (texture address mode or coordinate flip).
-2. Skin/helmet posterization and black patches (normal-map signed expansion, NaN/negative lighting).
+2. Check remaining skin and helmet shading after the packed normal fix in 0040.
 3. Team palette: crimson renders pink (tone-map palette LUT, see OpenCFX `RsfMaterialModel.cs`).
-4. Main-menu tiles nearly black (overlay blend/alpha).
+4. Recheck menu tiles after asset changes. The refreshed mirror passed S1 and S2 on 0037.
 5. Crowd blocks and distant turf/sideline sparkle (mip selection/filtering; 16x anisotropic).
 6. Stadium overexposure (bloom/auto-exposure).
 7. Older items: missing glyphs, pink/black stadium sections.
@@ -138,7 +147,7 @@ options in `config.toml`, investigate a 60 FPS gameplay unlock.
   constants each frame, and the captured frame is a paused tutorial (RPCS3
   returns E unchanged). Next: log E per frame in ours during play, and
   compare L for the same input against RPCS3's shader with live constants.
-- Open, player posterization (diagnosed, not fixed): the per-player mesh
+- Earlier texture-alias hypothesis, before the 0040 packed normal fix. The per-player mesh
   (n=1731, the legs/pants; drill4 ours eid 21708 / RPCS3 4867) outputs ~4.2x
   RPCS3's value at the same primitive and depth (2.31 vs 0.548, HDR target),
   so tone mapping clips it flat white. Three of its four textures match

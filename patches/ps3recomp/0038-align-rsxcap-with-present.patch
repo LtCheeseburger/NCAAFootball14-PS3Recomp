@@ -1,0 +1,17 @@
+diff --git a/libs/video/rsx_d3d12_backend.c b/libs/video/rsx_d3d12_backend.c
+--- a/libs/video/rsx_d3d12_backend.c
++++ b/libs/video/rsx_d3d12_backend.c
+@@ -7313,9 +7313,10 @@
+       static char saved_dir[300];
+       if (on < 0) { const char* e = getenv("RSX_CAP_KEY"); on = !(e && e[0] == '0'); }
+       if (on && s_dbg_last_draws > 0) {
+-          int disp = 0;
+-          for (u32 _i = 0; _i < s_dbg_last_draws && _i < MAX_DRAWS; _i++)
+-              if (!s_d3d.draws[_i].is_clear && s_d3d.draws[_i].rt_off == 0) { disp = 1; break; }
++          /* RenderDoc captures Present-to-Present. A mid-frame flush can
++           * contain display draws too, so ending the RRC there drops the
++           * rest of the scene and the final composite from the replay. */
++          const int disp = s_present_this_frame;
+           /* Edge-detect the key-down bit: the "pressed since last call" bit is
+            * per process, and RenderDoc's own F12 hotkey polling consumes it. */
+           { static int was_down = 0;
