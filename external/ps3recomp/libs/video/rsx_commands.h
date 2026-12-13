@@ -302,6 +302,7 @@ typedef struct rsx_state {
 
     /* Culling */
     int cull_face_enable;
+    u32 poly_offset_fill, poly_offset_scale, poly_offset_bias;   /* 0x0A68/0x0A78/0x0A7C */
     u32 cull_face;
     u32 front_face;
 

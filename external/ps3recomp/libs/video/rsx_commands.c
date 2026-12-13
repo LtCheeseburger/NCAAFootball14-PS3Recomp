@@ -780,6 +780,12 @@ int rsx_process_method(rsx_state* state, u32 method, u32 data)
         return 0;
     }
 
+    /* Polygon offset (SET_POLY_OFFSET_FILL_ENABLE, _SCALE_FACTOR, _BIAS): the
+     * D3D12 backend applies it to depth-only (shadow map) pipelines. */
+    if (method == 0x0A68) { state->poly_offset_fill = data;  return 0; }
+    if (method == 0x0A78) { state->poly_offset_scale = data; return 0; }
+    if (method == 0x0A7C) { state->poly_offset_bias = data;  return 0; }
+
     /* Culling */
     if (method == NV4097_SET_CULL_FACE_ENABLE) {
         state->cull_face_enable = data ? 1 : 0;

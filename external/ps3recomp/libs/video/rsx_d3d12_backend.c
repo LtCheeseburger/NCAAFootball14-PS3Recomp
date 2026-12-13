@@ -97,6 +97,7 @@ typedef struct {
     u32 fp_ctrl;        /* SET_SHADER_CONTROL export bits at draw time (FP_CTRL_BITS) */
     u32 alpha_ctl;      /* alpha test: enable<<16 | (func&0xFF)<<8 | ref */
     u32 begin_epoch;    /* SET_BEGIN_END generation, for batch concatenation */
+    u32 zb_scale, zb_bias;   /* polygon offset (float bits) when FILL is enabled, else 0 */
     u32 cull;           /* packed face culling: bit0 enable, bit1 cull FRONT
                          * (else BACK), bit2 front face is CCW. RSX culls back
                          * faces on most solid geometry; rendering everything
@@ -2620,6 +2621,17 @@ static u8 gl_blend_op_d3d(u32 e)
  * RSX/GL enums: CULL_FACE FRONT=0x0404 BACK=0x0405 FRONT_AND_BACK=0x0408;
  * FRONT_FACE CW=0x0900 CCW=0x0901. rsx_commands seeds them with the RSX reset
  * values, BACK and CCW. */
+/* Polygon offset for the draw (after the NHL Legacy port's local patch #323, MIT;
+ * RPCS3's vkCmdSetDepthBias(bias, 0, scale) semantics). Applied to depth-only
+ * pipelines only (shadow maps). RSX_ZBIAS=0 turns it off. */
+static void dr_set_zbias(u32* zb_scale, u32* zb_bias, const rsx_state* st)
+{
+    static int on = -1;
+    if (on < 0) { const char* e = getenv("RSX_ZBIAS"); on = (e && *e == '0') ? 0 : 1; }
+    *zb_scale = *zb_bias = 0;
+    if (on && st && (st->poly_offset_fill & 1u)) { *zb_scale = st->poly_offset_scale; *zb_bias = st->poly_offset_bias; }
+}
+
 static u32 rsx_cull_key(const rsx_state* st)
 {
     if (!st) return 0;
@@ -2883,6 +2895,13 @@ static ID3D12PipelineState* vp_get_fp_pso(int vs_idx, u32 fp_addr, u32 blend, in
                                           u32 cube_mask, u32 unnorm_mask, const u32 unnorm_dim[16][3], u64 zs, const D3D12DrawRecord* dr)
 {
     if (nrt < 0) nrt = 0; if (nrt > 4) nrt = 4;   /* 0: a depth-only pass */
+    /* A depth-only pass with polygon offset: the bias is part of the pipeline, so
+     * fold it into the key (cull uses bits 0-2). */
+    float zb_s = 0.0f, zb_b = 0.0f;
+    if (nrt == 0 && dr && (dr->zb_scale | dr->zb_bias)) {
+        memcpy(&zb_s, &dr->zb_scale, 4); memcpy(&zb_b, &dr->zb_bias, 4);
+        cull |= (((dr->zb_scale * 2654435761u) ^ dr->zb_bias) | 1u) << 8;
+    }
     if (rtfmt == 0) rtfmt = DXGI_FORMAT_R8G8B8A8_UNORM;
     extern uint8_t* vm_base;
     extern u32 cellGcmResolveOffset(u32);
@@ -3447,6 +3466,12 @@ static ID3D12PipelineState* vp_get_fp_pso(int vs_idx, u32 fp_addr, u32 blend, in
       static int _cfl = -1; if (_cfl < 0) _cfl = getenv("CULL_FLIP") ? 1 : 0;
       pd.RasterizerState.FrontCounterClockwise =
           (((cull & 4u) ? 1 : 0) ^ _cfl) ? TRUE : FALSE; }
+    if (cull >> 8) {
+        pd.RasterizerState.SlopeScaledDepthBias = zb_s;
+        pd.RasterizerState.DepthBias = (INT)(zb_b < 0 ? zb_b - 0.5f : zb_b + 0.5f);
+        static int nz = 0;
+        if (nz < 6) { nz++; fprintf(stderr, "[ZBIAS] depth-only PSO fp=0x%08X slope=%g bias=%g\n", fp_addr, zb_s, zb_b); }
+    }
     /* Blend per the guest's packed key (see rsx_blend_key): dbgfont text needs
      * straight alpha; demosaic's effect passes blend OFF; DeferredShading's
      * light accumulation is additive ONE,ONE. */
@@ -8842,7 +8867,7 @@ static int gf_record(u32 primitive, u32 first, u32 count, int indexed)
     dr->is_vp          = 1;
     dr->fp_addr = st->shader_program;
     dr->fp_ctrl = rec_fp_ctrl();
-    dr->cull = rsx_cull_key(st); dr->zs_key = rsx_zs_key(st); dr->stencil_ref = st->stencil_ref;
+    dr->cull = rsx_cull_key(st); dr_set_zbias(&dr->zb_scale, &dr->zb_bias, st); dr->zs_key = rsx_zs_key(st); dr->stencil_ref = st->stencil_ref;
     dr->begin_epoch = st->begin_epoch;
     { const u32 _cm = st->color_mask;
       dr->cmask = ((_cm & 0x00010000) ? 1u : 0u) | ((_cm & 0x00000100) ? 2u : 0u)
@@ -8921,7 +8946,7 @@ static void d3d12_draw_arrays_impl(void* ud, u32 primitive, u32 first, u32 count
                 dr->is_vp          = 1;
                 dr->fp_addr = s_d3d.current_rsx_state ? s_d3d.current_rsx_state->shader_program : 0;
                 dr->fp_ctrl = rec_fp_ctrl();
-                dr->cull = rsx_cull_key(s_d3d.current_rsx_state); dr->zs_key = rsx_zs_key(s_d3d.current_rsx_state); dr->stencil_ref = s_d3d.current_rsx_state ? s_d3d.current_rsx_state->stencil_ref : 0;
+                dr->cull = rsx_cull_key(s_d3d.current_rsx_state); dr_set_zbias(&dr->zb_scale, &dr->zb_bias, s_d3d.current_rsx_state); dr->zs_key = rsx_zs_key(s_d3d.current_rsx_state); dr->stencil_ref = s_d3d.current_rsx_state ? s_d3d.current_rsx_state->stencil_ref : 0;
         dr->begin_epoch = s_d3d.current_rsx_state ? s_d3d.current_rsx_state->begin_epoch : 0;
             dr->begin_epoch = s_d3d.current_rsx_state ? s_d3d.current_rsx_state->begin_epoch : 0;
                 dr->cmask = 0xF;
@@ -9053,7 +9078,7 @@ static void d3d12_draw_arrays_impl(void* ud, u32 primitive, u32 first, u32 count
             dr->is_vp          = 1;
             dr->fp_addr = s_d3d.current_rsx_state ? s_d3d.current_rsx_state->shader_program : 0;
             dr->fp_ctrl = rec_fp_ctrl();
-            dr->cull = rsx_cull_key(s_d3d.current_rsx_state); dr->zs_key = rsx_zs_key(s_d3d.current_rsx_state); dr->stencil_ref = s_d3d.current_rsx_state ? s_d3d.current_rsx_state->stencil_ref : 0;
+            dr->cull = rsx_cull_key(s_d3d.current_rsx_state); dr_set_zbias(&dr->zb_scale, &dr->zb_bias, s_d3d.current_rsx_state); dr->zs_key = rsx_zs_key(s_d3d.current_rsx_state); dr->stencil_ref = s_d3d.current_rsx_state ? s_d3d.current_rsx_state->stencil_ref : 0;
         dr->begin_epoch = s_d3d.current_rsx_state ? s_d3d.current_rsx_state->begin_epoch : 0;
             dr->begin_epoch = s_d3d.current_rsx_state ? s_d3d.current_rsx_state->begin_epoch : 0;
             dr->cmask = 0xF;
@@ -9229,7 +9254,7 @@ static void d3d12_draw_indexed_impl(void* ud, u32 primitive, u32 first, u32 coun
         dr->is_vp          = 1;
         dr->fp_addr = s_d3d.current_rsx_state ? s_d3d.current_rsx_state->shader_program : 0;
         dr->fp_ctrl = rec_fp_ctrl();
-        dr->cull = rsx_cull_key(s_d3d.current_rsx_state); dr->zs_key = rsx_zs_key(s_d3d.current_rsx_state); dr->stencil_ref = s_d3d.current_rsx_state ? s_d3d.current_rsx_state->stencil_ref : 0;
+        dr->cull = rsx_cull_key(s_d3d.current_rsx_state); dr_set_zbias(&dr->zb_scale, &dr->zb_bias, s_d3d.current_rsx_state); dr->zs_key = rsx_zs_key(s_d3d.current_rsx_state); dr->stencil_ref = s_d3d.current_rsx_state ? s_d3d.current_rsx_state->stencil_ref : 0;
         dr->begin_epoch = s_d3d.current_rsx_state ? s_d3d.current_rsx_state->begin_epoch : 0;
         dr->cmask = 0xF;
         if (s_d3d.current_rsx_state) {
