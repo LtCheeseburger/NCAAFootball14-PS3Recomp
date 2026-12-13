@@ -99,9 +99,15 @@ options in `config.toml`, investigate a 60 FPS gameplay unlock.
   error each one adds. `inspect_draw.py` dumps a draw's state, post-VS
   positions, and RenderDoc pixel history (RDREF_PIXEL=x,y); `rrc_draws.py`
   lists register values per draw from the .rrc.
-- Open (from the drill diff): white speckle noise across the turf; skin and
-  helmets posterized; RPCS3's frame is slightly softer overall (a post pass);
-  left sideline strip missing.
+- Fixed: turf and line-marking speckle (patch 0029). The sampler cache key
+  masked TEXTURE_CONTROL0 to its anisotropy bits, so rsx_sampler_desc saw a
+  0..0 LOD range and every mipmapped sampler was clamped to mip 0. Found by
+  ranking the main pass: draw 0 (turf) erred over ~800k pixels; RenderDoc
+  showed MaxLOD 0 on all its samplers. Drill vs RPCS3: backbuffer mean diff
+  9.7 -> 4.4, main pass 10.4 -> 7.1.
+- Open (from the drill diff): skin and helmets posterized; RPCS3's frame is
+  slightly softer overall (a post pass); a reused 640x640 target (0x04372000,
+  second use) is white in ours and black in RPCS3, 15 draws vs 5.
 - Open: `RSX_CAP=start:count:stride` capture lost the device once at the
   menu (before the 0026 fix; recheck).
 

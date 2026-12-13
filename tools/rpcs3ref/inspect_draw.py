@@ -46,6 +46,21 @@ def dump(ctrl, eid, f):
         for b in d.colorBlend.blends[:1]:
             w('blend', b.enabled, 'color', b.colorBlend.source, b.colorBlend.destination, b.colorBlend.operation,
               'alpha', b.alphaBlend.source, b.alphaBlend.destination, 'mask', b.writeMask)
+    # pixel-shader textures and samplers
+    try:
+        texs = {t.resourceId: t for t in ctrl.GetTextures()}
+        for u in ps.GetReadOnlyResources(rd.ShaderStage.Pixel, False):
+            rid = u.descriptor.resource
+            t = texs.get(rid)
+            if t is None: continue
+            w('  tex slot %s: %dx%d mips %d fmt %s' % (u.access.index, t.width, t.height, t.mips, t.format.Name()))
+        for u in ps.GetSamplers(rd.ShaderStage.Pixel, False):
+            sd = u.sampler
+            w('  smp slot %s: filter min %s mag %s mip %s aniso %s  addr %s %s  lod %.2f..%.2f bias %.2f' % (
+                u.access.index, sd.filter.minify, sd.filter.magnify, sd.filter.mip, sd.maxAnisotropy,
+                sd.addressU, sd.addressV, sd.minLOD, sd.maxLOD, sd.mipBias))
+    except Exception:
+        w('tex err', traceback.format_exc())
     act = ctrl.GetRootActions()
     # post-VS clip positions
     try:

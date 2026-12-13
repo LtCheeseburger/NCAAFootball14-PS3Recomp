@@ -1,0 +1,30 @@
+diff --git a/libs/video/rsx_d3d12_backend.c b/libs/video/rsx_d3d12_backend.c
+index 560c8253..ef4b9fe6 100644
+--- a/libs/video/rsx_d3d12_backend.c
++++ b/libs/video/rsx_d3d12_backend.c
+@@ -2635,8 +2635,9 @@ static D3D12_TEXTURE_ADDRESS_MODE rsx_wrap(u32 w)
+ }
+ 
+ /* Sampler from the guest's TEXTURE_ADDRESS (wrap S [3:0], T [11:8], R [19:16]),
+- * TEXTURE_FILTER (LOD bias [12:0] signed x/256, min [18:16], mag [26:24]) and
+- * TEXTURE_CONTROL0 (max anisotropy [6:4]) and BORDER_COLOR (ARGB). */
++ * TEXTURE_FILTER (LOD bias [12:0] signed x/256, min [18:16], mag [26:24]),
++ * TEXTURE_CONTROL0 (min LOD [30:19], max LOD [18:7], both 4.8 fixed point;
++ * max anisotropy [6:4]) and BORDER_COLOR (ARGB). */
+ static void rsx_sampler_desc(const u32 k[4], D3D12_SAMPLER_DESC* s)
+ {
+     const u32 addr = k[0], filter = k[1], ctrl0 = k[2], border = k[3];
+@@ -2699,8 +2700,12 @@ static void vp_sampler_defaults(void)
+ static int vp_sampler(const D3D12DrawRecord* dr, int u)
+ {
+     if (!dr->tex[u].set) return u == 0 ? 0 : 1;
++    /* CONTROL0 keeps min LOD [30:19], max LOD [18:7] and anisotropy [6:4]:
++     * masked to the anisotropy alone, rsx_sampler_desc saw a 0..0 LOD range
++     * and every mipmapped sampler was clamped to mip 0 (distant turf and line
++     * markings sparkled). */
+     const u32 k[4] = { dr->tex[u].addr & 0x000F0F0Fu, dr->tex[u].filter & 0x07071FFFu,
+-                       dr->tex[u].ctrl0 & 0x70u, dr->tex[u].border };
++                       dr->tex[u].ctrl0 & 0x7FFFFFF0u, dr->tex[u].border };
+     for (u32 i = 2; i < s_d3d.samp_n; i++)
+         if (!memcmp(s_d3d.samp_key[i], k, sizeof k)) return (int)i;
+     if (s_d3d.samp_n >= 2048) return u == 0 ? 0 : 1;

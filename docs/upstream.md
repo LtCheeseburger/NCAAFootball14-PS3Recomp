@@ -92,3 +92,9 @@ A title that enables culling without writing FRONT_FACE (NCAA 14) lost every fro
 Also in `rsx_d3d12_backend.c`: F12 is edge-detected on the key-down bit (RenderDoc's hotkey polling
 consumes the "pressed since last call" bit), and under RenderDoc F12 also triggers an in-app
 RenderDoc capture of the same frame. Upstream candidate: yes (the reset values).
+
+## Sampler LOD range reaches the sampler (patch 0029)
+`libs/video/rsx_d3d12_backend.c`, `vp_sampler`. The sampler cache key kept only CONTROL0's anisotropy
+bits (`& 0x70`), so the min/max LOD that `rsx_sampler_desc` decodes from CONTROL0 [30:19]/[18:7]
+were always 0 and mipmapped textures sampled mip 0 only (minification aliasing). The key now keeps
+`& 0x7FFFFFF0`. Upstream candidate: yes.
