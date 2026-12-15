@@ -53,7 +53,7 @@ if not exist "%RSX_CAP_DIR%" mkdir "%RSX_CAP_DIR%"
 if not defined RSX_CAP_TEX set "RSX_CAP_TEX=1"
 if not defined RSX_CAP_HLSL set "RSX_CAP_HLSL=1"
 set "PS3_MAIN_STACK_LV2=1"
-set "PS3_STDIO_UNBUFFERED=1"
+if not defined PS3_STDIO_UNBUFFERED set "PS3_STDIO_UNBUFFERED=1"
 rem EA's position-independent SPU modules (audio/animation plugins) are not lifted
 rem relocatably yet; interpret them when the job kernel branches into them.
 set "SPU_INTERP_UNLIFTED=1"

@@ -5,7 +5,9 @@ with ResumeThread in a finally block. Run against this repo's ncaa14.exe only.
 import argparse, collections, ctypes as C, json, time
 from ctypes import wintypes as W
 from pathlib import Path
-p=argparse.ArgumentParser();p.add_argument('pid',type=int);p.add_argument('--seconds',type=float,default=15);p.add_argument('--out',required=True);a=p.parse_args()
+p=argparse.ArgumentParser();p.add_argument('pid',type=int);p.add_argument('--seconds',type=float,default=15);p.add_argument('--out',required=True)
+p.add_argument('--exe',help='the ncaa14.exe to profile (default build/game/ncaa14.exe); its PDB must sit beside it or in --pdb')
+p.add_argument('--pdb',help='directory holding ncaa14.pdb');a=p.parse_args()
 k=C.WinDLL('kernel32',use_last_error=True);d=C.WinDLL('dbghelp',use_last_error=True)
 def api(lib,name,args,result):
  f=getattr(lib,name);f.argtypes=args;f.restype=result;return f
@@ -15,7 +17,8 @@ h=op(0x410,False,a.pid)
 if not h:raise C.WinError(C.get_last_error())
 query=api(k,'QueryFullProcessImageNameW',[W.HANDLE,W.DWORD,W.LPWSTR,C.POINTER(W.DWORD)],W.BOOL)
 name=C.create_unicode_buffer(32768);n=W.DWORD(len(name));assert query(h,0,name,C.byref(n))
-expected=Path(__file__).resolve().parents[1]/'build/game/ncaa14.exe'
+expected=Path(a.exe) if a.exe else Path(__file__).resolve().parents[1]/'build/game/ncaa14.exe'
+if expected.name.lower()!='ncaa14.exe':raise RuntimeError('--exe must name an ncaa14.exe')
 if Path(name.value).resolve()!=expected.resolve():raise RuntimeError('Refusing to profile another executable: '+name.value)
 class TE(C.Structure):_fields_=[('size',W.DWORD),('usage',W.DWORD),('tid',W.DWORD),('pid',W.DWORD),('base',W.LONG),('delta',W.LONG),('flags',W.DWORD)]
 snap=api(k,'CreateToolhelp32Snapshot',[W.DWORD,W.DWORD],W.HANDLE)(4,0)
@@ -52,7 +55,7 @@ class SI(C.Structure):
  _fields_=[('SizeOfStruct',W.ULONG),('TypeIndex',W.ULONG),('Reserved',C.c_uint64*2),('Index',W.ULONG),('Size',W.ULONG),('ModBase',C.c_uint64),('Flags',W.ULONG),('Value',C.c_uint64),('Address',C.c_uint64),('Register',W.ULONG),('Scope',W.ULONG),('Tag',W.ULONG),('NameLen',W.ULONG),('MaxNameLen',W.ULONG),('Name',C.c_char*1024)]
 api(d,'SymSetOptions',[W.DWORD],W.DWORD)(0x10|0x2|0x4) # lines, undecorate, deferred
 init=api(d,'SymInitializeW',[W.HANDLE,W.LPCWSTR,W.BOOL],W.BOOL)
-resolved=bool(init(h,str(expected.parent),True))
+resolved=bool(init(h,';'.join(x for x in (a.pdb,str(expected.parent)) if x),True))
 lookup=api(d,'SymFromAddr',[W.HANDLE,C.c_uint64,C.POINTER(C.c_uint64),C.POINTER(SI)],W.BOOL)
 def sym(pc):
  s=SI();s.SizeOfStruct=88;s.MaxNameLen=1024;disp=C.c_uint64()

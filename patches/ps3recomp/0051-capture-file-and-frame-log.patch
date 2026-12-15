@@ -1,0 +1,51 @@
+--- a/libs/video/rsx_d3d12_backend.c
++++ b/libs/video/rsx_d3d12_backend.c
+@@ -5965,7 +5965,8 @@
+      * (gcm/cube: triangles mixing stale and new vertices -> missing/sliver
+      * polygons). These workloads are a few draws/frame, so full serialisation
+      * costs little. */
+-    { double _w0 = perf_now(); wait_for_gpu(); s_wt_start += perf_now() - _w0; s_wt_rf0 = _w0; }
++    double _wstart;
++    { double _w0 = perf_now(); wait_for_gpu(); _wstart = perf_now() - _w0; s_wt_start += _wstart; s_wt_rf0 = _w0; }
+     { extern unsigned cellGcm_flip_request_count(void); s_tex_epoch = cellGcm_flip_request_count() + 1u; }
+     rdoc_frame_begin(s_d3d.draw_count);
+ 
+@@ -7616,6 +7617,11 @@
+             if (state == 0 && down && !was_down && GetForegroundWindow() == s_d3d.hwnd)
+                 state = 1;
+             was_down = down; }
++          /* RSX_CAP_FILE=<path>: press it when that file appears (it is deleted). A run
++           * driven through PAD_FILE can capture the scene on screen, unfocused. */
++          { static const char* cf = NULL; static int pf = 0;
++            if (!pf) { pf = 1; cf = getenv("RSX_CAP_FILE"); }
++            if (cf && *cf && state == 0 && DeleteFileA(cf)) state = 1; }
+           /* RSX_CAP_KEY_AT=<frame_count>: press it once from a script. */
+           { static int parsed = 0; static u32 at = 0;
+             /* RSX_CAP_KEY_AT=<a>,<b>,...: a list presses it at each (ascending), so one
+@@ -7732,6 +7738,26 @@
+                   s_tex_ctr[0], s_tex_ctr[1], s_tex_ctr[2], s_tex_ctr[3], s_tex_ctr[4], s_tex_ctr[5], s_tex_ctr[6], 10);
+           memset(s_tex_ctr, 0, sizeof s_tex_ctr);
+           s_wt_t0 = _wp2; s_wt_n = 0; s_wt_total = s_wt_start = s_wt_present = s_wt_mtnf = 0; s_wt_mf = 0; } }
++
++    /* FRAME_LOG=<csv>: one line per presented frame, for frame-time percentiles
++     * (the title bar and [WAITS] are averages). Times in ms: end of the present,
++     * time inside render_frame and its three blocking waits, D3DCompile time. */
++    { static int pl = 0; static FILE* lf = NULL; static unsigned dr, bt; static double w[4], c0; static unsigned n0;
++      if (!pl) { pl = 1; const char* e = getenv("FRAME_LOG");
++          if (e && *e && (lf = fopen(e, "w")) != NULL) {
++              setvbuf(lf, NULL, _IOFBF, 1 << 16);
++              fputs("t,flips,draws,batches,render,gpuwait,present,nextwait,compiles,compile_ms\n", lf); } }
++      if (lf) {
++          extern unsigned cellGcm_flip_request_count(void);
++          const double wp2 = perf_now();
++          dr += s_dbg_last_draws; bt++;
++          w[0] += wp2 - s_wt_rf0; w[1] += _wstart; w[2] += _wp1 - _wp0; w[3] += wp2 - _wp1;
++          if (did_present) {
++              const double c = s_sc_vs_t + s_sc_ps_t; const unsigned n = s_sc_vs_n + s_sc_ps_n;
++              fprintf(lf, "%.3f,%u,%u,%u,%.3f,%.3f,%.3f,%.3f,%u,%.3f\n", wp2 * 1e3, cellGcm_flip_request_count(), dr, bt,
++                      w[0] * 1e3, w[1] * 1e3, w[2] * 1e3, w[3] * 1e3, n - n0, (c - c0) * 1e3);
++              c0 = c; n0 = n; dr = bt = 0; w[0] = w[1] = w[2] = w[3] = 0;
++          } } }
+ 
+     s_d3d.frame_count++;
+ 
