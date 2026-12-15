@@ -452,13 +452,17 @@ static int rsx_vp_decompile_impl(
                     snprintf(rhs, sizeof rhs, "float4(0,0,0,0)");
                 break;
             }
-            case 0x0D: /* ARL: address register load, rounds down */
+            case 0x0D: /* ARL: address register load, rounds down. The register
+                        * written is D0.dst_tmp (A0 or A1); D0.addr_reg_sel only
+                        * picks the one a source operand indexes with. Taking it
+                        * as the target made a load of A1 overwrite A0.x, the
+                        * fourth bone of NCAA 14's skinned sleeves and bands. */
                 if (vmx|vmy|vmz|vmw) {
                     char m[6]; mask_str(vmx,vmy,vmz,vmw,m);
                     char line[256];
                     snprintf(line,sizeof line,
                         "    { int4 _a = (int4)floor(%s); a%u.%s = _a.%s; }\n",
-                        A, addr_sel, m, m);
+                        A, dst_tmp & 1u, m, m);
                     emit(&b, line);
                 }
                 handled = 0;
