@@ -1,0 +1,40 @@
+--- a/libs/video/rsx_d3d12_backend.c
++++ b/libs/video/rsx_d3d12_backend.c
+@@ -4776,6 +4776,19 @@
+     return !(bf == 0x81u || bf == 0x8Bu || (bf >= 0x86u && bf <= 0x88u));
+ }
+ 
++/* The render target a sampler reads, or -1 for guest memory. A linear texture
++ * has the pitch of the surface it was rendered to; another pitch means the title
++ * has reused the address. (NCAA 14 keeps a 32x32, pitch 128 texture where its
++ * 512x1024 jersey normal map was built: the score bar showed normal-map blue.)
++ * Only a linear format carries a pitch. */
++static int rt_for_texture(u32 raw, u32 fmt, u32 pitch)
++{
++    const int s = rt_tex_compatible(fmt) ? off_rt_find(raw) : -1;
++    if (s < 0 || !(fmt & 0x20u) || !pitch) return s;
++    const u32 rp = s_d3d.off_rt[s].pitch;
++    return !rp || rp == pitch ? s : -1;
++}
++
+ /* Stale-target check (after the NHL Legacy port's local patch #172/#243, MIT).
+  * off_rt_find matches on the raw offset only. Once the title reuses a render
+  * target's memory for a real texture (a CPU or DMA upload), the old surface was
+@@ -6396,7 +6409,7 @@
+              * the display buffer; the screen-copy rule below bound the previous
+              * backbuffer instead, so the composite showed a stale/cleared frame. */
+             if (dr->tex[_u].set) {
+-                int rt0 = rt_tex_compatible(dr->tex[_u].fmt) ? off_rt_find(dr->tex[_u].raw) : -1;
++                int rt0 = rt_for_texture(dr->tex[_u].raw, dr->tex[_u].fmt, dr->tex[_u].pitch);
+                 if (rt0 >= 0 && rt_alias_reject(dr, _u, rt0)) rt0 = -1;
+                 const int ch = rt0 >= 0 ? mip_chain_bind(dr, _u, rt0) : -1;
+                 if (ch >= 0) {
+@@ -6450,7 +6463,7 @@
+                 }
+             }
+             if (dr->tex[_u].set) {
+-                int rt = rt_tex_compatible(dr->tex[_u].fmt) ? off_rt_find(dr->tex[_u].raw) : -1;
++                int rt = rt_for_texture(dr->tex[_u].raw, dr->tex[_u].fmt, dr->tex[_u].pitch);
+                 if (rt >= 0 && rt_alias_reject(dr, _u, rt)) rt = -1;
+                 if (rt >= 0) {
+                     dr->tex_rt[_u] = rt;
