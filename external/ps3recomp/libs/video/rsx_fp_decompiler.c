@@ -595,7 +595,7 @@ static void fp_gamma_helper(Out* out)
         "                  (mask & 8u) ? decoded.a : v.a);\n}\n");
 }
 
-/* Texture sign expansion: units a TEX/TXP/TXB/TXL fetches from whose
+/* Texture sign expansion: units a TEX/TXP/TXB/TXL/TXD fetches from whose
  * expand mask is set. The same walk as the gamma one. */
 u32 rsx_fp_texture_expand_units(const u8* ucode, u32 max_bytes,
                                  const u8 expand_masks[16])
@@ -609,7 +609,7 @@ u32 rsx_fp_texture_expand_units(const u8* ucode, u32 max_bytes,
         const u32 w3 = rsx_fp_read_word(ucode + off + 12);
         const u32 op = (w0 >> 24) & 63u, unit = (w0 >> FP_TEX_UNIT_SHIFT) & 15u;
         if (!(w2 & FP_BRANCH) && expand_masks[unit] &&
-            (op == OP_TEX || op == OP_TXP || op == OP_TXB || op == OP_TXL))
+            (op == OP_TEX || op == OP_TXP || op == OP_TXB || op == OP_TXL || op == OP_TXD))
             units |= 1u << unit;
         off += 16;
         if (!(w2 & FP_BRANCH) && ((w1 & 3u) == 2 || (w2 & 3u) == 2 || (w3 & 3u) == 2)) off += 16;
@@ -618,7 +618,7 @@ u32 rsx_fp_texture_expand_units(const u8* ucode, u32 max_bytes,
     return 0;
 }
 
-/* Units a TEX/TXP/TXB/TXL reads with EXP_TEX (OPDEST bit 21, _bx2). */
+/* Units a TEX/TXP/TXB/TXL/TXD reads with EXP_TEX (OPDEST bit 21, _bx2). */
 u32 rsx_fp_texture_bx2_units(const u8* ucode, u32 max_bytes)
 {
     if (!ucode) return 0;
@@ -630,7 +630,7 @@ u32 rsx_fp_texture_bx2_units(const u8* ucode, u32 max_bytes)
         const u32 w3 = rsx_fp_read_word(ucode + off + 12);
         const u32 op = (w0 >> 24) & 63u, unit = (w0 >> FP_TEX_UNIT_SHIFT) & 15u;
         if (!(w2 & FP_BRANCH) && (w0 & (1u << 21)) &&
-            (op == OP_TEX || op == OP_TXP || op == OP_TXB || op == OP_TXL))
+            (op == OP_TEX || op == OP_TXP || op == OP_TXB || op == OP_TXL || op == OP_TXD))
             units |= 1u << unit;
         off += 16;
         if (!(w2 & FP_BRANCH) && ((w1 & 3u) == 2 || (w2 & 3u) == 2 || (w3 & 3u) == 2)) off += 16;
@@ -912,7 +912,7 @@ static int rsx_fp_decompile_internal(
         }
 
         if (gamma_masks && gamma_masks[tex_unit] && !(w0 & (1u << 21)) &&
-            (opcode == OP_TXD || opcode == OP_TEXBEM || opcode == OP_TXPBEM)) {
+            (opcode == OP_TEXBEM || opcode == OP_TXPBEM)) {
             static u32 reported;
             if (PS3_LOG_FIRST(reported, 32))
                 fprintf(stderr, "[RSX fp] gamma fetch opcode %u unsupported on unit %u\n", opcode, tex_unit);
@@ -1047,6 +1047,17 @@ static int rsx_fp_decompile_internal(
                          "rsx_tex[%u].Sample(rsx_samp[%u], (%s).xy / (%s).w)",
                          tex_unit, tex_unit, a, a);
             break;
+        case OP_TXD: {
+            /* Independent gradients survive atlas coordinate remapping. */
+            const char* axes = ((tex_sep_mask >> tex_unit) & 1u) ? "xyz" : "xy";
+            char tn[32];
+            snprintf(tn, sizeof tn, tex_sep_mask ? "rsx_tex%u" : "rsx_tex[%u]", tex_unit);
+            const int len = snprintf(rhs, sizeof rhs,
+                "%s.SampleGrad(rsx_samp[%u], (%s).%s, (%s).%s, (%s).%s)",
+                tn, tex_unit, a, axes, b, axes, c, axes);
+            if (len < 0 || (size_t)len >= sizeof rhs) return -1;
+            break;
+        }
         case OP_TXB: case OP_TXL: {
             /* Biased / explicit-LOD sample; bias or LOD is src1.x (RPCS3
              * TEXTURE_SAMPLE2D_BIAS / _LOD). GH3's fret buttons and fret lines
@@ -1093,7 +1104,7 @@ static int rsx_fp_decompile_internal(
         }
 
         if (gamma_masks && gamma_masks[tex_unit] && !(w0 & (1u << 21)) &&
-            (opcode == OP_TEX || opcode == OP_TXP || opcode == OP_TXB || opcode == OP_TXL)) {
+            (opcode == OP_TEX || opcode == OP_TXP || opcode == OP_TXB || opcode == OP_TXL || opcode == OP_TXD)) {
             char sample[sizeof rhs]; memcpy(sample, rhs, sizeof sample);
             const int length = snprintf(rhs, sizeof rhs, "_rsx_gamma_input(%s, %uu)",
                                         sample, gamma_masks[tex_unit] & 15u);
@@ -1108,7 +1119,7 @@ static int rsx_fp_decompile_internal(
          * A comparison fetch has nothing to expand. */
         if (((w0 & (1u << 21)) || (expand_masks && expand_masks[tex_unit])) &&
             !(shadow && shadow[tex_unit].enabled) &&
-            (opcode == OP_TEX || opcode == OP_TXP || opcode == OP_TXB || opcode == OP_TXL)) {
+            (opcode == OP_TEX || opcode == OP_TXP || opcode == OP_TXB || opcode == OP_TXL || opcode == OP_TXD)) {
             const int bx2 = (w0 & (1u << 21)) != 0;
             u32 mask = bx2 ? 15u : (expand_masks[tex_unit] & 0x1Fu);
             if (!bx2 && gamma_masks) mask &= ~(gamma_masks[tex_unit] & 15u);
@@ -1119,7 +1130,7 @@ static int rsx_fp_decompile_internal(
                 if (length < 0 || (size_t)length >= sizeof rhs) return -1;
             }
         } else if (((w0 & (1u << 21)) || (expand_masks && expand_masks[tex_unit])) &&
-                   (opcode == OP_TXD || opcode == OP_TEXBEM || opcode == OP_TXPBEM)) {
+                   (opcode == OP_TEXBEM || opcode == OP_TXPBEM)) {
             static u32 reported;
             if (PS3_LOG_FIRST(reported, 32))
                 fprintf(stderr, "[RSX fp] sign-expand fetch opcode %u unsupported on unit %u (read unexpanded)\n",

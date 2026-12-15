@@ -678,6 +678,20 @@ int main(void)
     }
 
     printf("\n===========================================\n");
+    {
+        u8 prog[16], gamma[16] = {0};
+        u32 nk = 0;
+        gamma[1] = 7;
+        put_word(prog, OPC(0x19) | OUTMASK_ALL | INSRC(4) | TEXU(1) | END);
+        put_word(prog + 4, T_INPUT | SWZ_IDENT | EXEC_ALWAYS);
+        put_word(prog + 8, T_TEMP | REG(2) | SWZ_IDENT);
+        put_word(prog + 12, T_TEMP | REG(3) | SWZ_IDENT);
+        rsx_fp_decompile_buffered_shadow_color_expand_vol_ex(prog, sizeof prog, CTRL_32BIT,
+            0, 0, NULL, gamma, NULL, hlsl, sizeof hlsl, &nk);
+        check("txd_gamma", hlsl, "_rsx_gamma_input(rsx_tex[1].SampleGrad(rsx_samp[1], "
+              "((input.tc0).xyzw).xy, ((r[2]).xyzw).xy, ((r[3]).xyzw).xy), 7u)");
+    }
+
     printf("Results: %d passed, %d failed\n", g_pass, g_fail);
     return g_fail ? 1 : 0;
 }
