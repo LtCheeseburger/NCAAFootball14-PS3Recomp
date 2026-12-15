@@ -1,0 +1,188 @@
+--- a/libs/video/rsx_d3d12_backend.c
++++ b/libs/video/rsx_d3d12_backend.c
+@@ -177,6 +177,7 @@ typedef struct {
+      * and reuses an address for later draws in the same frame: read at render
+      * time, an earlier draw compiled a later draw's program. */
+     u32   fp_snap;
++    u32   rt_pitch[4];   /* guest pitch of rt_off and rt_mrt[0..2] */
+ } D3D12DrawRecord;
+ /* An indexed run (upload_tris_vp_ix) may take the next batch; cleared with the records. */
+ static int s_ix_run_valid;
+@@ -203,6 +204,7 @@ typedef struct {
+     ID3D12Resource*       res;
+     ID3D12Resource*       up;          /* init-upload staging (kept alive) */
+     u32                   off, w, h;   /* raw RSX offset + dims */
++    u32                   pitch;       /* guest bytes per row (SET_SURFACE_PITCH), 0 = unknown */
+     u32                   dxgi;        /* DXGI_FORMAT of the resource */
+     D3D12_RESOURCE_STATES st;          /* tracked resource state */
+     int                   used;        /* referenced this frame */
+@@ -4652,6 +4654,18 @@ static void rec_zeta(D3D12DrawRecord* dr)
+     dr->no_color = st->color_target == 0 && dr->zeta_off != 0;
+ }
+ 
++/* Guest pitch of the colour surfaces current_rt_off() returned for this draw. A
++ * surface can be narrower than its pitch: every level of a linear mip chain
++ * keeps the base level's. */
++static void rec_rt_pitch(D3D12DrawRecord* dr)
++{
++    const rsx_state* st = s_d3d.current_rsx_state;
++    memset(dr->rt_pitch, 0, sizeof dr->rt_pitch);
++    if (!st) return;
++    dr->rt_pitch[0] = st->surface_color_pitch[st->color_target == 2 ? 1 : 0];
++    for (int m = 0; m < 3; m++) if (dr->rt_mrt[m]) dr->rt_pitch[m + 1] = st->surface_color_pitch[m + 1];
++}
++
+ /* Which offscreen surface (if any) does the current RSX state render to?
+  * Returns 0 for a display buffer (backbuffer), else the surface's RAW RSX
+  * offset. RTs are keyed by raw offset -- a texture bound at the same raw
+@@ -4809,6 +4823,10 @@ static int rt_alias_reject(const D3D12DrawRecord* dr, int u, int rt)
+     return mode;
+ }
+ 
++static u64 s_rt_wseq[MAX_OFF_RTS];   /* write sequence of the last draw, clear or copy into each target */
++static u64 s_rt_wseq_now;
++static void rt_note_write(int rt) { if (rt >= 0 && rt < MAX_OFF_RTS) s_rt_wseq[rt] = ++s_rt_wseq_now; }
++
+ /* Ensure an RT resource exists for this surface; (re)creates the RTV at
+  * rt_rtv_heap[i] and the SRV at srv_heap[RT_SRV_BASE+i]. */
+ static int off_rt_get(u32 off, u32 w, u32 h, u32 rsx_fmt)
+@@ -4889,8 +4907,9 @@ static int off_rt_get(u32 off, u32 w, u32 h, u32 rsx_fmt)
+             D3D12_RESOURCE_STATE_COPY_DEST, &cv,
+             &IID_ID3D12Resource, (void**)&r->res)))
+         return -1;
+-    r->off = off; r->w = w; r->h = h; r->dxgi = (u32)want_fmt;
++    r->off = off; r->w = w; r->h = h; r->dxgi = (u32)want_fmt; r->pitch = 0;
+     r->st = D3D12_RESOURCE_STATE_COPY_DEST;
++    rt_note_write(slot);   /* new contents: never inherit the evicted target's place in the write order */
+     r->used = 1; r->last_flip = flip_now;
+     rdoc_name((ID3D12Object*)r->res, "rt 0x%08X %ux%u rsxfmt %02X", off, w, h, rsx_fmt);
+ 
+@@ -5141,10 +5160,7 @@ typedef struct {
+     u32 used_flip;   /* last guest flip that bound it (eviction) */
+ } MipChain;
+ static MipChain s_mipch[MIPCHAIN_MAX];
+-static u64 s_rt_wseq[MAX_OFF_RTS];   /* write sequence of the last draw or clear into each target */
+-static u64 s_rt_wseq_now;
+ static u32 mip_chain_levels_of(int c) { return (c >= 0 && c < MIPCHAIN_MAX && s_mipch[c].res) ? s_mipch[c].levels : 0u; }
+-static void rt_note_write(int rt) { if (rt >= 0 && rt < MAX_OFF_RTS) s_rt_wseq[rt] = ++s_rt_wseq_now; }
+ 
+ static int mip_chain_bind(const D3D12DrawRecord* dr, int u, int rt0)
+ {
+@@ -5867,15 +5883,23 @@ static u32 dr_cmask(const D3D12DrawRecord* dr)
+ typedef struct { u32 at, src, sp, dst, dp, w, h; } PendingBlit;
+ static PendingBlit pending_blits[MAX_DRAWS];
+ static u32 blit_count;
++/* The cached target whose pixels are what guest memory holds for a w x h rectangle
++ * at raw/pitch. The cache keeps a surface after the title has moved on and reused
++ * its memory, so several can contain the rectangle: the one written last owns it.
++ * Its pitch must match too, or the rectangle is not made of that surface's rows.
++ * (The highest base address used to win. NCAA 14 builds its field texture over the
++ * frontend's old 1280x720 surfaces, so the middle of the field's second mip came
++ * back as the pre-game menu: the dark rectangle at midfield.) */
+ static int rt_holding(u32 raw, u32 pitch, u32 w, u32 h, u32* x, u32* y)
+ {
+     int slot = -1;
+     for (int i = 0; i < MAX_OFF_RTS; i++) {
+         const OffRT* r = &s_d3d.off_rt[i];
+-        if (!r->res || raw < r->off || r->dxgi != DXGI_FORMAT_R8G8B8A8_UNORM || pitch != r->w * 4u) continue;
++        if (!r->res || raw < r->off || r->dxgi != DXGI_FORMAT_R8G8B8A8_UNORM ||
++            pitch != (r->pitch ? r->pitch : r->w * 4u)) continue;
+         const u32 delta = raw - r->off, xx = (delta % pitch) / 4u, yy = delta / pitch;
+         if ((delta & 3u) || xx + w > r->w || yy + h > r->h) continue;
+-        if (slot < 0 || r->off > s_d3d.off_rt[slot].off) { slot = i; *x = xx; *y = yy; }
++        if (slot < 0 || s_rt_wseq[i] > s_rt_wseq[slot]) { slot = i; *x = xx; *y = yy; }
+     }
+     return slot;
+ }
+@@ -6211,12 +6235,12 @@ static void render_frame(void)
+         D3D12DrawRecord* dr = &s_d3d.draws[_d];
+         if (dr->is_vp && dr->rt_off) {
+             const int _s = off_rt_get(dr->rt_off, dr->rt_w, dr->rt_h, dr->rt_fmt);
+-            if (_s >= 0) rt_guest_snap(_s);
++            if (_s >= 0) { s_d3d.off_rt[_s].pitch = dr->rt_pitch[0]; rt_guest_snap(_s); }
+         }
+         for (int _m = 0; _m < 3; _m++)
+             if (dr->is_vp && dr->rt_mrt[_m]) {
+                 const int _s = off_rt_get(dr->rt_mrt[_m], dr->rt_w, dr->rt_h, dr->rt_fmt);
+-                if (_s >= 0) rt_guest_snap(_s);
++                if (_s >= 0) { s_d3d.off_rt[_s].pitch = dr->rt_pitch[_m + 1]; rt_guest_snap(_s); }
+             }
+         if (dr->is_vp && dr->zeta_off && (dr->rt_off || dr->no_color))
+             off_ds_get(dr->zeta_off, dr->rt_w, dr->rt_h);
+@@ -7858,7 +7882,7 @@ static void d3d12_clear(void* ud, u32 flags, u32 color, float depth, u8 stencil)
+             memset(dr, 0, sizeof(*dr));
+             dr->is_vp = 1; dr->is_clear = 1; dr->tex_slot = -1;
+             dr->rt_off = rt; memcpy(dr->rt_mrt, mrt, sizeof(mrt));
+-            rec_zeta(dr);
++            rec_zeta(dr); rec_rt_pitch(dr);
+             dr->rt_w = rt_w; dr->rt_h = rt_h;
+             dr->rt_fmt = s_d3d.current_rsx_state ? s_d3d.current_rsx_state->surface_format : 0;
+             memcpy(dr->cc, cc, sizeof(cc));
+@@ -9210,7 +9234,7 @@ static int gf_record(u32 primitive, u32 first, u32 count, int indexed)
+     dr->is_clear = 0;
+     dr->blend = st->blend_enable;
+     dr->blend_key = rsx_blend_key(st, dr->blend);
+-    dr->rt_off = current_rt_off(&dr->rt_w, &dr->rt_h, dr->rt_mrt); rec_zeta(dr);
++    dr->rt_off = current_rt_off(&dr->rt_w, &dr->rt_h, dr->rt_mrt); rec_zeta(dr); rec_rt_pitch(dr);
+     dr->rt_fmt = st->surface_format;
+     dr->vp_x = st->viewport_x; dr->vp_y = st->viewport_y; dr->vp_w = st->viewport_w; dr->vp_h = st->viewport_h;
+     dr->cb_slot = slot;
+@@ -9312,7 +9336,7 @@ static void d3d12_draw_arrays_impl(void* ud, u32 primitive, u32 first, u32 count
+                     if (!f && ns<32) { seen[ns++]=k;
+                         fprintf(stderr, "[BLEND] enable=%d key=0x%X%c",
+                                 dr->blend, dr->blend_key, 10); } }
+-                dr->rt_off = current_rt_off(&dr->rt_w, &dr->rt_h, dr->rt_mrt); rec_zeta(dr);
++                dr->rt_off = current_rt_off(&dr->rt_w, &dr->rt_h, dr->rt_mrt); rec_zeta(dr); rec_rt_pitch(dr);
+                 dr->rt_fmt = s_d3d.current_rsx_state ? s_d3d.current_rsx_state->surface_format : 0;
+                 if (s_d3d.current_rsx_state) {
+                     dr->vp_x = s_d3d.current_rsx_state->viewport_x;
+@@ -9438,7 +9462,7 @@ static void d3d12_draw_arrays_impl(void* ud, u32 primitive, u32 first, u32 count
+             dr->is_clear = 0;
+             dr->blend = s_d3d.current_rsx_state ? s_d3d.current_rsx_state->blend_enable : 1;
+             dr->blend_key = rsx_blend_key(s_d3d.current_rsx_state, dr->blend);
+-            dr->rt_off = current_rt_off(&dr->rt_w, &dr->rt_h, dr->rt_mrt); rec_zeta(dr);
++            dr->rt_off = current_rt_off(&dr->rt_w, &dr->rt_h, dr->rt_mrt); rec_zeta(dr); rec_rt_pitch(dr);
+             dr->rt_fmt = s_d3d.current_rsx_state ? s_d3d.current_rsx_state->surface_format : 0;
+             if (s_d3d.current_rsx_state) {
+                 dr->vp_x = s_d3d.current_rsx_state->viewport_x;
+@@ -9613,7 +9637,7 @@ static void d3d12_draw_indexed_impl(void* ud, u32 primitive, u32 first, u32 coun
+         dr->is_clear = 0;
+         dr->blend = s_d3d.current_rsx_state ? s_d3d.current_rsx_state->blend_enable : 1;
+         dr->blend_key = rsx_blend_key(s_d3d.current_rsx_state, dr->blend);
+-        dr->rt_off = current_rt_off(&dr->rt_w, &dr->rt_h, dr->rt_mrt); rec_zeta(dr);
++        dr->rt_off = current_rt_off(&dr->rt_w, &dr->rt_h, dr->rt_mrt); rec_zeta(dr); rec_rt_pitch(dr);
+         dr->rt_fmt = s_d3d.current_rsx_state ? s_d3d.current_rsx_state->surface_format : 0;
+         if (s_d3d.current_rsx_state) {
+             dr->vp_x = s_d3d.current_rsx_state->viewport_x;
+@@ -9716,20 +9740,13 @@ void rsx_d3d12_guest_read(u32 raw, u32 guest_pitch, u32 w, u32 h)
+     /* Force the existing unpresented-batch path, retaining the display and
+      * resetting all record/upload cursors exactly as a vertex-ring flush does. */
+     if (pending) d3d12_flush_if_full(MAX_VERTICES);
+-    int slot = -1;
+-    for (int i = 0; i < MAX_OFF_RTS; i++) {
+-        const OffRT* r = &s_d3d.off_rt[i];
+-        if (!r->res || raw < r->off || r->dxgi != DXGI_FORMAT_R8G8B8A8_UNORM) continue;
+-        const u32 delta = raw - r->off, x = (delta % guest_pitch) / 4u, y = delta / guest_pitch;
+-        if ((delta & 3u) || x + w > r->w || y + h > r->h) continue;
+-        if (slot < 0 || r->off > s_d3d.off_rt[slot].off) slot = i;
+-    }
++    u32 x = 0, y = 0;
++    const int slot = rt_holding(raw, guest_pitch, w, h, &x, &y);
+     if (slot < 0) { static int misses;
+         if (PS3_LOG_FIRST(misses, 64)) fprintf(stderr, "[GUESTREAD] no RT off=%08X %ux%u pitch=%u pending=%d\n", raw,w,h,guest_pitch,pending);
+         return;
+     }
+     OffRT* r = &s_d3d.off_rt[slot];
+-    const u32 delta = raw - r->off, x = (delta % guest_pitch) / 4u, y = delta / guest_pitch;
+     const u32 row_pitch = (w * 4u + 255u) & ~255u;
+     D3D12_HEAP_PROPERTIES hp = {0}; hp.Type = D3D12_HEAP_TYPE_READBACK;
+     D3D12_RESOURCE_DESC rd = {0}; rd.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+@@ -9777,7 +9794,7 @@ void rsx_d3d12_guest_read(u32 raw, u32 guest_pitch, u32 w, u32 h)
+             }
+         }
+         static int logs; if (PS3_LOG_FIRST(logs, 128))
+-            fprintf(stderr, "[GUESTREAD] RT=%08X off=%08X %ux%u rgb_nonzero=%u/%u\n", r->off,raw,w,h,nonzero,w*h);
++            fprintf(stderr, "[GUESTREAD] RT=%08X off=%08X %ux%u pitch=%u rgb_nonzero=%u/%u\n", r->off,raw,w,h,guest_pitch,nonzero,w*h);
+         D3D12_RANGE written = {0, 0}; rb->lpVtbl->Unmap(rb, 0, &written);
+         r->gsnap_ok = 0;   /* our own write: not a texture upload (rt_alias_reject) */
+     }

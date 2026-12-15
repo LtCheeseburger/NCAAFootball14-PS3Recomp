@@ -140,6 +140,16 @@ def fill(ours_path, ref_path, out_path):
         if count: count -= 1
         cmds.append((hdr, val, mems, tile, disp))
     ours['cmds'] = cmds
+    # The stream has no flip command and RPCS3 presents display buffer 1 whatever
+    # the frame drew into, so half of all captures replayed as a black window.
+    # Put the buffer this frame rendered (last colour offset, 0x0210) at index 1.
+    for i, (state, did) in enumerate(ours['display']):
+        bufs = [state[16 * k:16 * k + 16] for k in range(8)]
+        offs = [struct.unpack('<I', b[12:])[0] for b in bufs]
+        drawn = [v for h, v, *_ in cmds if h & 0xFFFC == 0x0210 and v and v in offs]
+        if drawn and offs.index(drawn[-1]) != 1:
+            k = offs.index(drawn[-1]); bufs[k], bufs[1] = bufs[1], bufs[k]
+            ours['display'][i] = (b''.join(bufs) + state[128:], did)
     save(ours, out_path, tp, regs)
     print('filled %d unwritten registers, fixed %d null-texture values -> %s' % (n, nulls, out_path))
 
