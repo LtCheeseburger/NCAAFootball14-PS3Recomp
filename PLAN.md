@@ -251,7 +251,9 @@ Fix things in this order. Each step is a milestone with a log checkpoint:
 
 ## Phase 7 — Enhancements (after stable)
 
-Order: native resolution/widescreen → 60 fps (check sim timing) → FSR1 → motion vectors + depth → DLSS / FSR3 / XeSS → modern AO/shadows/HDR → texture pack pipeline → optional DXR ray-traced shadows/reflections. Each item goes behind a config toggle, and the default stays faithful to the original.
+Superseded by the unified roadmap at the end of this file.
+
+Original order: native resolution/widescreen → 60 fps (check sim timing) → FSR1 → motion vectors + depth → DLSS / FSR3 / XeSS → modern AO/shadows/HDR → texture pack pipeline → optional DXR ray-traced shadows/reflections. Each item goes behind a config toggle, and the default stays faithful to the original.
 
 ---
 
@@ -283,3 +285,55 @@ NCAAFB14/
 3. **Media decode** (cellVdec/Adec/Dmux partial). Skip FMV and fall back on audio.
 4. **Frame-timing assumptions** block 60 fps later.
 5. ps3recomp is moving fast. Pin a commit and update it on purpose.
+
+## Renderer development, December 15, 2026
+
+- 0044 replaces unused mip-chain slots after menus fill the 32-entry cache. Both
+  2048x256 stadium targets bound four levels in the 0045 baseline and 0046 trial.
+- 0045 anchors relative controller events and captures to the first presented
+  frame reaching the draw threshold. The baseline anchored at flip 6409 and
+  the experimental run at 9029. Initial menu navigation still needs recovery
+  if a prompt changes. The same offsets can show different camera cuts.
+- 0046 records 1:1 local RGBA8 copies on the D3D12 draw queue when the live
+  callback declines them. The destination register is intact. The missed
+  dispatch came from selecting by an enable flag instead of the copy result.
+  All 15 experimental frames passed first-region, full-image and reader checks.
+  The full series applied on a clean export of de4f0903. All 26 changed
+  runtime files matched the applied toolkit after line-ending normalization.
+- See [renderer handoff](docs/renderer-handoff.md) for evidence, commands,
+  capture limitations, and comparison results. Outstanding work includes
+  persistent crowd history, exposure, reproducible night lighting and menu
+  startup stability. Keep experimental patches separate from the automatic
+  series until validated.
+- 0047 and 0048 fix the pink shoulders and the corrupt field texture. 0049 fixes
+  torn sleeves and white shoes, 0050 the score bar's divider. 0051 adds captures on
+  demand and a frame log. All were checked in gameplay. The full series of 51 was
+  verified on the pinned commit.
+
+## Unified roadmap (2026-12-15)
+
+Order: correctness, speed, scalability, then enhancements. This replaces the Phase 7 order above.
+Only stage 1 is built. Stadium frames run at 13-24 FPS today.
+
+| Stage | Goal | Plan | Done when |
+|--:|---|---|---|
+| 1 | Field texture and uniforms correct | [Renderer handoff](docs/renderer-handoff.md) | **Done.** Crowd history, exposure and night lighting stay open |
+| 2 | Know where the time goes | [Performance baseline](docs/performance-baseline.md) | **Done**, except GPU time per pass and guest thread time (item M0) |
+| 3 | Stable 30 FPS, the game's own gameplay rate | [60 FPS roadmap](docs/60fps-roadmap.md), M0 to T3 | Every scenario at 30, 1% low at least 27 |
+| 4 | Stable 60 FPS | [60 FPS roadmap](docs/60fps-roadmap.md), A1 to T4 | 16.7 ms in play, and gameplay timing proven unchanged |
+| 5 | Settings, window modes, first enhancements | [Settings design](docs/graphics-settings-design.md), [modern graphics](docs/modern-graphics-roadmap.md) wave 1 | *Original PS3* preset identical to no settings at all |
+| 6 | Internal resolution to 4K | [Resolution scaling](docs/resolution-scaling-roadmap.md) | Full game at 2x and 3x with no new defect |
+| 7 | Above 60 FPS | [Uncapped FPS](docs/uncapped-fps-roadmap.md) | Extra frames drawn between fixed simulation steps |
+| 8 | Depth, UI split, temporal features | [Modern graphics](docs/modern-graphics-roadmap.md) waves 2-4 | Per feature |
+
+```
+1 correct --> 2 measured --> 3 stable 30 --> 4 stable 60 --> 7 above 60 --+
+                  |                                                       |
+                  +--> 5 settings --> 6 resolution ------------------> 8 temporal upscaling
+```
+
+Stages 5 and 6 do not need stage 4: the GPU has spare time today. They must not delay stage 3.
+
+**Next five tasks:** M0 GPU timestamps and guest timing; Q1 batched vertex conversion (38% of the graphics
+thread); Q2 program lookup caching; Q3 descriptor reuse; T1-T3 vblank and frame wait. The last is
+needed before rendering gets faster: the runtime skips the wait that holds gameplay to 30 FPS.

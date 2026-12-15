@@ -1,0 +1,154 @@
+# Performance baseline, 2026-12-15
+
+Native 1280x720, patches 0001-0051, no RenderDoc and no captures. In the stadium the game presents
+**13-24 FPS (median 17.4)**. The limit is one CPU thread, the one that turns the game's GPU commands
+into D3D12 work. The graphics card is mostly idle.
+
+## Test system and build
+
+| | |
+|---|---|
+| CPU | Ryzen 9 9900X, 12 cores, 24 threads |
+| GPU | GeForce RTX 4070, 12 GB, driver 32.0.16.1088 |
+| OS | Windows 11 Home 10.0.26300, *Balanced* power plan |
+| Display | 1920x1080 at 74 Hz |
+| Build | Runtime `-O2 -msse4.1`; generated PPU code `/O2 /Ob1`; `/OPT:REF /OPT:ICF`; no LTO, no PGO |
+| Game | BLUS31159 v1.02, exhibition, Tennessee at Alabama |
+| Run | `PS3_VERBOSE=0`, `PS3_STDIO_UNBUFFERED=0`, VSync on, warm shader cache, `FRAME_LOG` on |
+
+## Results by scenario
+
+Frame times come from `FRAME_LOG`, one line per presented frame. *Render* is the time in `render_frame`
+(recording and submitting D3D12 work), which is part of the frame. CPU is in cores. GPU and clock
+figures are one-second samples.
+
+| Scenario | Sec | Avg FPS | Median FPS | 1% low | p50 ms | p95 ms | p99 ms | Max ms | Render ms | Draws | CPU cores | GPU 3D % | GPU MHz |
+|---|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|
+| Main menu | 20 | 65.0 | 64.7 | 49.0 | 15.5 | 17.2 | 18.0 | 34 | 2.9 | 514 | 7.6 | 18 | 446 |
+| Team selection | 40 | 64.7 | 65.2 | 38.2 | 15.3 | 17.8 | 18.9 | 33 | 3.5 | 278 | 7.3 | 18 | 284 |
+| Pre-game cut scenes | 26 | 22.1 | 23.1 | 8.7 | 43.3 | 58.7 | 89.1 | 124 | 8.0 | 1245 | 9.0 | 33 | 1891 |
+| Stadium flyover | 10 | 15.5 | 14.5 | 13.0 | 69.0 | 73.2 | 75.9 | 77 | 14.0 | 2564 | 9.0 | 36 | 2072 |
+| Coin toss | 6 | 24.0 | 24.3 | 11.7 | 41.2 | 44.4 | 47.3 | 86 | 7.1 | 1024 | 9.1 | 35 | 1950 |
+| Kickoff return | 7 | 15.5 | 18.0 | 5.1 | 55.4 | 100.6 | 110.2 | 198 | 14.5 | 2355 | 9.0 | 31 | 1603 |
+| Play selection, stadium-wide camera | 21 | 13.6 | 13.6 | 10.9 | 73.6 | 80.3 | 87.9 | 94 | 16.8 | 3215 | 9.0 | 35 | 1774 |
+| Pre-snap | 16 | 18.2 | 18.4 | 11.7 | 54.4 | 60.0 | 63.5 | 106 | 12.8 | 2215 | 9.1 | 34 | 1700 |
+| Live play | 9 | 18.1 | 18.3 | 15.7 | 54.8 | 59.7 | 63.3 | 64 | 13.1 | 2266 | 9.1 | 29 | 1286 |
+| Tackle | 3 | 17.5 | 18.0 | 8.4 | 55.4 | 64.3 | 119.1 | 119 | 13.4 | 2315 | 9.1 | 29 | 785 |
+| After the play | 6 | 18.1 | 18.3 | 12.4 | 54.6 | 67.0 | 79.7 | 80 | 11.2 | 1880 | 9.1 | 35 | 855 |
+| Pause menu in the stadium | 22 | 13.3 | 13.2 | 7.6 | 75.8 | 84.9 | 97.7 | 148 | 17.0 | 3325 | 9.0 | 34 | 1177 |
+| Instant replay | 20 | 16.7 | 17.1 | 9.6 | 58.3 | 67.5 | 83.5 | 116 | 13.2 | 2196 | 9.0 | 36 | 1566 |
+
+The short scenarios hold few frames (the tackle about 50), so their 1% lows are one or two frames. A 0.1%
+low needs at least 1,000 frames: main menu 29.4, team selection 30.1, all stadium frames together 6.0.
+
+**All 3,467 frames from the flyover on:** average 16.9, median 17.4, 1% low 9.0, 0.1% low 6.0.
+
+| Frame time | Frames | Share |
+|---|--:|--:|
+| Under 33.4 ms | 2 | 0.1% |
+| 33.4-50 ms | 696 | 20.1% |
+| 50-66.7 ms | 1,684 | 48.6% |
+| 66.7-100 ms | 1,060 | 30.6% |
+| Over 100 ms | 25 | 0.7% |
+
+No stadium frame meets the 16.67 ms target. A live play needs to be 3.3 times faster, and the
+stadium-wide camera 4.4 times.
+
+### Memory, power and stalls
+
+- Peak working set 2,616 MB, private memory 1,582 MB, process VRAM 366 MB. About 45 threads.
+- About 25 W GPU board power in the stadium.
+- **Shader compiles:** 40 frames compiled something, 188 compiles and 121 ms in all with a warm cache. The
+  worst two frames spent 48 and 42 ms compiling. An earlier run had one frame with 407 ms. A cold cache was not measured.
+- **Loading:** 15-20 s from *Start Game* to the team ratings screen. The worst hitches are there: 411 ms in
+  this run, up to 1,305 ms with verbose logging.
+- **Logging:** `PS3_VERBOSE=0` barely changes the median, but the worst hitches shrink. Verbose runs write
+  about 3,000 lines a second.
+
+## Where a stadium frame goes
+
+A separate run with the built-in counters on (`PERF`, `VTX_STATS`, `GCM_PASS_STATS`, `WAIT_STATS`,
+`D3D12_VSYNC=0`) averaged 15.5 FPS, 64.5 ms per frame, over 5,728 stadium frames. The counters cost a
+little, so read these as proportions.
+
+| Graphics thread, per frame | ms | Share |
+|---|--:|--:|
+| Expanding and copying indexed vertices (`d3d12_draw_indexed`) | 24.6 | 38% |
+| `render_frame` (recording, submitting, 1.6 ms waiting for the GPU) | 14.6 | 23% |
+| Other FIFO work: methods, state, shader and texture lookup, non-indexed draws | 21.7 | 34% |
+| Outside the FIFO (ticks, presenting, message pump) | 3.6 | 5% |
+| **Total** | **64.5** | |
+
+The thread is inside the FIFO processor 94% of the time. Each second it reads 23 million indices, converts
+10.4 million vertices and writes 23 million, at 256 bytes each when all attributes are used. About 9 ms of
+`render_frame` prepares the draws: 6.6 ms for texture descriptors and 2.3 ms for pipeline lookups.
+Presenting costs 0.2 ms.
+
+Frame time follows the number of draws: about 26 ms + 15 us per draw (r = 0.84).
+
+### Sampled functions
+
+`tools/sample_native.py`, during play:
+
+| Thread | Load | Where |
+|---|---|---|
+| Graphics / FIFO | ~100% of a core | `rsx_fetch_attrib` 40%, `d3d12_draw_indexed` 11%, `vp_get_vs` 7%, `gcm_rsx_process_fifo_unlocked` 5%, `rsx_fp_code_hash` 4%, `strchr` 4%, `rsx_process_method` 3%, `render_frame` 3%, `vp_tex_chain_csum` 2% |
+| Six SPU threads | ~100% of a core each | Mostly polling for work: `job_util_job_memcpy_spu_func_0003F920/F958`, slim reader/writer locks |
+| PPU thread A | ~100% of a core | `ppu_stdcx64` 19-26%, `func_005C5D90` |
+| PPU thread B | Spinning | Short sleeps (`ZwDelayExecution`) |
+
+Nothing calls `strchr` per draw in the renderer's source, so that name may be a neighbouring C-library
+routine. Find its caller before acting on it.
+
+### GPU
+
+The GPU's own frame time was not measured directly. Two facts bound it: the CPU waits for it 1.6 ms per
+frame, and 34% load over a 55 ms frame is roughly 19 ms *at reduced clocks* (the card idles between 600 and
+2,100 MHz because it has little to do). It is not the limit today. Whether it fits in 16.67 ms at full clock
+needs timestamp queries, which is the first task in [60fps-roadmap.md](60fps-roadmap.md).
+
+## Timing and simulation
+
+What the game does, read from its code and its memory while it ran:
+
+- Each frame ends with two GPU commands: wait until a label reaches 0, then set it to the *swap
+  interval*. The game's vblank handler (`func_00F3361C`) counts that label down.
+- The interval is set by `func_00F32B90` and stored at `+0x13AC` in the renderer's device object. In the stadium it is
+  **2 on every frame: the game is designed to run gameplay at 30 FPS.** The menus run at about 60.
+- **Our runtime skips the wait.** `GCM_SEMA_ACQUIRE` is off by default in `cellGcmSys.c`. Forcing the interval to
+  1 or to 8 in memory changed nothing at 18 FPS. Nothing will hold gameplay to 30 once rendering is faster.
+- The vblank tick is every 16 ms (62.5 Hz), not 59.94 Hz, from a clock with ~15.6 ms resolution. Menus ran
+  at 64.7-65.2; that small difference is unexplained.
+- Vblank ticks and FIFO work share a thread, and pending ticks are one bit. If a pass takes 70 ms, the
+  ticks it delayed reach the game as one.
+
+Does the simulation follow the frame rate? The on-screen clocks were timed against real time:
+
+| State | FPS during the test | Real seconds per tick |
+|---|--:|--:|
+| Waiting for the snap | 15.2-18.9 | 0.91-1.12 by test, about 1.00 overall |
+| Play-call screen | 12.5-18.4 | 1.43-1.56 |
+
+At 18 FPS a simulation that advanced one 1/30 s step per frame would run at 0.6 speed. It does not. The
+slower play-call clock shows at the same FPS as a correct one, so it belongs to that screen, probably by design.
+So the clocks follow real time below 30 FPS.
+
+Not tested: anything above 30 FPS, and player movement, physics, animation, AI or cut scenes separately.
+Audio has its own real-time clock (187.5 blocks per second) and the guest timebase comes from the
+host's performance counter, so neither depends on frames.
+
+## Reproducing this
+
+1. Build with `tools/build_game.bat`.
+2. Set `PS3_VERBOSE=0`, `PS3_STDIO_UNBUFFERED=0`, `FRAME_LOG=<csv>` and `PAD_FILE=<file>`, then `tools/run_game.bat`.
+3. Note `time,name` at the start of each scene in a marks file (QPC milliseconds, as in the log).
+4. `python tools/frame_stats.py <csv> --marks <marks>`; `python tools/sample_native.py` for functions.
+
+Raw CSVs, profiles, scenario script and clock tests: `build/evidence-2026-12-15/perf/` (local only).
+
+## Limits of this baseline
+
+- One PC, one stadium, one matchup, one session per table. Differences under about 10% are not meaningful.
+- A frame includes the counters' own cost in the second run.
+- An early run once dropped to 6-47 FPS in the menus. It did not recur in later runs; the cause is unknown.
+- Not measured: cold shader cache, full games, other stadiums, weather, night games, dynasty mode.
