@@ -1,5 +1,5 @@
 {
- "_doc": "Reference scenes for scoreboard.ps1 (docs/road-to-good.md section 4). Scenes on one route share one game run (RSX_CAP_KEY_AT takes a list). route.pad = PAD_SCRIPT 'time:buttonmask,...' (0x8 START, 0x20 RIGHT, 0x4000 CROSS); clock 'flips' sets PAD_CLOCK=flips so times count guest flips (deterministic however slow the run is), otherwise seconds. scene at = flip (or frame) of its first F12 capture; every/count = further captures, of which the first with a non-black backbuffer is scored (cutscene windows drift a few hundred flips with load time, and some captures land on a black transition). route secs = wall-clock limit for the run. The exhibition opponent is random (Tennessee, Auburn, Florida, Ole Miss seen); RPCS3 replays our own frame, so the diff is still like for like. Routes recorded on official v1.02 EBOOT.ELF (sha1 cd09c327) with the CFBR disc/game folders; re-record them if the pinned executable or the data changes. With clock 'flips' the captures count flips too (RSX_CAP_KEY_CLOCK=flips, patch 0031): under RenderDoc only ~70% of rendered frames are flipped, so frame-counted captures drifted thousands of frames away from a flip-timed route. The Cross that leaves the team-ratings screen is at flip 18000 (the screen waits for it; a press while it still says LOADING is dropped). Offsets after that Cross: player close-ups +150..+750, stadium shots ~+250 and ~+1350, coin toss +2000..+8000. Under RenderDoc the game flips ~28 times a second. After the toss screen (Cross 21500 picks the first option) Cross 23000 picks the kick-return play and Cross 24500 the first offensive play, which leaves the pre-snap view on screen until a snap.",
+ "_doc": "Reference scenes for scoreboard.ps1 (docs/road-to-good.md section 4). Scenes on one route share one game run (RSX_CAP_KEY_AT takes a list). route.pad = PAD_SCRIPT 'time:buttonmask,...' (0x8 START, 0x20 RIGHT, 0x4000 CROSS); clock 'flips' sets PAD_CLOCK=flips so times count guest flips (deterministic however slow the run is), otherwise seconds. scene at = flip (or frame) of its first F12 capture; every/count = further captures, of which the first with a non-black backbuffer is scored (cutscene windows drift a few hundred flips with load time, and some captures land on a black transition). route secs = wall-clock limit for the run. The exhibition opponent is random (Tennessee, Auburn, Florida, Ole Miss seen); RPCS3 replays our own frame, so the diff is still like for like. Routes recorded on official v1.02 EBOOT.ELF (sha1 cd09c327) with the CFBR disc/game folders; re-record them if the pinned executable or the data changes. With clock 'flips' the captures count flips too (RSX_CAP_KEY_CLOCK=flips, patch 0031): under RenderDoc only ~70% of rendered frames are flipped, so frame-counted captures drifted thousands of frames away from a flip-timed route. On game routes patch 0045 counts captures and +pad events from the first presented frame meeting anchorDraws. Cross at +600 leaves ratings.",
  "routes": {
   "menu": {
    "clock": "flips",
@@ -8,8 +8,8 @@
   },
   "game": {
    "clock": "flips",
-   "pad": "720:8,1200:8,1680:8,3000:8,3600:8,4200:8,5100:16384,5700:32,6120:16384,7800:16384,9000:16384,10200:16384,18000:16384,21500:16384,23000:16384,24500:16384",
-   "secs": 1400
+   "pad": "720:8,1200:8,1680:8,3000:8,3600:8,4200:8,5100:16384,5700:32,6120:16384,7800:16384,9000:16384,10200:16384,+600:16384,+4100:16384,+5600:16384,+7100:16384",
+   "anchorDraws": 1200, "secs": 1800
   },
   "drill": {
    "pad": "32:8,40:8,48:8,70:8,80:8,90:8,105:16384,115:16384,125:16384,135:16384,145:16384,155:16384,165:16384,175:16384,185:16384,195:16384,205:16384,215:16384,225:16384,235:16384,245:16384,255:16384,265:16384,275:16384,285:16384,295:16384",
@@ -35,17 +35,17 @@
   },
   {
    "id": "S3",
-   "name": "presnap",
+   "name": "play_selection",
    "route": "game",
-   "at": 24800,
+   "at": 7400,
    "every": 150,
-   "count": 5
+   "count": 3
   },
   {
    "id": "S4",
    "name": "flyover",
    "route": "game",
-   "at": 18150,
+   "at": 750,
    "every": 100,
    "count": 8
   },
@@ -53,7 +53,7 @@
    "id": "S5",
    "name": "cointoss",
    "route": "game",
-   "at": 20300,
+   "at": 2900,
    "every": 300,
    "count": 4
   },

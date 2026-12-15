@@ -78,6 +78,26 @@ def main():
                                % (i1 + k, a['rt'], a['w'], a['h'], len(a['n']), j1 + k, b['w'], b['h'], len(b['n']), first))
     results = []
     if rdc_mode:
+        # One of our passes with no RPCS3 counterpart (the depth->colour copy our
+        # backend makes before a draw samples depth as ARGB) next to a pass of the
+        # same shape is ambiguous: the matcher may pair RPCS3's pass with either.
+        # Where a paired pass has an unpaired neighbour of the same shape, keep
+        # whichever of the two resembles RPCS3's image.
+        cache = {}
+        def cost(i, j):
+            if (i, j) not in cache:
+                b = load(os.path.join(x_dir, B[j]['png']))
+                cache[(i, j)] = float(np.abs(load(os.path.join(ours_dir, A[i]['png']), (b.shape[1], b.shape[0])) - b).mean())
+            return cache[(i, j)]
+        for i, j in sorted(pair.items()):
+            if pair.get(i) != j or not A[i].get('png') or not B[j].get('png'): continue
+            for k in (i - 1, i + 1):
+                if k < 0 or k >= len(A) or k in pair or sig(A[k]) != sig(A[i]) or not A[k].get('png'): continue
+                if cost(k, j) < cost(i, j):
+                    rep.append('   ours pass %d pairs with rpcs3 pass %d by image (%.2f vs %.2f); ours pass %d is ours only'
+                               % (k, j, cost(k, j), cost(i, j), i))
+                    del pair[i]; pair[k] = j
+                    break
         for i, j in sorted(pair.items()):
             if not A[i].get('png') or not B[j].get('png'): continue
             a = load(os.path.join(ours_dir, A[i]['png'])); b = load(os.path.join(x_dir, B[j]['png']), (a.shape[1], a.shape[0]))

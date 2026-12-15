@@ -1,0 +1,80 @@
+diff --git a/libs/input/cellPad.c b/libs/input/cellPad.c
+index 9e9d8be4..3687a402 100644
+--- a/libs/input/cellPad.c
++++ b/libs/input/cellPad.c
+@@ -1038,7 +1038,7 @@ skip_inject: ;
+      * LEFT 0x0080, RIGHT 0x0020, CROSS 0x4000, CIRCLE 0x2000, TRIANGLE 0x1000.
+      * Legit input simulation on the same footing as PAD_AUTOPRESS/PAD_STICK. */
+     { static int s_sc = -1;
+-      static struct { double t; unsigned mask; } ev[256]; static int n_ev = 0;
++      static struct { double t; unsigned mask; int rel; } ev[256]; static int n_ev = 0;
+       static unsigned long long t0 = 0;   /* not ULONGLONG: this builds on POSIX too */
+       if (s_sc < 0) {
+           s_sc = 0;
+@@ -1047,6 +1047,10 @@ skip_inject: ;
+               s_sc = 1; t0 = GetTickCount64();
+               const char* p = e;
+               while (*p && n_ev < 256) {
++                  /* "+t:mask": t counts from the flip RSX_CAP_KEY_AFTER anchors on
++                   * (RSX_CAP_ANCHOR_FLIP, set by the D3D12 backend), not from boot,
++                   * so a route survives a load that takes longer than recorded. */
++                  ev[n_ev].rel = *p == '+'; if (*p == '+') p++;
+                   double t = strtod(p, (char**)&p);
+                   if (*p == ':') p++;
+                   unsigned m = (unsigned)strtoul(p, (char**)&p, 0);
+@@ -1066,15 +1070,18 @@ skip_inject: ;
+            * hold it for a fixed number of polls, which is what a real press
+            * looks like regardless of poll rate. */
+           static int fired[256], held[256];
++          static double anchor = -1;
++          if (anchor < 0) { const char* a = getenv("RSX_CAP_ANCHOR_FLIP"); if (a) anchor = atof(a); }
+           for (int i = 0; i < n_ev; i++) {
+-              if (!fired[i] && now >= ev[i].t) { fired[i] = 1; held[i] = 40; }
++              if (ev[i].rel && anchor < 0) continue;
++              if (!fired[i] && now >= ev[i].t + (ev[i].rel ? anchor : 0)) { fired[i] = 1; held[i] = 40; }
+               if (held[i] > 0) {
+                   held[i]--;
+                   data->button[CELL_PAD_BTN_OFFSET_DIGITAL1] |= (u16)(ev[i].mask & 0xFF);
+                   data->button[CELL_PAD_BTN_OFFSET_DIGITAL2] |= (u16)((ev[i].mask >> 8) & 0xFF);
+                   static int said[256];
+                   if (!said[i]) { said[i] = 1;
+-                      printf("[cellPad] PAD_SCRIPT t=%.1fs press 0x%04X\n", ev[i].t, ev[i].mask); }
++                      printf("[cellPad] PAD_SCRIPT t=%s%.1fs press 0x%04X\n", ev[i].rel ? "+" : "", ev[i].t, ev[i].mask); }
+               }
+           }
+       } }
+diff --git a/libs/video/rsx_d3d12_backend.c b/libs/video/rsx_d3d12_backend.c
+index a1139df4..f8f4264c 100644
+--- a/libs/video/rsx_d3d12_backend.c
++++ b/libs/video/rsx_d3d12_backend.c
+@@ -7526,7 +7537,29 @@ skip_dump_consider: ;
+             static int fclk = -1;
+             if (fclk < 0) { const char* e = getenv("RSX_CAP_KEY_CLOCK"); fclk = e && !strcmp(e, "flips"); }
+             u32 now = fclk ? cellGcm_flip_request_count() : s_d3d.frame_count;
+-            if (at && state == 0 && now >= at) { state = 1; at = i_at < n_at ? at_list[i_at++] : every ? now + every : 0; } }
++            if (at && state == 0 && now >= at) { state = 1; at = i_at < n_at ? at_list[i_at++] : every ? now + every : 0; }
++            /* RSX_CAP_KEY_AFTER=<min_draws>:<a>,<b>,...: press it at a, b, ... (same clock)
++             * after the first presented frame with at least min_draws draws. Load time
++             * varies run to run, so a fixed schedule missed NCAA 14's stadium flyover;
++             * its menus draw a few dozen times a frame, the stadium ~2000 (the stadium is
++             * drawn, unseen, from the moment the team-ratings screen can be left). */
++            { static int pa = 0, n_af = 0, i_af = 0; static u32 amin = 0, alist[32], fdraws = 0, abase = 0;
++              if (!pa) { pa = 1; const char* e = getenv("RSX_CAP_KEY_AFTER");
++                  if (e) { amin = (u32)strtoul(e, (char**)&e, 10); if (*e == ':') e++;
++                      for (const char* q = e; *q && n_af < 32; ) { alist[n_af++] = (u32)strtoul(q, (char**)&q, 10); while (*q == ',' || *q == ' ') q++; } } }
++              if (amin) {
++                  fdraws += (u32)s_dbg_last_draws;
++                  if (disp) {
++                      if (!abase && fdraws >= amin) {
++                          abase = now ? now : 1;
++                          fprintf(stderr, "[RSXCAP] KEY_AFTER: frame with %u draws at %u; captures follow%c", fdraws, now, 10);
++                          /* PAD_SCRIPT "+t:mask" events count from here too (cellPad.c). */
++                          { char v[16]; snprintf(v, sizeof v, "%u", abase); _putenv_s("RSX_CAP_ANCHOR_FLIP", v); }
++                      }
++                      fdraws = 0;
++                  }
++                  if (abase && i_af < n_af && state == 0 && now >= abase + alist[i_af]) { state = 1; i_af++; }
++              } } }
+           if (state == 1 && disp) {            /* current frame ends here */
+               const char* base = getenv("RSX_CAP_DIR");
+               if (!base || !*base) base = "rsxcap";

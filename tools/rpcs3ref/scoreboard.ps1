@@ -35,20 +35,27 @@ if ($Build) {
 
 function Invoke-Ours($route, [uint32[]]$at, $dir) {
     # One game run for every scene on this route: F12 at each flip (or frame) in $at.
-    $env:NCAA_NO_SDL = '1'; $env:PAD_SCRIPT = $route.pad; $env:RSX_CAP_KEY_AT = ($at -join ',')
+    $env:NCAA_NO_SDL = '1'; $env:PAD_SCRIPT = $route.pad
+    Remove-Item Env:RSX_CAP_KEY_AT, Env:RSX_CAP_KEY_AFTER, Env:RSX_CAP_ANCHOR_FLIP -EA SilentlyContinue
+    if ($route.anchorDraws) {
+        $env:RSX_CAP_KEY_AFTER = "$($route.anchorDraws):$($at -join ',')"
+    } else { $env:RSX_CAP_KEY_AT = ($at -join ',') }
     Remove-Item Env:RSX_CAP_KEY_EVERY, Env:RSX_CAP, Env:RSX_CAP_MIN_DRAWS, Env:PAD_CLOCK, Env:RSX_CAP_KEY_CLOCK -EA SilentlyContinue
     if ($route.clock -eq 'flips') { $env:PAD_CLOCK = 'flips'; $env:RSX_CAP_KEY_CLOCK = 'flips' }
     $count = $at.Count
     $env:RSX_CAP_RRC = '1'; $env:RSX_CAP_DIR = $dir
     $env:NCAA_LAUNCHER = "`"$rd\renderdoccmd.exe`" capture"
+    $buildDir = if ($env:NCAA_BUILD) { $env:NCAA_BUILD } else { Join-Path $root "build\game" }
+    $gameExe = [IO.Path]::GetFullPath((Join-Path $buildDir "ncaa14.exe"))
+    $before = @(Get-Process ncaa14 -EA SilentlyContinue | % Id)
     $p = Start-Process cmd.exe -ArgumentList '/c', "`"$root\tools\run_game.bat`"" -WorkingDirectory $root `
         -RedirectStandardOutput "$dir.out" -RedirectStandardError "$dir.err" -PassThru -WindowStyle Minimized
     # renderdoccmd starts the game and returns, so cmd.exe exits at once: wait on the game itself.
-    $before = @(Get-Process ncaa14 -EA SilentlyContinue | % Id)
+
     $started = Get-Date; $deadline = $started.AddSeconds($route.secs); $mine = @()
     while ((Get-Date) -lt $deadline) {
         Start-Sleep 5
-        $now = @(Get-Process ncaa14 -EA SilentlyContinue | ? { $before -notcontains $_.Id })
+        $now = @(Get-Process ncaa14 -EA SilentlyContinue | ? { $before -notcontains $_.Id -and $_.Path -eq $gameExe })
         if ($now) { $mine = @($mine + ($now | % Id) | Select -Unique) }
         elseif ($mine -or ((Get-Date) - $started).TotalSeconds -gt 60) { break }   # exited or never started
         $done = @(Get-ChildItem $dir -Directory -Filter 'frame_*' -EA SilentlyContinue | ? { Test-Path "$($_.FullName)\capture.rrc.written" }).Count
@@ -59,7 +66,7 @@ function Invoke-Ours($route, [uint32[]]$at, $dir) {
     Start-Sleep 15   # let RenderDoc finish writing the last .rdc
     $kids = $mine | % { Get-Process -Id $_ -EA SilentlyContinue }
     foreach ($k in $kids) { Stop-Process -Id $k.Id -Force -EA SilentlyContinue }
-    Remove-Item Env:NCAA_LAUNCHER, Env:RSX_CAP_RRC, Env:PAD_SCRIPT, Env:RSX_CAP_KEY_AT, Env:RSX_CAP_KEY_EVERY, Env:PAD_CLOCK, Env:RSX_CAP_KEY_CLOCK -EA SilentlyContinue
+    Remove-Item Env:NCAA_LAUNCHER, Env:RSX_CAP_RRC, Env:PAD_SCRIPT, Env:RSX_CAP_KEY_AT, Env:RSX_CAP_KEY_AFTER, Env:RSX_CAP_KEY_EVERY, Env:PAD_CLOCK, Env:RSX_CAP_KEY_CLOCK -EA SilentlyContinue
 }
 
 function Invoke-Replay($frame, $out) {

@@ -1,0 +1,45 @@
+diff --git a/libs/video/rsx_d3d12_backend.c b/libs/video/rsx_d3d12_backend.c
+index a1139df4..f8f4264c 100644
+--- a/libs/video/rsx_d3d12_backend.c
++++ b/libs/video/rsx_d3d12_backend.c
+@@ -5138,6 +5138,7 @@ typedef struct {
+     ID3D12Resource* res; u32 off, w, h, dxgi, levels;
+     int lv[13]; ID3D12Resource* lvres[13];
+     u64 seq; D3D12_RESOURCE_STATES st;
++    u32 used_flip;   /* last guest flip that bound it (eviction) */
+ } MipChain;
+ static MipChain s_mipch[MIPCHAIN_MAX];
+ static u64 s_rt_wseq[MAX_OFF_RTS];   /* write sequence of the last draw or clear into each target */
+@@ -5172,8 +5173,17 @@ static int mip_chain_bind(const D3D12DrawRecord* dr, int u, int rt0)
+         if (!m->res) { if (fr < 0) fr = i; continue; }
+         if (m->off == r0->off && m->w == r0->w && m->h == r0->h && m->dxgi == r0->dxgi && m->levels == n) { c = i; break; }
+     }
+-    if (c < 0) {
++    if (c < 0 && fr < 0) {
++        /* Full: NCAA 14's menus build dozens of mipmapped logo targets before the
++         * stadium's crowd atlas is ever sampled. Reuse the chain bound longest ago,
++         * never one bound this flip (a batch already recorded may sample it). */
++        for (int i = 0; i < MIPCHAIN_MAX; i++)
++            if (s_mipch[i].used_flip != fc && (fr < 0 || fc - s_mipch[i].used_flip > fc - s_mipch[fr].used_flip)) fr = i;
+         if (fr < 0) return -1;
++        wait_for_gpu();   /* an earlier frame in flight may still read it */
++        s_mipch[fr].res->lpVtbl->Release(s_mipch[fr].res); s_mipch[fr].res = NULL;
++    }
++    if (c < 0) {
+         MipChain* m = &s_mipch[fr];
+         D3D12_RESOURCE_DESC td; r0->res->lpVtbl->GetDesc(r0->res, &td);
+         td.MipLevels = (UINT16)n; td.Flags = D3D12_RESOURCE_FLAG_NONE;
+@@ -5185,11 +5195,12 @@ static int mip_chain_bind(const D3D12DrawRecord* dr, int u, int rt0)
+         m->st = D3D12_RESOURCE_STATE_COPY_DEST; m->seq = 0;
+         memset(m->lvres, 0, sizeof m->lvres);
+         c = fr;
+-        { static int nl = 0; if (PS3_LOG_FIRST(nl, 16))
++        { static int nl = 0; if (PS3_LOG_FIRST(nl, 64))
+             fprintf(stderr, "[MIPCHAIN] 0x%08X %ux%u pitch=%u: %u of %u levels are render targets%c",
+                     r0->off, r0->w, r0->h, pitch, n, mips, 10); }
+     }
+     memcpy(s_mipch[c].lv, lv, sizeof(int) * n);
++    s_mipch[c].used_flip = fc;
+     return c;
+ }
+ 

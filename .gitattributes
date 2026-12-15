@@ -1,0 +1,2 @@
+# git apply needs the patches byte for byte: autocrlf rewrote some to CRLF and the series stopped applying.
+*.patch -text

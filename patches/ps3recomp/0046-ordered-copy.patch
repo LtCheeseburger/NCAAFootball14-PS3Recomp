@@ -1,0 +1,191 @@
+--- a/libs/video/cellGcmSys.c
++++ b/libs/video/cellGcmSys.c
+@@ -1335,6 +1335,7 @@
+ 
+ static void nv3089_blit(void)
+ {
++    int live_copy = 0;
+     u32 out_w = s_nv3089.out_sz & 0xFFFF, out_h = s_nv3089.out_sz >> 16;
+     u32 out_x = s_nv3089.out_pt & 0xFFFF, out_y = s_nv3089.out_pt >> 16;
+     u32 in_pitch = s_nv3089.in_fmt & 0xFFFF;
+@@ -1364,7 +1365,7 @@
+         const u32 u0 = (s_nv3089.in_uv & 0xFFFF) >> 4, v0 = (s_nv3089.in_uv >> 16) >> 4;
+         const int sl = (s_nv3089.src_dma != 0xFEED0001u);
+         const int dl = (s_gcm2d.dst_dma  != 0xFEED0001u);
+-        rsx_live_draw_blit(sl ? 0u : 1u, s_nv3089.in_off + v0 * in_pitch + u0 * 4u, in_pitch,
++        live_copy = rsx_live_draw_blit(sl ? 0u : 1u, s_nv3089.in_off + v0 * in_pitch + u0 * 4u, in_pitch,
+                            dl ? 0u : 1u, s_gcm2d.dst_offset + (s_nv3089.out_pt >> 16) * dst_pitch
+                                          + (s_nv3089.out_pt & 0xFFFF) * 4u, dst_pitch,
+                            out_w, out_h);
+@@ -1568,6 +1569,26 @@
+         const u32 x1 = (out_x + out_w < cx1) ? out_x + out_w : cx1;
+         const u32 y1 = (out_y + out_h < cy1) ? out_y + out_h : cy1;
+         nv3089_engine_wrote(dst_pitch, x0, y0, x1, y1);
++#ifdef _WIN32
++        /* Local surface to local surface, unscaled: the D3D12 backend repeats
++         * the copy between its render targets (rsx_d3d12_blit_rt). */
++        if (src_local && dst_local && x1 > x0 && y1 > y0 && live_copy != 1 &&
++            f == 3 && s_gcm2d.color_fmt == 10 && s_nv3089.op == 3 &&
++            s_nv3089.ds_dx == 0x100000u && s_nv3089.dt_dy == 0x100000u) {
++            extern void rsx_d3d12_blit_rt(u32, u32, u32, u32, u32, u32);
++            const u32 sx0 = (u32)(nv3089_origin(u0) >> 20) + (x0 - out_x);
++            const u32 sy0 = (u32)(nv3089_origin(v0) >> 20) + (y0 - out_y);
++            static int trace = -1, logs;
++            if (trace < 0) trace = getenv("RT_BLIT_DBG") != NULL;
++            if (trace && s_nv3089.in_off != s_gcm2d.dst_offset && logs < 48 && ++logs)
++                fprintf(stderr, "[transfer] live=%d result=%d dma=%08x/%08x raw=%08x/%08x ea=%08x/%08x fmt=%x/%x op=%x pitch=%u/%u size=%ux%u uv=%x%c",
++                        rsx_live_draw_enabled(), live_copy, s_nv3089.src_dma, s_gcm2d.dst_dma,
++                        s_nv3089.in_off, s_gcm2d.dst_offset, src, dst, f, s_gcm2d.color_fmt,
++                        s_nv3089.op, in_pitch, dst_pitch, out_w, out_h, s_nv3089.in_uv, 10);
++            rsx_d3d12_blit_rt(s_nv3089.in_off + sy0 * in_pitch + sx0 * 4u, in_pitch,
++                              s_gcm2d.dst_offset + y0 * dst_pitch + x0 * 4u, dst_pitch, x1 - x0, y1 - y0);
++        }
++#endif
+     }
+     { static int _n = 0; static int cap = -1;
+       if (cap < 0) { const char* e = getenv("NV3089_DBG"); cap = e ? atoi(e) : 0; }
+@@ -3253,8 +3274,21 @@
+                     cellGcmSetFlipCommand(vm_read32(dea) & 7u);
+                 } else if (subch == 0 || (subch == 1 && !s1_2d)) {
+                     gcm_3d_method(&s_state, m, vm_read32(dea), legacy_state_live);
+-                } else
+-                    gcm_2d_method(subch, m, vm_read32(dea));
++                } else {
++                    static u32 objects[8];
++                    static int trace = -1;
++                    static unsigned logs;
++                    const u32 arg = vm_read32(dea), before = s_gcm2d.dst_offset, in = s_nv3089.in_off;
++                    if (!m) objects[subch] = arg;
++                    gcm_2d_method(subch, m, arg);
++                    if (trace < 0) trace = getenv("RT_BLIT_DBG") != NULL;
++                    if (trace && s_nv3089.in_off && logs < 256 && ((subch >= 6 && m >= 0x400 && m <= 0x40c) ||
++                        ((subch == 2 || subch == 3) && m == 0x30c))) {
++                        logs++;
++                        fprintf(stderr, "[fifo] word=%08x sc=%u obj=%08x m=%04x arg=%08x src=%08x->%08x dst=%08x->%08x%c",
++                            w, subch, objects[subch], m, arg, in, s_nv3089.in_off, before, s_gcm2d.dst_offset, 10);
++                    }
++                }
+                 }
+             }
+             s_fifo_getoff += 4 + count * 4;
+--- a/libs/video/rsx_d3d12_backend.c
++++ b/libs/video/rsx_d3d12_backend.c
+@@ -5862,6 +5862,61 @@
+     return dr->cmask;
+ }
+ 
++/* Resolve slots at playback, after this batch's targets have been allocated.
++ * Copy at the FIFO draw boundary, on the same queue as producer and reader. */
++typedef struct { u32 at, src, sp, dst, dp, w, h; } PendingBlit;
++static PendingBlit pending_blits[MAX_DRAWS];
++static u32 blit_count;
++static int rt_holding(u32 raw, u32 pitch, u32 w, u32 h, u32* x, u32* y)
++{
++    int slot = -1;
++    for (int i = 0; i < MAX_OFF_RTS; i++) {
++        const OffRT* r = &s_d3d.off_rt[i];
++        if (!r->res || raw < r->off || r->dxgi != DXGI_FORMAT_R8G8B8A8_UNORM || pitch != r->w * 4u) continue;
++        const u32 delta = raw - r->off, xx = (delta % pitch) / 4u, yy = delta / pitch;
++        if ((delta & 3u) || xx + w > r->w || yy + h > r->h) continue;
++        if (slot < 0 || r->off > s_d3d.off_rt[slot].off) { slot = i; *x = xx; *y = yy; }
++    }
++    return slot;
++}
++void rsx_d3d12_blit_rt(u32 src_raw, u32 src_pitch, u32 dst_raw, u32 dst_pitch, u32 w, u32 h)
++{
++    static int on = -1;
++    if (on < 0) { const char* e = getenv("RT_BLIT"); on = !(e && e[0] == '0'); }
++    if (!on || !s_d3d.initialized || !w || !h) return;
++    if (blit_count >= MAX_DRAWS) return;
++    pending_blits[blit_count++] = (PendingBlit){s_d3d.draw_count, src_raw, src_pitch, dst_raw, dst_pitch, w, h};
++    s_d3d.merge_prev_draw = 0;
++}
++
++static void record_blit(const PendingBlit* copy)
++{
++    const u32 src_raw = copy->src, dst_raw = copy->dst, src_pitch = copy->sp, dst_pitch = copy->dp;
++    const u32 w = copy->w, h = copy->h;
++    u32 sx, sy, dx, dy;
++    const int s = rt_holding(src_raw, src_pitch, w, h, &sx, &sy);
++    const int d = s >= 0 ? rt_holding(dst_raw, dst_pitch, w, h, &dx, &dy) : -1;
++    { static int dbg = -1, nd = 0; if (dbg < 0) dbg = getenv("RT_BLIT_DBG") ? 1 : 0;
++      if (dbg && PS3_LOG_FIRST(nd, 40)) fprintf(stderr, "[RTBLIT-DBG] src=0x%08X/%u dst=0x%08X/%u %ux%u -> rt %d, %d%c", src_raw, src_pitch, dst_raw, dst_pitch, w, h, s, d, 10); }
++    if (s < 0 || d < 0 || s == d) return;
++    const D3D12_RESOURCE_STATES ss = s_d3d.off_rt[s].st, ds = s_d3d.off_rt[d].st;
++    off_rt_transition(s, D3D12_RESOURCE_STATE_COPY_SOURCE);
++    off_rt_transition(d, D3D12_RESOURCE_STATE_COPY_DEST);
++    D3D12_TEXTURE_COPY_LOCATION dl = {0}, sl = {0};
++    dl.pResource = s_d3d.off_rt[d].res; dl.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
++    sl.pResource = s_d3d.off_rt[s].res; sl.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
++    D3D12_BOX box = {sx, sy, 0, sx + w, sy + h, 1};
++    s_d3d.cmd_list->lpVtbl->CopyTextureRegion(s_d3d.cmd_list, &dl, dx, dy, 0, &sl, &box);
++    off_rt_transition(d, ds);
++    off_rt_transition(s, ss);
++    s_d3d.off_rt[d].gsnap_ok = 0;
++    rt_note_write(d);         /* a mip chain holding it copies it again */
++    rt_guest_snap(d);         /* the guest copy just rewrote its memory: ours, not an upload */
++    { static int n = 0; if (PS3_LOG_FIRST(n, 16))
++        fprintf(stderr, "[RTBLIT] 0x%08X (%u,%u) -> 0x%08X (%u,%u) %ux%u on the GPU%c",
++                s_d3d.off_rt[s].off, sx, sy, s_d3d.off_rt[d].off, dx, dy, w, h, 10); }
++}
++
+ static void render_frame(void)
+ {
+     double _rf0 = perf_on() ? perf_now() : 0.0;
+@@ -6647,7 +6702,10 @@
+             D3D12_CPU_DESCRIPTOR_HANDLE cur_dsv = dsv_handle;
+             double _rec0 = perf_on() ? perf_now() : 0.0;
+             int seen_small_vp = 0, captured = 0;
++            u32 next_blit = 0;
+             for (u32 d = 0; d < s_d3d.draw_count && d < MAX_DRAWS; d++) {
++                while (next_blit < blit_count && pending_blits[next_blit].at <= d)
++                    record_blit(&pending_blits[next_blit++]);
+                 const D3D12DrawRecord* dr = &s_d3d.draws[d];
+                 if (!dr->is_vp) continue;
+                 for (int _u = 0; _u < 16; _u++) {
+@@ -7037,6 +7095,7 @@
+                             dr->cull, dr->blend, 10); } }
+             }
+             if (perf_on()) s_perf_gpu += perf_now() - _rec0;   /* reuse: record time */
++            while (next_blit < blit_count) record_blit(&pending_blits[next_blit++]);
+             /* Leave the backbuffer bound for the dump/present epilogue. */
+             if (cur_rt >= 0) {
+                 s_d3d.cmd_list->lpVtbl->OMSetRenderTargets(s_d3d.cmd_list, 1, &rtv_handle, FALSE, &dsv_handle);
+@@ -7151,6 +7210,7 @@
+     s_d3d.vp_ib_offset = 0;
+     for (u32 _i = 0; _i < s_d3d.draw_count && _i < MAX_DRAWS; _i++) { s_d3d.draws[_i].indexed = 0; s_d3d.draws[_i].gpufetch = 0; s_d3d.draws[_i].fp_snap = 0; }
+     s_ix_run_valid = 0;
++    blit_count = 0;
+     s_d3d.draw_count = 0;
+     s_d3d.vp_parity ^= 1;  /* next frame's records go to the other half */
+ 
+@@ -7747,7 +7807,8 @@
+                     s_d3d.draw_count, (unsigned)(s_d3d.vp_vb_offset >> 10), 10);
+         for (u32 _i = 0; _i < s_d3d.draw_count && _i < MAX_DRAWS; _i++) { s_d3d.draws[_i].indexed = 0; s_d3d.draws[_i].gpufetch = 0; s_d3d.draws[_i].fp_snap = 0; }
+         s_ix_run_valid = 0;
+-        s_d3d.draw_count   = 0;
++        blit_count = 0;
++        s_d3d.draw_count = 0;
+         s_d3d.vb_offset    = 0;
+         s_d3d.vp_vb_offset = 0; s_gf_raw_off = 0; s_gf_rawgen++; s_fps_off = 0; s_fps_last = 0;
+         s_d3d.vp_ib_offset = 0;
+@@ -7890,7 +7951,8 @@
+     s_dbg_clears_since_present++;
+     for (u32 _i = 0; _i < s_d3d.draw_count && _i < MAX_DRAWS; _i++) { s_d3d.draws[_i].indexed = 0; s_d3d.draws[_i].gpufetch = 0; s_d3d.draws[_i].fp_snap = 0; }
+     s_ix_run_valid = 0;
+-    s_d3d.draw_count   = 0;
++    blit_count = 0;
++    s_d3d.draw_count = 0;
+     s_d3d.vb_offset    = 0;
+     s_d3d.vp_vb_offset = 0; s_gf_raw_off = 0; s_gf_rawgen++; s_fps_off = 0; s_fps_last = 0;
+     s_d3d.vp_ib_offset = 0;
+@@ -9631,7 +9693,8 @@
+     for (u32 _i = 0; _i < s_d3d.draw_count && _i < MAX_DRAWS; _i++) { s_d3d.draws[_i].indexed = 0; s_d3d.draws[_i].gpufetch = 0; s_d3d.draws[_i].fp_snap = 0; }
+     s_ix_run_valid = 0;
+     s_d3d.merge_prev_draw = 0;
+-    s_d3d.draw_count   = 0;
++    blit_count = 0;
++    s_d3d.draw_count = 0;
+     s_d3d.vb_offset    = 0;
+     s_d3d.vp_vb_offset = 0; s_gf_raw_off = 0; s_gf_rawgen++; s_fps_off = 0; s_fps_last = 0;
+     s_d3d.vp_ib_offset = 0;
