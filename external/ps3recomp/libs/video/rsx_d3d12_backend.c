@@ -5862,6 +5862,61 @@ static u32 dr_cmask(const D3D12DrawRecord* dr)
     return dr->cmask;
 }
 
+/* Resolve slots at playback, after this batch's targets have been allocated.
+ * Copy at the FIFO draw boundary, on the same queue as producer and reader. */
+typedef struct { u32 at, src, sp, dst, dp, w, h; } PendingBlit;
+static PendingBlit pending_blits[MAX_DRAWS];
+static u32 blit_count;
+static int rt_holding(u32 raw, u32 pitch, u32 w, u32 h, u32* x, u32* y)
+{
+    int slot = -1;
+    for (int i = 0; i < MAX_OFF_RTS; i++) {
+        const OffRT* r = &s_d3d.off_rt[i];
+        if (!r->res || raw < r->off || r->dxgi != DXGI_FORMAT_R8G8B8A8_UNORM || pitch != r->w * 4u) continue;
+        const u32 delta = raw - r->off, xx = (delta % pitch) / 4u, yy = delta / pitch;
+        if ((delta & 3u) || xx + w > r->w || yy + h > r->h) continue;
+        if (slot < 0 || r->off > s_d3d.off_rt[slot].off) { slot = i; *x = xx; *y = yy; }
+    }
+    return slot;
+}
+void rsx_d3d12_blit_rt(u32 src_raw, u32 src_pitch, u32 dst_raw, u32 dst_pitch, u32 w, u32 h)
+{
+    static int on = -1;
+    if (on < 0) { const char* e = getenv("RT_BLIT"); on = !(e && e[0] == '0'); }
+    if (!on || !s_d3d.initialized || !w || !h) return;
+    if (blit_count >= MAX_DRAWS) return;
+    pending_blits[blit_count++] = (PendingBlit){s_d3d.draw_count, src_raw, src_pitch, dst_raw, dst_pitch, w, h};
+    s_d3d.merge_prev_draw = 0;
+}
+
+static void record_blit(const PendingBlit* copy)
+{
+    const u32 src_raw = copy->src, dst_raw = copy->dst, src_pitch = copy->sp, dst_pitch = copy->dp;
+    const u32 w = copy->w, h = copy->h;
+    u32 sx, sy, dx, dy;
+    const int s = rt_holding(src_raw, src_pitch, w, h, &sx, &sy);
+    const int d = s >= 0 ? rt_holding(dst_raw, dst_pitch, w, h, &dx, &dy) : -1;
+    { static int dbg = -1, nd = 0; if (dbg < 0) dbg = getenv("RT_BLIT_DBG") ? 1 : 0;
+      if (dbg && PS3_LOG_FIRST(nd, 40)) fprintf(stderr, "[RTBLIT-DBG] src=0x%08X/%u dst=0x%08X/%u %ux%u -> rt %d, %d%c", src_raw, src_pitch, dst_raw, dst_pitch, w, h, s, d, 10); }
+    if (s < 0 || d < 0 || s == d) return;
+    const D3D12_RESOURCE_STATES ss = s_d3d.off_rt[s].st, ds = s_d3d.off_rt[d].st;
+    off_rt_transition(s, D3D12_RESOURCE_STATE_COPY_SOURCE);
+    off_rt_transition(d, D3D12_RESOURCE_STATE_COPY_DEST);
+    D3D12_TEXTURE_COPY_LOCATION dl = {0}, sl = {0};
+    dl.pResource = s_d3d.off_rt[d].res; dl.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+    sl.pResource = s_d3d.off_rt[s].res; sl.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+    D3D12_BOX box = {sx, sy, 0, sx + w, sy + h, 1};
+    s_d3d.cmd_list->lpVtbl->CopyTextureRegion(s_d3d.cmd_list, &dl, dx, dy, 0, &sl, &box);
+    off_rt_transition(d, ds);
+    off_rt_transition(s, ss);
+    s_d3d.off_rt[d].gsnap_ok = 0;
+    rt_note_write(d);         /* a mip chain holding it copies it again */
+    rt_guest_snap(d);         /* the guest copy just rewrote its memory: ours, not an upload */
+    { static int n = 0; if (PS3_LOG_FIRST(n, 16))
+        fprintf(stderr, "[RTBLIT] 0x%08X (%u,%u) -> 0x%08X (%u,%u) %ux%u on the GPU%c",
+                s_d3d.off_rt[s].off, sx, sy, s_d3d.off_rt[d].off, dx, dy, w, h, 10); }
+}
+
 static void render_frame(void)
 {
     double _rf0 = perf_on() ? perf_now() : 0.0;
@@ -6647,7 +6702,10 @@ static void render_frame(void)
             D3D12_CPU_DESCRIPTOR_HANDLE cur_dsv = dsv_handle;
             double _rec0 = perf_on() ? perf_now() : 0.0;
             int seen_small_vp = 0, captured = 0;
+            u32 next_blit = 0;
             for (u32 d = 0; d < s_d3d.draw_count && d < MAX_DRAWS; d++) {
+                while (next_blit < blit_count && pending_blits[next_blit].at <= d)
+                    record_blit(&pending_blits[next_blit++]);
                 const D3D12DrawRecord* dr = &s_d3d.draws[d];
                 if (!dr->is_vp) continue;
                 for (int _u = 0; _u < 16; _u++) {
@@ -7037,6 +7095,7 @@ static void render_frame(void)
                             dr->cull, dr->blend, 10); } }
             }
             if (perf_on()) s_perf_gpu += perf_now() - _rec0;   /* reuse: record time */
+            while (next_blit < blit_count) record_blit(&pending_blits[next_blit++]);
             /* Leave the backbuffer bound for the dump/present epilogue. */
             if (cur_rt >= 0) {
                 s_d3d.cmd_list->lpVtbl->OMSetRenderTargets(s_d3d.cmd_list, 1, &rtv_handle, FALSE, &dsv_handle);
@@ -7151,6 +7210,7 @@ static void render_frame(void)
     s_d3d.vp_ib_offset = 0;
     for (u32 _i = 0; _i < s_d3d.draw_count && _i < MAX_DRAWS; _i++) { s_d3d.draws[_i].indexed = 0; s_d3d.draws[_i].gpufetch = 0; s_d3d.draws[_i].fp_snap = 0; }
     s_ix_run_valid = 0;
+    blit_count = 0;
     s_d3d.draw_count = 0;
     s_d3d.vp_parity ^= 1;  /* next frame's records go to the other half */
 
@@ -7747,7 +7807,8 @@ static void d3d12_present(void* ud, u32 buffer_id)
                     s_d3d.draw_count, (unsigned)(s_d3d.vp_vb_offset >> 10), 10);
         for (u32 _i = 0; _i < s_d3d.draw_count && _i < MAX_DRAWS; _i++) { s_d3d.draws[_i].indexed = 0; s_d3d.draws[_i].gpufetch = 0; s_d3d.draws[_i].fp_snap = 0; }
         s_ix_run_valid = 0;
-        s_d3d.draw_count   = 0;
+        blit_count = 0;
+        s_d3d.draw_count = 0;
         s_d3d.vb_offset    = 0;
         s_d3d.vp_vb_offset = 0; s_gf_raw_off = 0; s_gf_rawgen++; s_fps_off = 0; s_fps_last = 0;
         s_d3d.vp_ib_offset = 0;
@@ -7890,7 +7951,8 @@ static void d3d12_clear(void* ud, u32 flags, u32 color, float depth, u8 stencil)
     s_dbg_clears_since_present++;
     for (u32 _i = 0; _i < s_d3d.draw_count && _i < MAX_DRAWS; _i++) { s_d3d.draws[_i].indexed = 0; s_d3d.draws[_i].gpufetch = 0; s_d3d.draws[_i].fp_snap = 0; }
     s_ix_run_valid = 0;
-    s_d3d.draw_count   = 0;
+    blit_count = 0;
+    s_d3d.draw_count = 0;
     s_d3d.vb_offset    = 0;
     s_d3d.vp_vb_offset = 0; s_gf_raw_off = 0; s_gf_rawgen++; s_fps_off = 0; s_fps_last = 0;
     s_d3d.vp_ib_offset = 0;
@@ -9631,7 +9693,8 @@ static void d3d12_flush_if_full(u32 count)
     for (u32 _i = 0; _i < s_d3d.draw_count && _i < MAX_DRAWS; _i++) { s_d3d.draws[_i].indexed = 0; s_d3d.draws[_i].gpufetch = 0; s_d3d.draws[_i].fp_snap = 0; }
     s_ix_run_valid = 0;
     s_d3d.merge_prev_draw = 0;
-    s_d3d.draw_count   = 0;
+    blit_count = 0;
+    s_d3d.draw_count = 0;
     s_d3d.vb_offset    = 0;
     s_d3d.vp_vb_offset = 0; s_gf_raw_off = 0; s_gf_rawgen++; s_fps_off = 0; s_fps_last = 0;
     s_d3d.vp_ib_offset = 0;

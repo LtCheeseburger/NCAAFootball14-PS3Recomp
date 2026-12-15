@@ -1335,6 +1335,7 @@ static u8* gcm_rows(u32 bytes)
 
 static void nv3089_blit(void)
 {
+    int live_copy = 0;
     u32 out_w = s_nv3089.out_sz & 0xFFFF, out_h = s_nv3089.out_sz >> 16;
     u32 out_x = s_nv3089.out_pt & 0xFFFF, out_y = s_nv3089.out_pt >> 16;
     u32 in_pitch = s_nv3089.in_fmt & 0xFFFF;
@@ -1364,7 +1365,7 @@ static void nv3089_blit(void)
         const u32 u0 = (s_nv3089.in_uv & 0xFFFF) >> 4, v0 = (s_nv3089.in_uv >> 16) >> 4;
         const int sl = (s_nv3089.src_dma != 0xFEED0001u);
         const int dl = (s_gcm2d.dst_dma  != 0xFEED0001u);
-        rsx_live_draw_blit(sl ? 0u : 1u, s_nv3089.in_off + v0 * in_pitch + u0 * 4u, in_pitch,
+        live_copy = rsx_live_draw_blit(sl ? 0u : 1u, s_nv3089.in_off + v0 * in_pitch + u0 * 4u, in_pitch,
                            dl ? 0u : 1u, s_gcm2d.dst_offset + (s_nv3089.out_pt >> 16) * dst_pitch
                                          + (s_nv3089.out_pt & 0xFFFF) * 4u, dst_pitch,
                            out_w, out_h);
@@ -1568,6 +1569,26 @@ static void nv3089_blit(void)
         const u32 x1 = (out_x + out_w < cx1) ? out_x + out_w : cx1;
         const u32 y1 = (out_y + out_h < cy1) ? out_y + out_h : cy1;
         nv3089_engine_wrote(dst_pitch, x0, y0, x1, y1);
+#ifdef _WIN32
+        /* Local surface to local surface, unscaled: the D3D12 backend repeats
+         * the copy between its render targets (rsx_d3d12_blit_rt). */
+        if (src_local && dst_local && x1 > x0 && y1 > y0 && live_copy != 1 &&
+            f == 3 && s_gcm2d.color_fmt == 10 && s_nv3089.op == 3 &&
+            s_nv3089.ds_dx == 0x100000u && s_nv3089.dt_dy == 0x100000u) {
+            extern void rsx_d3d12_blit_rt(u32, u32, u32, u32, u32, u32);
+            const u32 sx0 = (u32)(nv3089_origin(u0) >> 20) + (x0 - out_x);
+            const u32 sy0 = (u32)(nv3089_origin(v0) >> 20) + (y0 - out_y);
+            static int trace = -1, logs;
+            if (trace < 0) trace = getenv("RT_BLIT_DBG") != NULL;
+            if (trace && s_nv3089.in_off != s_gcm2d.dst_offset && logs < 48 && ++logs)
+                fprintf(stderr, "[transfer] live=%d result=%d dma=%08x/%08x raw=%08x/%08x ea=%08x/%08x fmt=%x/%x op=%x pitch=%u/%u size=%ux%u uv=%x%c",
+                        rsx_live_draw_enabled(), live_copy, s_nv3089.src_dma, s_gcm2d.dst_dma,
+                        s_nv3089.in_off, s_gcm2d.dst_offset, src, dst, f, s_gcm2d.color_fmt,
+                        s_nv3089.op, in_pitch, dst_pitch, out_w, out_h, s_nv3089.in_uv, 10);
+            rsx_d3d12_blit_rt(s_nv3089.in_off + sy0 * in_pitch + sx0 * 4u, in_pitch,
+                              s_gcm2d.dst_offset + y0 * dst_pitch + x0 * 4u, dst_pitch, x1 - x0, y1 - y0);
+        }
+#endif
     }
     { static int _n = 0; static int cap = -1;
       if (cap < 0) { const char* e = getenv("NV3089_DBG"); cap = e ? atoi(e) : 0; }
@@ -3253,8 +3274,21 @@ static void gcm_rsx_process_fifo_unlocked(void)
                     cellGcmSetFlipCommand(vm_read32(dea) & 7u);
                 } else if (subch == 0 || (subch == 1 && !s1_2d)) {
                     gcm_3d_method(&s_state, m, vm_read32(dea), legacy_state_live);
-                } else
-                    gcm_2d_method(subch, m, vm_read32(dea));
+                } else {
+                    static u32 objects[8];
+                    static int trace = -1;
+                    static unsigned logs;
+                    const u32 arg = vm_read32(dea), before = s_gcm2d.dst_offset, in = s_nv3089.in_off;
+                    if (!m) objects[subch] = arg;
+                    gcm_2d_method(subch, m, arg);
+                    if (trace < 0) trace = getenv("RT_BLIT_DBG") != NULL;
+                    if (trace && s_nv3089.in_off && logs < 256 && ((subch >= 6 && m >= 0x400 && m <= 0x40c) ||
+                        ((subch == 2 || subch == 3) && m == 0x30c))) {
+                        logs++;
+                        fprintf(stderr, "[fifo] word=%08x sc=%u obj=%08x m=%04x arg=%08x src=%08x->%08x dst=%08x->%08x%c",
+                            w, subch, objects[subch], m, arg, in, s_nv3089.in_off, before, s_gcm2d.dst_offset, 10);
+                    }
+                }
                 }
             }
             s_fifo_getoff += 4 + count * 4;
