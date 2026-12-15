@@ -104,3 +104,43 @@ were always 0 and mipmapped textures sampled mip 0 only (minification aliasing).
 0xFFFFFFFF returned early, leaving the previous draw's texture bound; a shader that samples the unit
 read that texture instead of zero. The unit is now marked unset and takes the null SRV.
 Upstream candidate: yes.
+
+## Render-target mip chain slots (patch 0044)
+`rsx_d3d12_backend.c`, `mip_chain_bind`. Full tables reuse the chain bound longest ago (never one bound
+this flip) instead of failing. Upstream candidate: yes, with the mip chain patch (0039).
+
+## Scene-anchored capture and input (patch 0045)
+`RSX_CAP_KEY_AFTER=<draws>:<flips,...>` and `+N` entries in `PAD_SCRIPT` count from the first presented
+frame with at least `<draws>` draws. Debugging aid.
+
+## Surface copies in draw order (patch 0046)
+1:1 local RGBA8 NV3062/NV3089 copies between cached targets are recorded at their draw boundary.
+`RT_BLIT=0` disables. Upstream candidate: yes.
+
+## TXD uses the program's gradients (patch 0047)
+`rsx_fp_decompiler.c`. TXD sampled with `Sample` and ignored its two gradient operands, so a computed
+coordinate picked its mip level from screen derivatives. NCAA 14 fetches the jersey's packed relief that
+way: shoulders came out pink. Now `SampleGrad`. Covered by `test_fp_decompiler.c`. Upstream candidate: yes.
+
+## The readback takes the surface that owns the memory (patch 0048)
+`rsx_d3d12_backend.c`, `rt_holding`. Several cached targets can contain the rectangle a guest readback
+asks for. The highest base address used to win; now the target must have the same pitch, and the one
+written last owns it. NCAA 14 compresses its field texture from such a readback, and the middle of the
+second mip came back as the pre-game menu. `tools/rpcs3ref/test_rt_lookup.py`. Upstream candidate: yes.
+
+## ARL writes the register its destination names (patch 0049)
+`rsx_vp_decompiler.c`. ARL's target is `D0.dst_tmp` (A0 or A1). The decompiler used `D0.addr_reg_sel`,
+which selects the register a *source* is indexed with, so a load of A1 overwrote A0. In NCAA 14 that
+replaced the fourth bone index of skinned sleeves and arm bands (spikes) and the colour row of distant
+shoes (white instead of the team's). `libs/video/tests/test_vp_decompiler.c` runs on the game's own
+instruction words. Upstream candidate: yes.
+
+## A sampled texture must have the target's pitch (patch 0050)
+`rsx_d3d12_backend.c`, `rt_for_texture`. A linear texture at a cached target's address with another pitch
+is a new texture in reused memory. NCAA 14's score bar showed a jersey normal map. Over eleven captured
+frames 186 sampled targets agree in size and pitch; only this one does not. Upstream candidate: yes.
+
+## On-demand capture and frame log (patch 0051)
+`RSX_CAP_FILE=<path>` starts a capture when that file appears. `FRAME_LOG=<csv>` writes one line per
+presented frame (time, draws, batches, render time, waits, shader compiles); `tools/frame_stats.py`
+summarises it. Debugging aids.
