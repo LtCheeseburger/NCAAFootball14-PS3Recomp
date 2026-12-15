@@ -7537,7 +7537,29 @@ skip_dump_consider: ;
             static int fclk = -1;
             if (fclk < 0) { const char* e = getenv("RSX_CAP_KEY_CLOCK"); fclk = e && !strcmp(e, "flips"); }
             u32 now = fclk ? cellGcm_flip_request_count() : s_d3d.frame_count;
-            if (at && state == 0 && now >= at) { state = 1; at = i_at < n_at ? at_list[i_at++] : every ? now + every : 0; } }
+            if (at && state == 0 && now >= at) { state = 1; at = i_at < n_at ? at_list[i_at++] : every ? now + every : 0; }
+            /* RSX_CAP_KEY_AFTER=<min_draws>:<a>,<b>,...: press it at a, b, ... (same clock)
+             * after the first presented frame with at least min_draws draws. Load time
+             * varies run to run, so a fixed schedule missed NCAA 14's stadium flyover;
+             * its menus draw a few dozen times a frame, the stadium ~2000 (the stadium is
+             * drawn, unseen, from the moment the team-ratings screen can be left). */
+            { static int pa = 0, n_af = 0, i_af = 0; static u32 amin = 0, alist[32], fdraws = 0, abase = 0;
+              if (!pa) { pa = 1; const char* e = getenv("RSX_CAP_KEY_AFTER");
+                  if (e) { amin = (u32)strtoul(e, (char**)&e, 10); if (*e == ':') e++;
+                      for (const char* q = e; *q && n_af < 32; ) { alist[n_af++] = (u32)strtoul(q, (char**)&q, 10); while (*q == ',' || *q == ' ') q++; } } }
+              if (amin) {
+                  fdraws += (u32)s_dbg_last_draws;
+                  if (disp) {
+                      if (!abase && fdraws >= amin) {
+                          abase = now ? now : 1;
+                          fprintf(stderr, "[RSXCAP] KEY_AFTER: frame with %u draws at %u; captures follow%c", fdraws, now, 10);
+                          /* PAD_SCRIPT "+t:mask" events count from here too (cellPad.c). */
+                          { char v[16]; snprintf(v, sizeof v, "%u", abase); _putenv_s("RSX_CAP_ANCHOR_FLIP", v); }
+                      }
+                      fdraws = 0;
+                  }
+                  if (abase && i_af < n_af && state == 0 && now >= abase + alist[i_af]) { state = 1; i_af++; }
+              } } }
           if (state == 1 && disp) {            /* current frame ends here */
               const char* base = getenv("RSX_CAP_DIR");
               if (!base || !*base) base = "rsxcap";

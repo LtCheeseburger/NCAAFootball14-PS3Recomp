@@ -1038,7 +1038,7 @@ skip_inject: ;
      * LEFT 0x0080, RIGHT 0x0020, CROSS 0x4000, CIRCLE 0x2000, TRIANGLE 0x1000.
      * Legit input simulation on the same footing as PAD_AUTOPRESS/PAD_STICK. */
     { static int s_sc = -1;
-      static struct { double t; unsigned mask; } ev[256]; static int n_ev = 0;
+      static struct { double t; unsigned mask; int rel; } ev[256]; static int n_ev = 0;
       static unsigned long long t0 = 0;   /* not ULONGLONG: this builds on POSIX too */
       if (s_sc < 0) {
           s_sc = 0;
@@ -1047,6 +1047,10 @@ skip_inject: ;
               s_sc = 1; t0 = GetTickCount64();
               const char* p = e;
               while (*p && n_ev < 256) {
+                  /* "+t:mask": t counts from the flip RSX_CAP_KEY_AFTER anchors on
+                   * (RSX_CAP_ANCHOR_FLIP, set by the D3D12 backend), not from boot,
+                   * so a route survives a load that takes longer than recorded. */
+                  ev[n_ev].rel = *p == '+'; if (*p == '+') p++;
                   double t = strtod(p, (char**)&p);
                   if (*p == ':') p++;
                   unsigned m = (unsigned)strtoul(p, (char**)&p, 0);
@@ -1066,15 +1070,18 @@ skip_inject: ;
            * hold it for a fixed number of polls, which is what a real press
            * looks like regardless of poll rate. */
           static int fired[256], held[256];
+          static double anchor = -1;
+          if (anchor < 0) { const char* a = getenv("RSX_CAP_ANCHOR_FLIP"); if (a) anchor = atof(a); }
           for (int i = 0; i < n_ev; i++) {
-              if (!fired[i] && now >= ev[i].t) { fired[i] = 1; held[i] = 40; }
+              if (ev[i].rel && anchor < 0) continue;
+              if (!fired[i] && now >= ev[i].t + (ev[i].rel ? anchor : 0)) { fired[i] = 1; held[i] = 40; }
               if (held[i] > 0) {
                   held[i]--;
                   data->button[CELL_PAD_BTN_OFFSET_DIGITAL1] |= (u16)(ev[i].mask & 0xFF);
                   data->button[CELL_PAD_BTN_OFFSET_DIGITAL2] |= (u16)((ev[i].mask >> 8) & 0xFF);
                   static int said[256];
                   if (!said[i]) { said[i] = 1;
-                      printf("[cellPad] PAD_SCRIPT t=%.1fs press 0x%04X\n", ev[i].t, ev[i].mask); }
+                      printf("[cellPad] PAD_SCRIPT t=%s%.1fs press 0x%04X\n", ev[i].rel ? "+" : "", ev[i].t, ev[i].mask); }
               }
           }
       } }
