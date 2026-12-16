@@ -7795,25 +7795,27 @@ skip_dump_consider: ;
     /* FRAME_LOG=<csv>: one line per presented frame, for frame-time percentiles
      * (the title bar and [WAITS] are averages). Times in ms: end of the present,
      * time inside render_frame and its three blocking waits, D3DCompile time,
-     * GPU time (a batch is read when the next one starts, so a frame's last
+     * time the game held the GPU at a semaphore acquire (its
+     * frame limit), GPU time (a batch is read when the next one starts, so a frame's last
      * batch counts towards the next line), time in the draw callbacks and, of
      * that, converting indexed vertices. */
     { static int pl = 0; static FILE* lf = NULL; static unsigned dr, bt; static double w[4], c0; static unsigned n0; static u64 tsc0; static double qpc0;
       if (!pl) { pl = 1; const char* e = getenv("FRAME_LOG"); const double wp2_now = perf_now();
           if (e && *e && (lf = fopen(e, "w")) != NULL) {
               setvbuf(lf, NULL, _IOFBF, 1 << 16);
-              fputs("t,flips,draws,batches,render,gpuwait,present,nextwait,compiles,compile_ms,gpu,draw,vtx\n", lf); tsc0 = __rdtsc(); qpc0 = wp2_now; } }
+              fputs("t,flips,draws,batches,render,gpuwait,present,nextwait,compiles,compile_ms,gpu,draw,vtx,hold\n", lf); tsc0 = __rdtsc(); qpc0 = wp2_now; } }
       if (lf) {
           extern unsigned cellGcm_flip_request_count(void);
+          extern double cellGcm_acquire_wait_ms(void);
           const double wp2 = perf_now();
           dr += s_dbg_last_draws; bt++;
           w[0] += wp2 - s_wt_rf0; w[1] += _wstart; w[2] += _wp1 - _wp0; w[3] += wp2 - _wp1;
           if (did_present) {
               const double c = s_sc_vs_t + s_sc_ps_t; const unsigned n = s_sc_vs_n + s_sc_ps_n;
               const double tk = (perf_now() - qpc0) * 1e3 / (double)(__rdtsc() - tsc0);   /* ms per tick */
-              fprintf(lf, "%.3f,%u,%u,%u,%.3f,%.3f,%.3f,%.3f,%u,%.3f,%.3f,%.3f,%.3f\n", wp2 * 1e3, cellGcm_flip_request_count(), dr, bt,
+              fprintf(lf, "%.3f,%u,%u,%u,%.3f,%.3f,%.3f,%.3f,%u,%.3f,%.3f,%.3f,%.3f,%.3f\n", wp2 * 1e3, cellGcm_flip_request_count(), dr, bt,
                       w[0] * 1e3, w[1] * 1e3, w[2] * 1e3, w[3] * 1e3, n - n0, (c - c0) * 1e3,
-                      s_fl_gpu, (double)s_fl_draw * tk, (double)s_fl_vtx * tk);
+                      s_fl_gpu, (double)s_fl_draw * tk, (double)s_fl_vtx * tk, cellGcm_acquire_wait_ms());
               s_fl_gpu = 0; s_fl_draw = s_fl_vtx = 0;
               c0 = c; n0 = n; dr = bt = 0; w[0] = w[1] = w[2] = w[3] = 0;
           } } }

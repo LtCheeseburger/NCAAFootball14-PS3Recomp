@@ -834,6 +834,9 @@ static HANDLE s_gcm_pump_ev = NULL;
 static void gcm_pump_wake(void) { if (s_gcm_pump_ev) SetEvent(s_gcm_pump_ev); }
 #define GCM_PENDING_SET(bits)  (InterlockedOr(&s_gcm_pending, (bits)), gcm_pump_wake())
 #define GCM_PENDING_TAKE()     InterlockedExchange(&s_gcm_pending, 0)
+static volatile LONG s_vblank_owed = 0;    /* vblanks not yet given to the handler */
+#define GCM_VBLANK_ADD()       InterlockedIncrement(&s_vblank_owed)
+#define GCM_VBLANK_TAKE()      InterlockedExchange(&s_vblank_owed, 0)
 static volatile LONG s_gcm_pumping = 0;
 #define GCM_PUMP_TRY_ENTER() (InterlockedCompareExchange(&s_gcm_pumping, 1, 0) == 0)
 #define GCM_PUMP_LEAVE()     InterlockedExchange(&s_gcm_pumping, 0)
@@ -842,10 +845,20 @@ static volatile LONG s_gcm_pumping = 0;
 static atomic_int s_gcm_pending = 0;
 #define GCM_PENDING_SET(bits)  atomic_fetch_or(&s_gcm_pending, (bits))
 #define GCM_PENDING_TAKE()     atomic_exchange(&s_gcm_pending, 0)
+static atomic_int s_vblank_owed = 0;       /* vblanks not yet given to the handler */
+#define GCM_VBLANK_ADD()       atomic_fetch_add(&s_vblank_owed, 1)
+#define GCM_VBLANK_TAKE()      atomic_exchange(&s_vblank_owed, 0)
 static atomic_flag s_gcm_pumping = ATOMIC_FLAG_INIT;
 #define GCM_PUMP_TRY_ENTER() (!atomic_flag_test_and_set_explicit(&s_gcm_pumping, memory_order_acquire))
 #define GCM_PUMP_LEAVE()     atomic_flag_clear_explicit(&s_gcm_pumping, memory_order_release)
 #endif
+
+/* The pending word has one vblank bit, so ticks that arrived before a guest
+ * thread pumped reached the handler as one. A title that counts vblanks in its
+ * handler then runs slow: NCAA Football 14 holds each frame until its handler
+ * has counted a label down from 2. Every tick gets its call, up to this many
+ * after a stall. */
+#define GCM_VBLANK_MAX 8
 
 /* Called by the vblank ticker thread. NO guest code -- advance the vblank count
  * and mark a vblank+flip tick pending for the main thread to deliver. */
@@ -854,6 +867,7 @@ static u32 s_fifo_getoff;   /* tentative: defined below */
 void cellGcm_request_tick(void)
 {
     s_vblank_count++;
+    GCM_VBLANK_ADD();
     /* GCM_FLIP_NEEDS_FIFO=1: only mark a flip pending once the walker has
      * actually consumed up to `put`.
      *
@@ -985,10 +999,14 @@ void ppu_gcm_pump(void)
                if ((calls % 20000) == 0)
                    fprintf(stderr, "[gcm-pump] calls=%u vblank=%u flip=%u vcount=%u%c",
                            calls, nv, nf, s_vblank_count, 10); } }
-    if ((p & 1) && s_vblank_handler_opd && g_ps3_guest_caller) {
-        ydkj_restore_handler_opd(s_vblank_handler_opd, s_vblank_handler_code);
-        g_ps3_guest_caller(s_vblank_handler_opd, (uint64_t)s_vblank_count,
-                           0, 0, 0, 0, 0, 0, 0);
+    if (p & 1) {
+        long owed = (long)GCM_VBLANK_TAKE();
+        if (owed > GCM_VBLANK_MAX) owed = GCM_VBLANK_MAX;
+        while (owed-- > 0 && s_vblank_handler_opd && g_ps3_guest_caller) {
+            ydkj_restore_handler_opd(s_vblank_handler_opd, s_vblank_handler_code);
+            g_ps3_guest_caller(s_vblank_handler_opd, (uint64_t)(s_vblank_count - (u32)owed),
+                               0, 0, 0, 0, 0, 0, 0);
+        }
     }
     if (p & 2) {
         /* Delivery waits for a guest thread to reach an HLE call or a timer
@@ -1021,7 +1039,7 @@ void ppu_gcm_pump(void)
 
 /* Back-compat: the old direct entry points now just mark a tick pending (so any
  * caller other than the ticker still works) -- delivery stays on the main thread. */
-void cellGcmTickVBlank(void) { s_vblank_count++; GCM_PENDING_SET(1); }
+void cellGcmTickVBlank(void) { s_vblank_count++; GCM_VBLANK_ADD(); GCM_PENDING_SET(1); }
 /* Only deliver a flip completion when a flip is actually outstanding.
  *
  * Ticking unconditionally at 60 Hz fires the guest's flip handler even when
@@ -1094,6 +1112,20 @@ unsigned long long ps3_ms_now(void)
 
 static u32 s_sema_offset = 0;   /* NV406E semaphore offset (label window) */
 static int s_sema_blocked_pass = 0;   /* this drain stopped on a semaphore acquire */
+static unsigned long long s_acq_t0;   /* GCM_SEMA_ACQUIRE: ms when the current wait began, 0 = none */
+static s64 s_acq_ns0, s_acq_ns;       /* the same in ns, and the total since the last take */
+static void gcm_acquire_done(void)
+{
+    if (s_acq_t0) s_acq_ns += (s64)get_timestamp_ns() - s_acq_ns0;
+    s_acq_t0 = 0;
+}
+/* Time the drain was held by acquires since the last call. Drain thread only. */
+double cellGcm_acquire_wait_ms(void)
+{
+    const double ms = (double)s_acq_ns / 1e6;
+    s_acq_ns = 0;
+    return ms;
+}
 static int s_park_pass = 0;           /* this drain stopped on a self-JUMP park */
 static u32 s_kick_park_off, s_kick_park_w;   /* last park (offset+1) and its word */
 static int s_report_hold_pass = 0;    /* this drain stopped on a held GET_REPORT */
@@ -3022,6 +3054,11 @@ static void gcm_rsx_process_fifo_unlocked(void)
                         ps3_ft_span(PS3_FT_SEMA, 0, s_sema_offset, v, s_ft_sema_t0, ps3_ft_now());
                         s_ft_sema_t0 = 0;
                     }
+                    /* The wait is over: the next one starts its own bound, even
+                     * on the same label and value. Keeping the old start made a
+                     * title that acquires one label every frame give up as soon
+                     * as it had been running for GCM_SEMA_ACQUIRE_MS. */
+                    if (m == 0x68u && s_acq_t0 && vm_read32(la) == v) gcm_acquire_done();
                     if (m == 0x64u)      s_sema_offset = v;
                     else if (m == 0x6Cu) {
                         /* The RSX has fetched past a RELEASE before its
@@ -3055,18 +3092,22 @@ static void gcm_rsx_process_fifo_unlocked(void)
                  * <ms> on the same acquire it is consumed and said so. inFAMOUS 2
                  * acquires a label its SPU lighting writes each frame: waiting
                  * here is what orders the RSX's sampling after that write. */
-                static u32 b_off, b_val; static unsigned long long b_t0;
+                static u32 b_off, b_val;
                 extern unsigned long long ps3_ms_now(void);
                 const unsigned long long now = ps3_ms_now();
-                if (!b_t0 || b_off != s_sema_offset || b_val != v) { b_off = s_sema_offset; b_val = v; b_t0 = now; }
-                if (!blk_ms || now - b_t0 < blk_ms) {
+                if (!s_acq_t0 || b_off != s_sema_offset || b_val != v) {
+                    gcm_acquire_done();
+                    b_off = s_sema_offset; b_val = v;
+                    s_acq_t0 = now ? now : 1; s_acq_ns0 = (s64)get_timestamp_ns();
+                }
+                if (!blk_ms || now - s_acq_t0 < blk_ms) {
                     if (PS3_FT_ON() && !s_ft_sema_t0) s_ft_sema_t0 = ps3_ft_now();
                     sem_blocked = 1; break;
                 }
                 { static int tn; if (PS3_LOG_FIRST(tn, 12))
                     fprintf(stderr, "[SEMA] acquire off=0x%X == 0x%08X gave up after %u ms (label 0x%08X)\n",
                             s_sema_offset, v, blk_ms, vm_read32(la)); }
-                b_t0 = 0;
+                gcm_acquire_done();
             }
         }
                 }
