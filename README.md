@@ -10,33 +10,35 @@ built on [ps3recomp](https://github.com/sp00nznet/ps3recomp) with a D3D12 backen
 
 ## Status
 
-**December 13, 2026 · [v0.1.0-alpha.1](https://github.com/LtCheeseburger/NCAAFootball14-PS3Recomp/releases/tag/v0.1.0-alpha.1) · Windows x64 · Patch 0043**
+**December 15, 2026 · [v0.1.0-alpha.2](https://github.com/LtCheeseburger/NCAAFootball14-PS3Recomp/releases/tag/v0.1.0-alpha.2) · Windows x64 · Patch 0053**
 
 **Exhibition play is running.** With the official v1.02 executable and CFBR data,
 the Windows build reaches team selection, stadium introductions, the coin toss,
-kickoff and play calling. **A full game and reliable saves remain unverified.**
+kickoff, play calling and live plays. **A full game and reliable saves remain unverified.**
 Expect slowdowns, stalls, crashes and audio gaps. Other modes need testing.
 
-This experimental source release includes the host code, build tools and 43
+This experimental source release includes the host code, build tools and 53
 runtime patches. You build `ncaa14.exe` locally from your own game files.
 
-![Rendering progress. Menus pass the earlier reference checks. Player shading improved. Stadium lighting and full-game stability remain open.](docs/rendering-status.svg)
+![Rendering progress. Menus run at 65 FPS and live plays at about 25. The field texture and uniforms are fixed. Stadium lighting and full-game stability remain open.](docs/rendering-status.svg)
 
 | Area | Latest evidence |
 |---|---|
-| Boot and menus | Official v1.02 gets past the intro. Main menu and team select passed the 0037 reference checks. |
-| Players and uniforms | Patch 0040 restored two missing components of packed lighting vectors. Faces, arms and fabric now show smoother shading in the coin-toss close-up. |
-| Kickoff | Patch 0037 corrected a split triangle list that stretched gray bands across the field. The original camera still needs a repeat check. |
-| Stadium | Both renderers show a broad field shadow and glare. Haze, exposure and shadow intensity still need comparison against a reference with the crowd intact. |
-| Renderer | 0041 binds all five observed mip levels of the 512×512 field texture. 0042 records prior GPU texture data for replay. 0043 enables guest-controlled depth clipping, confirmed on a stadium draw. |
-| Performance | One native 0043 exhibition run measured a median 20.85 presented FPS over 50 samples between captures, without RenderDoc. This short sample covers several camera changes. |
-| Gameplay | Kickoff and play calls reached. Full-game stability, other modes, audio and saves still need work. |
+| Boot and menus | Official v1.02 gets past the intro. Menus run at about 65 FPS. |
+| Field | Patch 0048 fixed the corrupt turf. All 11 gameplay captures checked, from two stadiums, hold a clean field texture. |
+| Players and uniforms | Patch 0047 removed the pink shoulders: the same frame is within 1/255 of RPCS3. Patch 0049 fixed torn sleeves and white shoes. |
+| Score bar | Patch 0050 removed a stale jersey texture from the divider. |
+| Stadium | Glare, haze and night lighting still need comparison against an independent reference. Crowd and exposure differ slightly from the RPCS3 replay. |
+| Performance | Live plays average about 25 FPS. Patch 0052 took the same pre-snap scene from 18.2 to 24.8 FPS (Ryzen 9 9900X, RTX 4070, 1280x720). One CPU thread is the limit. |
+| Gameplay | Plays run and the play clock keeps real time. Full-game stability, other modes, audio and saves still need work. |
 
-The 0043 LSU–Alabama flyover differed from RPCS3 by **23.78/255** on the final
-image (target ≤2.0). Much of the replay crowd was missing, so the score includes
-that discrepancy. The last six-scene run used 0037. A full rescore is pending.
+RPCS3 comparisons replay frames recorded from this build. They check our graphics
+work, not the game memory behind it. No independent RPCS3 gameplay was available.
 
-[Rendering evidence](docs/rendering-2026-12-13.md) · [Roadmap](docs/road-to-good.md) · [Progress log](docs/progress.md)
+The game is designed to run plays at 30 FPS. The runtime does not enforce that limit
+yet, so some frames arrive faster. Effects on physics and animation are untested.
+
+[Renderer status and known issues](docs/renderer-handoff.md) · [Performance](docs/performance-baseline.md) · [Roadmap](PLAN.md) · [60 FPS plan](docs/60fps-roadmap.md) · [Progress log](docs/progress.md)
 
 ## Requirements
 
@@ -51,7 +53,7 @@ that discrepancy. The last six-scene run used 0037. A full rescore is pending.
 ## Setup
 
 ```powershell
-git clone --recursive --branch v0.1.0-alpha.1 https://github.com/LtCheeseburger/NCAAFootball14-PS3Recomp.git
+git clone --recursive --branch v0.1.0-alpha.2 https://github.com/LtCheeseburger/NCAAFootball14-PS3Recomp.git
 cd NCAAFootball14-PS3Recomp
 ```
 
