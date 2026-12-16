@@ -147,3 +147,182 @@ decode:;
     if (n < 3) out[2] = 0.0f;
     if (n < 2) out[1] = 0.0f;
 }
+
+/* ---- rsx_fetch_plan ---------------------------------------------------- */
+
+#if defined(__SSE4_1__)
+#include <smmintrin.h>
+
+/* Component type in the high bits, component count - 1 in the low two. */
+enum { RSX_FP_SLOW, RSX_FP_CONST, RSX_FP_CMP,
+       RSX_FP_F = 4, RSX_FP_SF = 8, RSX_FP_UB = 12, RSX_FP_S1 = 16,
+       RSX_FP_S32K = 20, RSX_FP_UB256 = 24 };
+
+void rsx_fetch_plan_prepare(rsx_fetch_plan* plan, const rsx_state* st, u32 mask)
+{
+    plan->st = st; plan->mask = mask; plan->count = 0;
+    for (u32 i = 0; i < 16; i++) {
+        if (!(mask & (1u << i))) continue;
+        rsx_fetch_plan_attr* p = &plan->a[plan->count++];
+        const rsx_vertex_attrib* a = &st->vertex_attribs[i];
+        p->index = (u8)i;
+        p->kind = RSX_FP_SLOW;
+        p->main = 0;
+        if (st->inline_active) continue;
+        if (!a->enabled || a->stride == 0 || !vm_base) {
+            p->kind = RSX_FP_CONST;
+            memcpy(p->value, st->vertex_data4f[i], sizeof p->value);
+            continue;
+        }
+        p->divide = p->modulo = 0;
+        if (!rsx_vertex_freq_plain(a->frequency, (st->frequency_divider_op >> i) & 1u)) {
+            static int nofreq = -1;
+            if (nofreq < 0) nofreq = getenv("VP_NOFREQ") ? 1 : 0;
+            if (nofreq) { /* every array per vertex */ }
+            else if (st->frequency_divider_op & (1u << i)) p->modulo = a->frequency;
+            else p->divide = a->frequency;
+        }
+        const u32 n = (a->size == 0 || a->size > 4) ? 4 : a->size;
+        switch (a->type) {
+        case 1: p->kind = (u8)(RSX_FP_S1    + n - 1); break;
+        case 2: p->kind = (u8)(RSX_FP_F     + n - 1); break;
+        case 3: p->kind = (u8)(RSX_FP_SF    + n - 1); break;
+        case 4: p->kind = (u8)(RSX_FP_UB    + n - 1); break;
+        case 5: p->kind = (u8)(RSX_FP_S32K  + n - 1); break;
+        case 6: p->kind = RSX_FP_CMP; break;
+        case 7: p->kind = (u8)(RSX_FP_UB256 + n - 1); break;
+        default: continue;
+        }
+        p->stride = a->stride;
+        p->main = (a->offset & 0x80000000u) != 0;
+        p->base = a->offset & 0x7FFFFFFFu;
+        if (p->main) p->page = 0xFFFFFFFFu;               /* nothing resolved yet */
+        else p->base = cellGcmResolveLocated(1, p->base); /* linear over VRAM */
+    }
+}
+
+/* n * bytes-per-component bytes, never one more: the array may end where the
+ * mapped guest memory does. Missing components are zero bytes. */
+static inline __m128i fp_load32(const u8* p, u32 n)
+{
+    switch (n) {
+    case 4:  return _mm_loadu_si128((const __m128i*)p);
+    case 3:  { u32 z; memcpy(&z, p + 8, 4);
+               return _mm_insert_epi32(_mm_loadl_epi64((const __m128i*)p), (int)z, 2); }
+    case 2:  return _mm_loadl_epi64((const __m128i*)p);
+    default: { u32 x; memcpy(&x, p, 4); return _mm_cvtsi32_si128((int)x); }
+    }
+}
+static inline __m128i fp_load16(const u8* p, u32 n)
+{
+    u32 x; u16 h;
+    switch (n) {
+    case 4:  return _mm_loadl_epi64((const __m128i*)p);
+    case 3:  memcpy(&x, p, 4); memcpy(&h, p + 4, 2);
+             return _mm_insert_epi16(_mm_cvtsi32_si128((int)x), h, 2);
+    case 2:  memcpy(&x, p, 4); return _mm_cvtsi32_si128((int)x);
+    default: memcpy(&h, p, 2); return _mm_cvtsi32_si128(h);
+    }
+}
+static inline __m128i fp_load8(const u8* p, u32 n)
+{
+    u32 x = p[0];
+    if (n == 4) memcpy(&x, p, 4);
+    else { if (n > 1) x |= (u32)p[1] << 8; if (n > 2) x |= (u32)p[2] << 16; }
+    return _mm_cvtsi32_si128((int)x);
+}
+/* Big-endian 16-bit components to 32-bit lanes, value in the HIGH half. */
+static inline __m128i fp_be16_high(__m128i v)
+{
+    return _mm_shuffle_epi8(v, _mm_setr_epi8(-1, -1, 1, 0, -1, -1, 3, 2, -1, -1, 5, 4, -1, -1, 7, 6));
+}
+/* rsx_rd_half_be on four lanes: denormals become zero, infinity and NaN keep
+ * their mantissa bits. */
+static inline __m128 fp_half(__m128i high)
+{
+    const __m128i h    = _mm_srli_epi32(high, 16);
+    const __m128i sign = _mm_and_si128(high, _mm_set1_epi32((int)0x80000000u));
+    const __m128i em   = _mm_and_si128(h, _mm_set1_epi32(0x7FFF));
+    const __m128i exp  = _mm_and_si128(h, _mm_set1_epi32(0x7C00));
+    const __m128i zero = _mm_cmpeq_epi32(exp, _mm_setzero_si128());
+    const __m128i inf  = _mm_cmpeq_epi32(exp, _mm_set1_epi32(0x7C00));
+    __m128i f = _mm_add_epi32(_mm_slli_epi32(em, 13), _mm_set1_epi32(112 << 23));
+    f = _mm_add_epi32(f, _mm_and_si128(inf, _mm_set1_epi32(112 << 23)));
+    return _mm_castsi128_ps(_mm_or_si128(sign, _mm_andnot_si128(zero, f)));
+}
+
+void rsx_fetch_plan_vertex(rsx_fetch_plan* plan, u32 vi, float (*out)[4])
+{
+    const __m128 one = _mm_set1_ps(1.0f);
+    for (u32 k = 0; k < plan->count; k++) {
+        rsx_fetch_plan_attr* a = &plan->a[k];
+        float* o = out[a->index];
+        if (a->kind == RSX_FP_CONST) { _mm_storeu_ps(o, _mm_loadu_ps(a->value)); continue; }
+        if (a->kind == RSX_FP_SLOW) {
+            float v[4];
+            rsx_fetch_attrib(plan->st, a->index, vi, v);
+            _mm_storeu_ps(o, _mm_loadu_ps(v));
+            continue;
+        }
+        const u32 ei = a->divide ? vi / a->divide : a->modulo ? vi % a->modulo : vi;
+        u32 ea = a->base + ei * a->stride;
+        if (a->main) {       /* the IO table maps 1 MB pages */
+            const u32 off = ea;
+            if ((off >> 20) != a->page) {
+                a->page = off >> 20;
+                a->page_ea = cellGcmResolveLocated(0, off & 0xFFF00000u);
+            }
+            ea = a->page_ea + (off & 0xFFFFFu);
+        }
+        const u8* p = vm_base + ea;
+        const u32 n = (a->kind & 3u) + 1u;
+        __m128 v;
+        switch (a->kind & ~3u) {
+        case RSX_FP_F:
+            v = _mm_castsi128_ps(_mm_shuffle_epi8(fp_load32(p, n),
+                _mm_setr_epi8(3, 2, 1, 0, 7, 6, 5, 4, 11, 10, 9, 8, 15, 14, 13, 12)));
+            break;
+        case RSX_FP_SF:
+            v = fp_half(fp_be16_high(fp_load16(p, n)));
+            break;
+        case RSX_FP_UB:
+            v = _mm_div_ps(_mm_cvtepi32_ps(_mm_cvtepu8_epi32(fp_load8(p, n))), _mm_set1_ps(255.0f));
+            break;
+        case RSX_FP_UB256:
+            v = _mm_cvtepi32_ps(_mm_cvtepu8_epi32(fp_load8(p, n)));
+            break;
+        case RSX_FP_S1:
+            v = _mm_div_ps(_mm_cvtepi32_ps(_mm_srai_epi32(fp_be16_high(fp_load16(p, n)), 16)),
+                           _mm_set1_ps(32767.0f));
+            break;
+        case RSX_FP_S32K:
+            v = _mm_cvtepi32_ps(_mm_srai_epi32(fp_be16_high(fp_load16(p, n)), 16));
+            break;
+        default: {           /* RSX_FP_CMP: signed 11, 11, 10 bits */
+            u32 w; memcpy(&w, p, 4);
+            w = (w >> 24) | ((w >> 8) & 0xFF00u) | ((w << 8) & 0xFF0000u) | (w << 24);
+            const __m128i c = _mm_setr_epi32((s32)(w << 21) >> 21, (s32)(w << 10) >> 21, (s32)w >> 22, 0);
+            v = _mm_div_ps(_mm_cvtepi32_ps(c), _mm_setr_ps(1023.0f, 1023.0f, 511.0f, 1.0f));
+            _mm_storeu_ps(o, _mm_blend_ps(v, one, 8));
+            continue;
+        }
+        }
+        /* Missing y and z are already +0; a missing w is 1. */
+        _mm_storeu_ps(o, n < 4 ? _mm_blend_ps(v, one, 8) : v);
+    }
+}
+
+#else  /* no SSE4.1: the same interface over rsx_fetch_attrib */
+
+void rsx_fetch_plan_prepare(rsx_fetch_plan* plan, const rsx_state* st, u32 mask)
+{
+    plan->st = st; plan->mask = mask; plan->count = 0;
+    for (u32 i = 0; i < 16; i++)
+        if (mask & (1u << i)) plan->a[plan->count++].index = (u8)i;
+}
+void rsx_fetch_plan_vertex(rsx_fetch_plan* plan, u32 vi, float (*out)[4])
+{
+    for (u32 k = 0; k < plan->count; k++)
+        rsx_fetch_attrib(plan->st, plan->a[k].index, vi, out[plan->a[k].index]);
+}
+#endif

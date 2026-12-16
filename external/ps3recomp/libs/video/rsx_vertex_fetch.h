@@ -68,6 +68,37 @@ float rsx_rd_half_be(const u8* p);  /* 2-byte IEEE half -> float  */
  */
 void rsx_fetch_attrib(const rsx_state* st, int idx, u32 vi, float out[4]);
 
+/* rsx_fetch_attrib for many vertices of one draw. _prepare reads each
+ * attribute's array setup once: where it lives, its stride and its format.
+ * _vertex then only computes addresses and converts, and gives exactly the
+ * bytes rsx_fetch_attrib would. Inline arrays and unknown types still go
+ * through rsx_fetch_attrib.
+ *
+ * A plan is valid until the vertex state or the IO mapping changes; prepare
+ * it again for every draw. */
+typedef struct rsx_fetch_plan_attr {
+    u8  index;          /* attribute register, 0..15                      */
+    u8  kind;           /* RSX_FP_* in rsx_vertex_fetch.c                 */
+    u8  main;           /* 1 = MAIN: ea/page below are a one-entry cache  */
+    u32 base;           /* LOCAL: address of element 0; MAIN: its offset  */
+    u32 stride;
+    u32 divide, modulo; /* frequency divisor of an instanced array, or 0  */
+    u32 page, page_ea;  /* MAIN: last 1 MB page resolved and its address  */
+    float value[4];     /* constant register of a disabled array          */
+} rsx_fetch_plan_attr;
+
+typedef struct rsx_fetch_plan {
+    const rsx_state* st;
+    u32 mask, count;
+    rsx_fetch_plan_attr a[16];
+} rsx_fetch_plan;
+
+void rsx_fetch_plan_prepare(rsx_fetch_plan* plan, const rsx_state* st, u32 mask);
+
+/* Writes the plan's attributes of vertex `vi` to out[attribute]; the other
+ * slots are left alone. Never reads `out`, which may be write-combined. */
+void rsx_fetch_plan_vertex(rsx_fetch_plan* plan, u32 vi, float (*out)[4]);
+
 #ifdef __cplusplus
 }
 #endif

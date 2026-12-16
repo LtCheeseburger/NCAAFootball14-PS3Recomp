@@ -8264,17 +8264,69 @@ static void vs_arrays(const rsx_state* st, u32 prim, u32 count)
  * them. VTX_FULL=1 fills all 16 again. */
 static u32 s_vtx_mask = 0xFFFFu;
 static int vp_get_vs(const rsx_state* st);
+/* The current draw's arrays, resolved once (rsx_fetch_plan). VTX_PLAN=0 goes
+ * back to resolving every attribute of every vertex; VTX_PLAN=check runs both
+ * and counts slots that differ. */
+static rsx_fetch_plan s_vplan;
+static int s_vplan_mode = -1;      /* 0 off, 1 on, 2 check */
+static int s_vtx_pos_on;           /* VTX_POS wants every fetched position */
 static void vtx_mask_update(void)
 {
     static int full = -1; if (full < 0) full = getenv("VTX_FULL") ? 1 : 0;
+    if (s_vplan_mode < 0) {
+        const char* e = getenv("VTX_PLAN");
+        s_vplan_mode = !e ? 1 : !strcmp(e, "check") ? 2 : atoi(e) != 0;
+        s_vtx_pos_on = getenv("VTX_POS") != NULL;
+    }
     s_vtx_mask = 0xFFFFu;
-    if (full || s_vs_gpu || !s_d3d.current_rsx_state) return;
-    const int vi = vp_get_vs(s_d3d.current_rsx_state);
-    if (vi >= 0 && s_d3d.vp_vs[vi].in_mask) s_vtx_mask = s_d3d.vp_vs[vi].in_mask | 1u;
+    s_vplan.st = NULL;
+    if (!s_d3d.current_rsx_state) return;
+    if (!full && !s_vs_gpu) {
+        const int vi = vp_get_vs(s_d3d.current_rsx_state);
+        if (vi >= 0 && s_d3d.vp_vs[vi].in_mask) s_vtx_mask = s_d3d.vp_vs[vi].in_mask | 1u;
+    }
+    if (s_vplan_mode) rsx_fetch_plan_prepare(&s_vplan, s_d3d.current_rsx_state, s_vtx_mask);
+}
+static void vplan_check(const rsx_state* state, u32 vi, VPSlot* out16)
+{
+    static unsigned long long slots, bad, races;
+    VPSlot a[16], b[16];
+    rsx_fetch_plan_vertex(&s_vplan, vi, (float (*)[4])a);
+    for (u32 m = s_vtx_mask; m; m &= m - 1) {
+        const u32 i = (u32)__builtin_ctz(m);
+        rsx_fetch_attrib(state, (int)i, vi, b[i].v);
+        slots++;
+        if (memcmp(&a[i], &b[i], sizeof a[i])) {
+            /* The guest may have written the array between the two reads: only
+             * a difference that stays is a wrong conversion. */
+            int same = 0;
+            for (int t = 0; t < 4 && !same; t++) {
+                rsx_fetch_plan_vertex(&s_vplan, vi, (float (*)[4])a);
+                rsx_fetch_attrib(state, (int)i, vi, b[i].v);
+                same = !memcmp(&a[i], &b[i], sizeof a[i]);
+            }
+            if (same) races++;
+            else if (bad++ < 16) {
+                const rsx_vertex_attrib* q = &state->vertex_attribs[i];
+                fprintf(stderr, "[vtx-plan-check] attr %u vertex %u type %u size %u stride %u off 0x%X:"
+                                " (%g %g %g %g) want (%g %g %g %g)\n", i, vi, q->type, q->size, q->stride, q->offset,
+                        a[i].v[0], a[i].v[1], a[i].v[2], a[i].v[3], b[i].v[0], b[i].v[1], b[i].v[2], b[i].v[3]);
+            }
+        }
+        out16[i] = b[i];
+        if ((slots & 0x3FFFFFF) == 0)
+            fprintf(stderr, "[vtx-plan-check] %llu slots, %llu differ, %llu changed by the guest meanwhile\n",
+                    slots, bad, races);
+    }
 }
 static void read_vp_vertex(const rsx_state* state, u32 vi, VPSlot* out16)
 {
     if (s_vs_on > 0) s_vs.conv++;
+    if (s_vplan.st == state && state && !s_vtx_pos_on) {
+        if (s_vplan_mode == 2) vplan_check(state, vi, out16);
+        else rsx_fetch_plan_vertex(&s_vplan, vi, (float (*)[4])out16);
+        return;
+    }
     for (u32 m = s_vtx_mask; m; m &= m - 1) {
         const int i = (int)(u32)__builtin_ctz(m);
         rsx_fetch_attrib(state, i, vi, out16[i].v);
