@@ -39,7 +39,7 @@ The game is designed to run plays at 30 FPS. The current source holds it to that
 v0.1.0-alpha.2 does not, so some of its frames arrive faster. Set `GCM_SEMA_ACQUIRE=0`
 to remove the limit. A full game with the limit has not been tested yet.
 
-[Renderer status and known issues](docs/renderer-handoff.md) · [Performance](docs/performance-baseline.md) · [Roadmap](PLAN.md) · [60 FPS plan](docs/60fps-roadmap.md) · [Progress log](docs/progress.md)
+[Renderer status and known issues](docs/renderer-handoff.md) · [Performance](docs/performance-baseline.md) · [Roadmap](PLAN.md) · [Optimization and graphics plan](docs/optimization-plan.md) · [60 FPS plan](docs/60fps-roadmap.md) · [Progress log](docs/progress.md)
 
 ## Requirements
 

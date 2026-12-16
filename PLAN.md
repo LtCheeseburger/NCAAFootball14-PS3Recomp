@@ -312,6 +312,9 @@ NCAAFB14/
 
 ## Unified roadmap (2026-12-15)
 
+**Current order of work and hardware targets: [optimization plan](docs/optimization-plan.md).** It moves idle CPU use to
+the front, because the game keeps 9 cores busy and older or 6-core PCs do not have them. The table below stays as the overview.
+
 Order: correctness, speed, scalability, then enhancements. This replaces the Phase 7 order above.
 Only stage 1 is built. Stadium frames run at 13-24 FPS today.
 
@@ -338,5 +341,5 @@ Stages 5 and 6 do not need stage 4: the GPU has spare time today. They must not 
 GPU timing from M0 (patch 0053). T1-T3 vblank and frame wait (patch 0054): gameplay is held to the game's own
 30 FPS. Ten boots and a full game with it are still to be tested.
 
-**Next four tasks:** the long tests of T1-T3; Q2 program lookup caching; Q3 descriptor reuse; guest
-thread timing from M0. Heavy stadium shots still take 41-56 ms, so Q2 and Q3 are what stage 3 needs.
+**Next tasks:** the long tests of T1-T3 and a replay benchmark; quiet logging and idle SPU threads; settings file
+and anisotropic filtering; then Q2 and Q3. Heavy stadium shots still take 41-56 ms.

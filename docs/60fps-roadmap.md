@@ -1,5 +1,8 @@
 # Roadmap to stable 60 FPS at 1280x720
 
+> The order of work and the targets for older and newer PCs are in [optimization-plan.md](optimization-plan.md).
+> Where the two differ, that plan wins. This page holds the detail of each item.
+
 Plan, 2026-12-15. Every figure comes from [performance-baseline.md](performance-baseline.md) and describes the
 game before any item was built. Built since: **Q1**, **T1-T3** and the GPU half of **M0**, see [Progress](#progress). "Ceiling" is the frame rate if a cost dropped to *zero* and nothing else became the limit.
 It says what an item can be worth at most. It is not a forecast.
@@ -298,5 +301,5 @@ plug-ins). They did not appear among the leading samples. Measure their share in
 **Stable 60:** live play, pre-snap, tackle, replay and play selection with median at 16.7 ms, 1% low at least
 54, no hitch over 50 ms outside loading, and the timing table passed.
 
-Hardware requirements cannot be stated yet. The baseline uses 9 cores of a fast desktop CPU and misses
+Targets per class of PC are in [optimization-plan.md](optimization-plan.md). Requirements cannot be stated yet. The baseline uses 9 cores of a fast desktop CPU and misses
 the target, so promising 60 FPS on lesser hardware would be a guess.

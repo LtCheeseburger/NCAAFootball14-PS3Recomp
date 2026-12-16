@@ -82,8 +82,9 @@ little, so read these as proportions.
 | Outside the FIFO (ticks, presenting, message pump) | 3.6 | 5% |
 | **Total** | **64.5** | |
 
-The thread is inside the FIFO processor 94% of the time. Each second it reads 23 million indices, converts
-10.4 million vertices and writes 23 million, at 256 bytes each when all attributes are used. About 9 ms of
+The thread is inside the FIFO processor 94% of the time. Each second it reads 23 million indices and
+converts 10-11 million vertices, about 0.7 million per frame, into slots of 256 bytes. (An earlier version of this page
+said 23 million vertices were written. That counter counts indices for indexed draws.) About 9 ms of
 `render_frame` prepares the draws: 6.6 ms for texture descriptors and 2.3 ms for pipeline lookups.
 Presenting costs 0.2 ms.
 
