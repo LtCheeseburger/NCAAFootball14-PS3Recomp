@@ -118,7 +118,7 @@ What the game does, read from its code and its memory while it ran:
   interval*. The game's vblank handler (`func_00F3361C`) counts that label down.
 - The interval is set by `func_00F32B90` and stored at `+0x13AC` in the renderer's device object. In the stadium it is
   **2 on every frame: the game is designed to run gameplay at 30 FPS.** The menus run at about 60.
-- **Our runtime skips the wait.** `GCM_SEMA_ACQUIRE` is off by default in `cellGcmSys.c`. Forcing the interval to
+- **Our runtime skipped the wait** (until [patch 0054](#after-patch-0054-the-games-30-fps-limit)). `GCM_SEMA_ACQUIRE` is off by default in `cellGcmSys.c`. Forcing the interval to
   1 or to 8 in memory changed nothing at 18 FPS. Nothing will hold gameplay to 30 once rendering is faster.
 - The vblank tick is every 16 ms (62.5 Hz), not 59.94 Hz, from a clock with ~15.6 ms resolution. Menus ran
   at 64.7-65.2; that small difference is unexplained.
@@ -187,3 +187,34 @@ The plays differ between runs, so this route overstates the gain of the patch: t
   below full clock, so these are upper bounds.
 - **Game speed:** the play clock counted 15 seconds in 15.7 seconds of real time at 23 FPS.
 - Evidence: `build/evidence-2026-12-15/perf/perf5-*` and `poke.py` (git-ignored).
+
+## After patch 0054: the game's 30 FPS limit
+
+Build `game-0054`, one 11-minute run with the limit on (Ole Miss at Alabama). The figures under
+[Timing and simulation](#timing-and-simulation) describe the runtime before this patch.
+
+| Check | Result |
+|---|---|
+| Vblank rate | 5,396 ticks in 90.023 s: 59.9400 Hz |
+| Tick spacing | median 16.5 ms, 98% between 16.3 and 17.1 ms |
+| Frames of 700-1,200 draws after kickoff | median 33.4 ms, 98% between 27.0 and 40.2 ms |
+| Game speed, waiting for the snap | 13 play-clock seconds in 12.985 s |
+| Waits that expired | 0 |
+
+How often a stadium frame arrives in under 30 ms, by weight of the scene. The plays differ between runs:
+
+| Draws in the frame | Limit on | Limit off, same build | Before (0053) |
+|---|--:|--:|--:|
+| 1,200-1,600 | 4.0% | 26.4% | 41.7% |
+| 1,600-2,000 | 0.3% | 0.0% | 13.6% |
+| 2,000 or more | 0.0% | 0.0% | 0.0% |
+
+- **Heavy scenes are not faster or slower.** They take 41-56 ms, so they almost never reach the wait (0.05 ms per frame or less).
+- The team ratings screen ran at about 50 FPS and spent no time in the wait, so it is not held to 30.
+- The play clock still runs at about 1.5 s per tick after a play and while choosing one, as it did before.
+- **The run with the limit off is short** (1,286 stadium frames): the game window was closed during it.
+- **One unexplained stall.** An early test on build 0053, with only the old wait switched on, stopped for 20 and
+  then 37 seconds while loading the stadium. It did not happen on the new build, where the worst gap was 0.6 s. A
+  run without any wait had also shown a 16.7 s gap, so the wait is not the proven cause.
+- Not tested: ten boots, a full game, and more than 90 s of tick counting.
+- Evidence: `build/evidence-2026-12-15/perf/lim1-*`, `lim2-*`, `lim3-*` (git-ignored).

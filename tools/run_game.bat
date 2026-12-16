@@ -45,6 +45,11 @@ rem NCAA 14 always patches its self-JUMP parks, but a hitch (a load between
 rem plays) can delay the patch past the runtime's 50 ms grace; the forced
 rem "jump-park" resync then skipped commands the game waits on and it froze.
 if not defined GCM_PARK_GRACE_MS set "GCM_PARK_GRACE_MS=1000"
+rem The game ends each frame with a GPU wait that its vblank handler releases: two
+rem vblanks in gameplay, so 30 FPS. Honour it, but for 250 ms at most (its longest
+rem interval is 100 ms). GCM_SEMA_ACQUIRE=0 removes the frame limit.
+if not defined GCM_SEMA_ACQUIRE set "GCM_SEMA_ACQUIRE=1"
+if not defined GCM_SEMA_ACQUIRE_MS set "GCM_SEMA_ACQUIRE_MS=250"
 rem F12 in the game window captures one whole frame, every GPU batch (manifest, render
 rem targets, textures, shaders) to build\rsxcap\frame_NNN\frame_KK (patch 0024). Numbering
 rem continues past existing folders. RSX_CAP_KEY_AT=<frame> triggers it from a script; RSX_CAP_KEY_EVERY=<n> repeats it.

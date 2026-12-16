@@ -35,8 +35,9 @@ runtime patches. You build `ncaa14.exe` locally from your own game files.
 RPCS3 comparisons replay frames recorded from this build. They check our graphics
 work, not the game memory behind it. No independent RPCS3 gameplay was available.
 
-The game is designed to run plays at 30 FPS. The runtime does not enforce that limit
-yet, so some frames arrive faster. Effects on physics and animation are untested.
+The game is designed to run plays at 30 FPS. The current source holds it to that;
+v0.1.0-alpha.2 does not, so some of its frames arrive faster. Set `GCM_SEMA_ACQUIRE=0`
+to remove the limit. A full game with the limit has not been tested yet.
 
 [Renderer status and known issues](docs/renderer-handoff.md) · [Performance](docs/performance-baseline.md) · [Roadmap](PLAN.md) · [60 FPS plan](docs/60fps-roadmap.md) · [Progress log](docs/progress.md)
 

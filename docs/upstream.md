@@ -154,3 +154,13 @@ running game. `VTX_PLAN=0` turns it off. In NCAA 14's stadium this is +34% FPS. 
 ## GPU and vertex time in the frame log (patch 0053)
 `rsx_d3d12_backend.c`. `FRAME_LOG` gains `gpu` (two timestamps around each batch), `draw` (time in the draw
 callbacks) and `vtx` (converting indexed vertices). Nothing runs when the log is off. Debugging aid.
+
+## Vblanks are counted, and each acquire has its own time limit (patch 0054)
+`cellGcmSys.c`. Two defects broke a frame limit built on a semaphore and a vblank handler:
+- Pending vblanks were one bit, so ticks that arrived between two pumps reached the handler as one. They are
+  counted now, one call each, at most 8 after a stall.
+- `GCM_SEMA_ACQUIRE_MS` was measured from the first wait on a label and value. A title that waits on the same
+  label every frame lost every wait once it had run that long. The limit now starts with each wait.
+
+`FRAME_LOG` gains `hold`, the time spent in such waits. Test: `libs/video/tests/test_gcm_vblank_wait.c` fails
+5 of 6 checks on the old code. NCAA 14 turns the wait on in `run_game.bat`. Upstream candidate: yes.

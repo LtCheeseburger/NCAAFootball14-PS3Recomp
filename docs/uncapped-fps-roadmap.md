@@ -15,8 +15,8 @@ own loop uncapped.
 - An uncapped guest loop also needs the game's own threads to run 2-8 times as often. One is already near 100%
   of a core at 18 FPS.
 
-Removing a limiter is therefore not the plan. Our runtime already skips the game's frame wait, and that
-is listed as a defect to fix (T3), not as a feature.
+Removing a limiter is therefore not the plan. Our runtime used to skip the game's frame wait. That was
+a defect, fixed by T3 (patch 0054), not a feature.
 
 ## Can each rate be separated?
 

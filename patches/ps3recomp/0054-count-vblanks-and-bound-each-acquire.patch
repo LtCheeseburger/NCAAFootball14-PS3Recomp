@@ -1,0 +1,377 @@
+diff --git a/libs/video/cellGcmSys.c b/libs/video/cellGcmSys.c
+index 0821182..dc82a54 100644
+--- a/libs/video/cellGcmSys.c
++++ b/libs/video/cellGcmSys.c
+@@ -834,6 +834,9 @@ static HANDLE s_gcm_pump_ev = NULL;
+ static void gcm_pump_wake(void) { if (s_gcm_pump_ev) SetEvent(s_gcm_pump_ev); }
+ #define GCM_PENDING_SET(bits)  (InterlockedOr(&s_gcm_pending, (bits)), gcm_pump_wake())
+ #define GCM_PENDING_TAKE()     InterlockedExchange(&s_gcm_pending, 0)
++static volatile LONG s_vblank_owed = 0;    /* vblanks not yet given to the handler */
++#define GCM_VBLANK_ADD()       InterlockedIncrement(&s_vblank_owed)
++#define GCM_VBLANK_TAKE()      InterlockedExchange(&s_vblank_owed, 0)
+ static volatile LONG s_gcm_pumping = 0;
+ #define GCM_PUMP_TRY_ENTER() (InterlockedCompareExchange(&s_gcm_pumping, 1, 0) == 0)
+ #define GCM_PUMP_LEAVE()     InterlockedExchange(&s_gcm_pumping, 0)
+@@ -842,11 +845,21 @@ static volatile LONG s_gcm_pumping = 0;
+ static atomic_int s_gcm_pending = 0;
+ #define GCM_PENDING_SET(bits)  atomic_fetch_or(&s_gcm_pending, (bits))
+ #define GCM_PENDING_TAKE()     atomic_exchange(&s_gcm_pending, 0)
++static atomic_int s_vblank_owed = 0;       /* vblanks not yet given to the handler */
++#define GCM_VBLANK_ADD()       atomic_fetch_add(&s_vblank_owed, 1)
++#define GCM_VBLANK_TAKE()      atomic_exchange(&s_vblank_owed, 0)
+ static atomic_flag s_gcm_pumping = ATOMIC_FLAG_INIT;
+ #define GCM_PUMP_TRY_ENTER() (!atomic_flag_test_and_set_explicit(&s_gcm_pumping, memory_order_acquire))
+ #define GCM_PUMP_LEAVE()     atomic_flag_clear_explicit(&s_gcm_pumping, memory_order_release)
+ #endif
+ 
++/* The pending word has one vblank bit, so ticks that arrived before a guest
++ * thread pumped reached the handler as one. A title that counts vblanks in its
++ * handler then runs slow: NCAA Football 14 holds each frame until its handler
++ * has counted a label down from 2. Every tick gets its call, up to this many
++ * after a stall. */
++#define GCM_VBLANK_MAX 8
++
+ /* Called by the vblank ticker thread. NO guest code -- advance the vblank count
+  * and mark a vblank+flip tick pending for the main thread to deliver. */
+ static u32 s_fifo_getoff;   /* tentative: defined below */
+@@ -854,6 +867,7 @@ static u32 s_fifo_getoff;   /* tentative: defined below */
+ void cellGcm_request_tick(void)
+ {
+     s_vblank_count++;
++    GCM_VBLANK_ADD();
+     /* GCM_FLIP_NEEDS_FIFO=1: only mark a flip pending once the walker has
+      * actually consumed up to `put`.
+      *
+@@ -985,10 +999,14 @@ void ppu_gcm_pump(void)
+                if ((calls % 20000) == 0)
+                    fprintf(stderr, "[gcm-pump] calls=%u vblank=%u flip=%u vcount=%u%c",
+                            calls, nv, nf, s_vblank_count, 10); } }
+-    if ((p & 1) && s_vblank_handler_opd && g_ps3_guest_caller) {
+-        ydkj_restore_handler_opd(s_vblank_handler_opd, s_vblank_handler_code);
+-        g_ps3_guest_caller(s_vblank_handler_opd, (uint64_t)s_vblank_count,
+-                           0, 0, 0, 0, 0, 0, 0);
++    if (p & 1) {
++        long owed = (long)GCM_VBLANK_TAKE();
++        if (owed > GCM_VBLANK_MAX) owed = GCM_VBLANK_MAX;
++        while (owed-- > 0 && s_vblank_handler_opd && g_ps3_guest_caller) {
++            ydkj_restore_handler_opd(s_vblank_handler_opd, s_vblank_handler_code);
++            g_ps3_guest_caller(s_vblank_handler_opd, (uint64_t)(s_vblank_count - (u32)owed),
++                               0, 0, 0, 0, 0, 0, 0);
++        }
+     }
+     if (p & 2) {
+         /* Delivery waits for a guest thread to reach an HLE call or a timer
+@@ -1021,7 +1039,7 @@ void ppu_gcm_pump(void)
+ 
+ /* Back-compat: the old direct entry points now just mark a tick pending (so any
+  * caller other than the ticker still works) -- delivery stays on the main thread. */
+-void cellGcmTickVBlank(void) { s_vblank_count++; GCM_PENDING_SET(1); }
++void cellGcmTickVBlank(void) { s_vblank_count++; GCM_VBLANK_ADD(); GCM_PENDING_SET(1); }
+ /* Only deliver a flip completion when a flip is actually outstanding.
+  *
+  * Ticking unconditionally at 60 Hz fires the guest's flip handler even when
+@@ -1094,6 +1112,20 @@ unsigned long long ps3_ms_now(void)
+ 
+ static u32 s_sema_offset = 0;   /* NV406E semaphore offset (label window) */
+ static int s_sema_blocked_pass = 0;   /* this drain stopped on a semaphore acquire */
++static unsigned long long s_acq_t0;   /* GCM_SEMA_ACQUIRE: ms when the current wait began, 0 = none */
++static s64 s_acq_ns0, s_acq_ns;       /* the same in ns, and the total since the last take */
++static void gcm_acquire_done(void)
++{
++    if (s_acq_t0) s_acq_ns += (s64)get_timestamp_ns() - s_acq_ns0;
++    s_acq_t0 = 0;
++}
++/* Time the drain was held by acquires since the last call. Drain thread only. */
++double cellGcm_acquire_wait_ms(void)
++{
++    const double ms = (double)s_acq_ns / 1e6;
++    s_acq_ns = 0;
++    return ms;
++}
+ static int s_park_pass = 0;           /* this drain stopped on a self-JUMP park */
+ static u32 s_kick_park_off, s_kick_park_w;   /* last park (offset+1) and its word */
+ static int s_report_hold_pass = 0;    /* this drain stopped on a held GET_REPORT */
+@@ -3022,6 +3054,11 @@ static void gcm_rsx_process_fifo_unlocked(void)
+                         ps3_ft_span(PS3_FT_SEMA, 0, s_sema_offset, v, s_ft_sema_t0, ps3_ft_now());
+                         s_ft_sema_t0 = 0;
+                     }
++                    /* The wait is over: the next one starts its own bound, even
++                     * on the same label and value. Keeping the old start made a
++                     * title that acquires one label every frame give up as soon
++                     * as it had been running for GCM_SEMA_ACQUIRE_MS. */
++                    if (m == 0x68u && s_acq_t0 && vm_read32(la) == v) gcm_acquire_done();
+                     if (m == 0x64u)      s_sema_offset = v;
+                     else if (m == 0x6Cu) {
+                         /* The RSX has fetched past a RELEASE before its
+@@ -3055,18 +3092,22 @@ static void gcm_rsx_process_fifo_unlocked(void)
+                  * <ms> on the same acquire it is consumed and said so. inFAMOUS 2
+                  * acquires a label its SPU lighting writes each frame: waiting
+                  * here is what orders the RSX's sampling after that write. */
+-                static u32 b_off, b_val; static unsigned long long b_t0;
++                static u32 b_off, b_val;
+                 extern unsigned long long ps3_ms_now(void);
+                 const unsigned long long now = ps3_ms_now();
+-                if (!b_t0 || b_off != s_sema_offset || b_val != v) { b_off = s_sema_offset; b_val = v; b_t0 = now; }
+-                if (!blk_ms || now - b_t0 < blk_ms) {
++                if (!s_acq_t0 || b_off != s_sema_offset || b_val != v) {
++                    gcm_acquire_done();
++                    b_off = s_sema_offset; b_val = v;
++                    s_acq_t0 = now ? now : 1; s_acq_ns0 = (s64)get_timestamp_ns();
++                }
++                if (!blk_ms || now - s_acq_t0 < blk_ms) {
+                     if (PS3_FT_ON() && !s_ft_sema_t0) s_ft_sema_t0 = ps3_ft_now();
+                     sem_blocked = 1; break;
+                 }
+                 { static int tn; if (PS3_LOG_FIRST(tn, 12))
+                     fprintf(stderr, "[SEMA] acquire off=0x%X == 0x%08X gave up after %u ms (label 0x%08X)\n",
+                             s_sema_offset, v, blk_ms, vm_read32(la)); }
+-                b_t0 = 0;
++                gcm_acquire_done();
+             }
+         }
+                 }
+diff --git a/libs/video/rsx_d3d12_backend.c b/libs/video/rsx_d3d12_backend.c
+index 6428dfa..d3b4b7b 100644
+--- a/libs/video/rsx_d3d12_backend.c
++++ b/libs/video/rsx_d3d12_backend.c
+@@ -7795,25 +7795,27 @@ skip_dump_consider: ;
+     /* FRAME_LOG=<csv>: one line per presented frame, for frame-time percentiles
+      * (the title bar and [WAITS] are averages). Times in ms: end of the present,
+      * time inside render_frame and its three blocking waits, D3DCompile time,
+-     * GPU time (a batch is read when the next one starts, so a frame's last
++     * time the game held the GPU at a semaphore acquire (its
++     * frame limit), GPU time (a batch is read when the next one starts, so a frame's last
+      * batch counts towards the next line), time in the draw callbacks and, of
+      * that, converting indexed vertices. */
+     { static int pl = 0; static FILE* lf = NULL; static unsigned dr, bt; static double w[4], c0; static unsigned n0; static u64 tsc0; static double qpc0;
+       if (!pl) { pl = 1; const char* e = getenv("FRAME_LOG"); const double wp2_now = perf_now();
+           if (e && *e && (lf = fopen(e, "w")) != NULL) {
+               setvbuf(lf, NULL, _IOFBF, 1 << 16);
+-              fputs("t,flips,draws,batches,render,gpuwait,present,nextwait,compiles,compile_ms,gpu,draw,vtx\n", lf); tsc0 = __rdtsc(); qpc0 = wp2_now; } }
++              fputs("t,flips,draws,batches,render,gpuwait,present,nextwait,compiles,compile_ms,gpu,draw,vtx,hold\n", lf); tsc0 = __rdtsc(); qpc0 = wp2_now; } }
+       if (lf) {
+           extern unsigned cellGcm_flip_request_count(void);
++          extern double cellGcm_acquire_wait_ms(void);
+           const double wp2 = perf_now();
+           dr += s_dbg_last_draws; bt++;
+           w[0] += wp2 - s_wt_rf0; w[1] += _wstart; w[2] += _wp1 - _wp0; w[3] += wp2 - _wp1;
+           if (did_present) {
+               const double c = s_sc_vs_t + s_sc_ps_t; const unsigned n = s_sc_vs_n + s_sc_ps_n;
+               const double tk = (perf_now() - qpc0) * 1e3 / (double)(__rdtsc() - tsc0);   /* ms per tick */
+-              fprintf(lf, "%.3f,%u,%u,%u,%.3f,%.3f,%.3f,%.3f,%u,%.3f,%.3f,%.3f,%.3f\n", wp2 * 1e3, cellGcm_flip_request_count(), dr, bt,
++              fprintf(lf, "%.3f,%u,%u,%u,%.3f,%.3f,%.3f,%.3f,%u,%.3f,%.3f,%.3f,%.3f,%.3f\n", wp2 * 1e3, cellGcm_flip_request_count(), dr, bt,
+                       w[0] * 1e3, w[1] * 1e3, w[2] * 1e3, w[3] * 1e3, n - n0, (c - c0) * 1e3,
+-                      s_fl_gpu, (double)s_fl_draw * tk, (double)s_fl_vtx * tk);
++                      s_fl_gpu, (double)s_fl_draw * tk, (double)s_fl_vtx * tk, cellGcm_acquire_wait_ms());
+               s_fl_gpu = 0; s_fl_draw = s_fl_vtx = 0;
+               c0 = c; n0 = n; dr = bt = 0; w[0] = w[1] = w[2] = w[3] = 0;
+           } } }
+diff --git a/libs/video/tests/test_gcm_vblank_wait.c b/libs/video/tests/test_gcm_vblank_wait.c
+new file mode 100644
+index 0000000..4bbd2d8
+--- /dev/null
++++ b/libs/video/tests/test_gcm_vblank_wait.c
+@@ -0,0 +1,203 @@
++/* Vblanks are counted, and a frame limit built on them holds (cellGcmSys.c).
++ *
++ * A title may hold a frame with a GPU semaphore: ACQUIRE label == 0, then
++ * RELEASE label = 2, and a vblank handler that counts the label down (NCAA
++ * Football 14, 30 FPS gameplay). Two things broke that:
++ *
++ *  - ticks that arrived between two pumps reached the handler as one;
++ *  - with GCM_SEMA_ACQUIRE_MS the bound of an acquire was measured from the
++ *    first time that label and value were ever waited on, so once the title
++ *    had run that long every wait gave up at once.
++ *
++ * The first part ticks several times per pump. The second runs frames for
++ * several times the bound, ticking only while the walker is held, and checks
++ * that no acquire passed before the handler had counted the label to 0.
++ * Last, a label nobody counts down is still given up on after the bound.
++ *
++ * gcc -std=gnu17 -I include -I libs/video
++ *   libs/video/tests/test_gcm_vblank_wait.c -ffunction-sections
++ *   -fdata-sections -Wl,--gc-sections -pthread -o /tmp/test_gcm_vblank_wait
++ *   (clang on macOS: -Wl,-dead_strip)
++ */
++#include "../cellGcmSys.c"
++#include "../rsx_tiling.c"
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++/* GCM_REPORT_SPU_HOLD_MS asks the SPU task layer whether a task round is
++ * running; there are no SPU tasks here. */
++int spu_taskset_round_busy(uint32_t* ts, uint32_t* tid) { (void)ts; (void)tid; return 0; }
++uint8_t* vm_base;
++uint32_t ppu_vm_size;
++int g_resv_store_active;
++uint32_t g_ww_lo, g_ww_hi;
++void ppu_resv_break_store(uint64_t ea) { (void)ea; }
++void ps3_ww_report_inline(uint32_t a, uint64_t v, int w) { (void)a; (void)v; (void)w; }
++int spu_coh_is_reserved(uint32_t a) { (void)a; return 0; }
++void spu_coh_notify_write(uint32_t a) { (void)a; }
++void spu_lockline_lock(void) {}
++void spu_lockline_unlock(void) {}
++ps3_guest_caller_fn g_ps3_guest_caller;
++/* The walker's other consumers: no graphics backend, no lifted program. */
++PPU_THREAD_LOCAL ppu_context* g_active_ctx;
++u32 g_rsx_last_reference;
++void (*g_spu_put_hook)(uint32_t ea, uint32_t size);
++void ppu_dump_bctrl_ring(uint32_t n, const char* why) { (void)n; (void)why; }
++void ppu_dump_guest_stack(ppu_context* c, const char* why) { (void)c; (void)why; }
++void rsx_state_init(rsx_state* state) { (void)state; }
++int  rsx_process_method(rsx_state* state, u32 method, u32 data) { (void)state; (void)method; (void)data; return 0; }
++/* No microcode or constant runs here: the walker hands every word to
++ * rsx_process_method instead. */
++int  rsx_process_vp_run(rsx_state* state, u32 method, const u8* src, u32 count)
++{ (void)state; (void)method; (void)src; (void)count; return 0; }
++int  rsx_draw_engine_enabled(void) { return 0; }
++rsx_backend* rsx_get_backend(void) { return NULL; }
++void rsx_draw_engine_method(u32 method, u32 arg) { (void)method; (void)arg; }
++void rsx_draw_engine_note_flip(u32 buffer_id) { (void)buffer_id; }
++void rsx_draw_engine_guest_read(u32 l, u32 o, u32 p, u32 w, u32 h) { (void)l; (void)o; (void)p; (void)w; (void)h; }
++void rsx_draw_engine_guest_wrote(u32 l, u32 o, u32 p, u32 w, u32 h) { (void)l; (void)o; (void)p; (void)w; (void)h; }
++int  rsx_live_draw_enabled(void) { return 0; }
++void rsx_live_draw_method(u32 method, u32 arg) { (void)method; (void)arg; }
++int  rsx_live_draw_blit(u32 a, u32 b, u32 c, u32 d, u32 e, u32 f, u32 w, u32 h)
++{ (void)a; (void)b; (void)c; (void)d; (void)e; (void)f; (void)w; (void)h; return 0; }
++void rsx_live_draw_note_resolve(u32 a, u32 b, u32 c, u32 d) { (void)a; (void)b; (void)c; (void)d; }
++int  rsx_live_draw_resolve_blit(u32 a, u32 b, u32 c, u32 d, u32 e, u32 f, u32 g, u32 h,
++                                u32 i, u32 j, u32 k, u32 l)
++{ (void)a; (void)b; (void)c; (void)d; (void)e; (void)f; (void)g; (void)h; (void)i; (void)j; (void)k; (void)l; return 0; }
++
++/* The D3D12 blits, the RPCS3 capture writer and the local-store watch. */
++int  rsx_rrc_enabled(void) { return 0; }
++void rsx_rrc_word(u32 reg, u32 value, int ni, u32 i, u32 count, const rsx_state* st)
++{ (void)reg; (void)value; (void)ni; (void)i; (void)count; (void)st; }
++void rsx_draw_engine_set_display_buffer(u32 id, u32 l, u32 o, u32 p, u32 w, u32 h)
++{ (void)id; (void)l; (void)o; (void)p; (void)w; (void)h; }
++void rsx_live_draw_set_display_buffer(u32 id, u32 l, u32 o, u32 p, u32 w, u32 h)
++{ (void)id; (void)l; (void)o; (void)p; (void)w; (void)h; }
++int g_spu_ls_watch_n;
++void spu_ls_watch_slow(uint32_t a, int w, const uint8_t* p, uint32_t pc, uint32_t lr)
++{ (void)a; (void)w; (void)p; (void)pc; (void)lr; }
++#ifdef _WIN32
++void rsx_d3d12_guest_read(u32 a, u32 p, u32 w, u32 h) { (void)a; (void)p; (void)w; (void)h; }
++void rsx_d3d12_blit_rt(u32 a, u32 b, u32 c, u32 d, u32 e, u32 f) { (void)a; (void)b; (void)c; (void)d; (void)e; (void)f; }
++#endif
++
++#define SEMA_OFF  0x50u
++#define LABEL_EA  (GCM_LABEL_GUEST_BASE + SEMA_OFF)
++#define BOUND_MS  "60"
++
++/* The probe between ACQUIRE and RELEASE: the label the acquire passed on. */
++static u32 frames, early;
++void rsx_raise_user_cmd(uint32_t arg) { (void)arg; frames++; early += vm_read32(LABEL_EA) != 0; }
++
++static u32 vbl_calls, vbl_last, vbl_gaps;
++static void on_vblank(uint32_t opd, uint64_t count, uint64_t b, uint64_t c, uint64_t d,
++                      uint64_t e, uint64_t f, uint64_t g, uint64_t h)
++{
++    (void)opd; (void)b; (void)c; (void)d; (void)e; (void)f; (void)g; (void)h;
++    if (vbl_calls && (u32)count != vbl_last + 1) vbl_gaps++;
++    vbl_calls++; vbl_last = (u32)count;
++    const u32 v = vm_read32(LABEL_EA);
++    if (v) vm_write32(LABEL_EA, v - 1);
++}
++#ifdef _WIN32
++static void ms_sleep(unsigned ms) { Sleep(ms); }
++#else
++static void ms_sleep(unsigned ms) { usleep(ms * 1000); }
++#endif
++
++#define IO_ADDR   0x00100000u
++#define IO_SIZE   0x00100000u
++#define CMD_SIZE  0x00010000u
++
++static uint32_t g_heap = 0x00400000u;
++static u32 host_alloc(u32 size, u32 align)
++{
++    if (!align) align = 4;
++    g_heap = (g_heap + align - 1u) & ~(align - 1u);
++    u32 r = g_heap;
++    g_heap += size;
++    return r;
++}
++static void gw32(uint32_t ea, uint32_t v)
++{
++    uint8_t* p = vm_base + ea;
++    p[0] = (uint8_t)(v >> 24); p[1] = (uint8_t)(v >> 16); p[2] = (uint8_t)(v >> 8); p[3] = (uint8_t)v;
++}
++static void host_w32(u32 ea, u32 v) { gw32(ea, v); }
++
++static int fails;
++static void check(int ok, const char* what)
++{
++    printf("[%s] %s\n", ok ? "PASS" : "FAIL", what);
++    fails += !ok;
++}
++
++/* An incrementing method header: count words, subchannel subch. */
++static u32 put_cmd(u32 io, u32 subch, u32 method, u32 count, const u32* args)
++{
++    gw32(IO_ADDR + io, (count << 18) | (subch << 13) | method);
++    for (u32 i = 0; i < count; i++) gw32(IO_ADDR + io + 4 + i * 4, args[i]);
++    return io + 4 + count * 4;
++}
++
++int main(void)
++{
++    setvbuf(stdout, NULL, _IONBF, 0);
++#ifdef _WIN32
++    _putenv_s("GCM_SEMA_ACQUIRE", "1"); _putenv_s("GCM_SEMA_ACQUIRE_MS", BOUND_MS);
++#else
++    setenv("GCM_SEMA_ACQUIRE", "1", 1); setenv("GCM_SEMA_ACQUIRE_MS", BOUND_MS, 1);
++#endif
++    const uint32_t vm_size = ppu_hle_inject_base + 0x10000u;
++    vm_base = (uint8_t*)calloc(1, vm_size);
++    if (!vm_base) { puts("FAIL: guest VM alloc"); return 1; }
++    ppu_vm_size = vm_size;
++    u32 ctx_out = host_alloc(4, 4);
++    (void)cellGcmSetupContext(ctx_out, CMD_SIZE, IO_SIZE, IO_ADDR, host_alloc, host_w32);
++    const uint32_t ctrl = (uint32_t)(uintptr_t)cellGcmGetControlRegister();
++
++    /* Every tick reaches the handler, with its own count. */
++    g_ps3_guest_caller = on_vblank;
++    s_vblank_handler_opd = 0x100;
++    for (int i = 0; i < 3; i++) cellGcmTickVBlank();
++    ppu_gcm_pump();
++    check(vbl_calls == 3 && !vbl_gaps, "three ticks before a pump make three calls, in order");
++    ppu_gcm_pump();
++    check(vbl_calls == 3, "nothing is delivered twice");
++    for (int i = 0; i < 100; i++) cellGcmTickVBlank();
++    ppu_gcm_pump();
++    check(vbl_calls > 3 && vbl_calls <= 3 + 16 && vbl_last == s_vblank_count, "a long stall is capped and ends on the newest");
++
++    /* Frames that each hold for two vblanks. */
++    const u32 off = SEMA_OFF, zero = 0, two = 2, N = 40;
++    u32 io = 0;
++    for (u32 f = 0; f < N; f++) {
++        io = put_cmd(io, 0, 0x64u, 1, &off);
++        io = put_cmd(io, 0, 0x68u, 1, &zero);
++        io = put_cmd(io, 7, 0x0B00u, 1, &zero);
++        io = put_cmd(io, 0, 0x6Cu, 1, &two);
++    }
++    gw32(ctrl + 0, io);
++    u32 ticks = 0;
++    for (int i = 0; i < 2000 && frames < N; i++) {
++        cellGcm_rsx_process_fifo();
++        ms_sleep(2);
++        cellGcmTickVBlank(); ppu_gcm_pump(); ticks++;
++    }
++    printf("       %u frames in %u vblanks, %u acquires passed early\n", frames, ticks, early);
++    check(frames == N && early == 0, "no wait is cut short, however long the title has run");
++    check(ticks >= 2 * (N - 1) && ticks <= 2 * N + 2, "each frame takes two vblanks");
++
++    /* Nobody counts the label down any more: the bound ends the wait. */
++    s_vblank_handler_opd = 0;
++    vm_write32(LABEL_EA, 5);
++    io = put_cmd(io, 0, 0x68u, 1, &zero);
++    io = put_cmd(io, 7, 0x0B00u, 1, &zero);
++    gw32(ctrl + 0, io);
++    int t = 0;
++    for (; t < 1000 && frames == N; t += 5) { cellGcm_rsx_process_fifo(); ms_sleep(5); }
++    check(frames == N + 1 && t >= 20, "a label nobody writes is given up on after the bound");
++
++    puts(fails ? "FAILED" : "PASS");
++    return fails != 0;
++}

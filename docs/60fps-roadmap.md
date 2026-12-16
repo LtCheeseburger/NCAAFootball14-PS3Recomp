@@ -1,7 +1,7 @@
 # Roadmap to stable 60 FPS at 1280x720
 
 Plan, 2026-12-15. Every figure comes from [performance-baseline.md](performance-baseline.md) and describes the
-game before any item was built. Built since: **Q1** and the GPU half of **M0**, see [Progress](#progress). "Ceiling" is the frame rate if a cost dropped to *zero* and nothing else became the limit.
+game before any item was built. Built since: **Q1**, **T1-T3** and the GPU half of **M0**, see [Progress](#progress). "Ceiling" is the frame rate if a cost dropped to *zero* and nothing else became the limit.
 It says what an item can be worth at most. It is not a forecast.
 
 ## Where we stand
@@ -30,8 +30,10 @@ then **60 FPS** (needs the split, and a change to the game's frame interval).
 | M0 Measurement | GPU half done (patch 0053) | Live plays use about 10 ms of GPU time per frame, with the card at part of its full clock. Guest thread time is still unmeasured, and so is the cost of the log |
 | Q1 Vertex conversion | Done (patch 0052) | Indexed conversion 25-27 ms to 11-12 ms per frame. Same scene, switched back and forth: 18.2 to 24.8 FPS at the line of scrimmage, 13.6 to 18.2 in the pause menu |
 
-**T1-T3 should come next.** 19% of live-play frames now arrive faster than the game's 30 FPS, up from none, and
-nothing holds them back. The play clock still keeps real time at an average of 23 FPS.
+| T1-T3 Frame timing | Built (patch 0054, `game/main.cpp`, `run_game.bat`). Long tests still open | Vblank 59.9400 Hz over 90 s. Light stadium scenes sit at 33.4 ms per frame. No wait expired in an 11-minute run. [Figures](performance-baseline.md#after-patch-0054-the-games-30-fps-limit) |
+
+**Q2 should come next.** The limit does not make heavy scenes faster: shots of 2,000 draws or more still take
+41-56 ms and almost never reach the wait.
 
 ## Order of work and dependencies
 
@@ -55,7 +57,7 @@ M0 measure: GPU timestamps, guest thread work
 | 2 | Q1 Batched vertex conversion | Quick win | Ready to implement | High |
 | 3 | Q2 Program lookup caching | Quick win | Ready to implement | Medium |
 | 4 | Q3 Descriptor reuse | Quick win | Ready to implement | Medium |
-| 5 | T1-T3 Frame timing | Quick win | Ready to implement | High: needed before gameplay can exceed 30 |
+| 5 | T1-T3 Frame timing | Quick win | Built, long tests open | High: needed before gameplay can exceed 30 |
 | 6 | M1 Vertex cache | Medium | Requires profiling | High |
 | 7 | A1 Per-frame upload memory | Medium | Ready to implement | Enables A2 |
 | 8 | G3 PGO and LTO | Medium | Requires profiling | Unknown |
@@ -154,6 +156,8 @@ patches in `patches/ps3recomp`.
 | Expected effect | No speed gain. It keeps gameplay at the designed 30 FPS when rendering gets faster, with even pacing |
 | Test | 10 boots; a full game; tick count against real time for 10 minutes; `test_gcm_flip_stream.c` |
 | Accept when | Ticks within 0.1% of 59.94 Hz; no wait expires in a full game; a light stadium scene presents at 30, evenly spaced |
+| Built | All three, on by default. `GCM_SEMA_ACQUIRE=0` removes the limit. The time limit also had a defect: it counted from the first wait on a label, not from the current one, so it would have let every wait through after 250 ms. Test: `test_gcm_vblank_wait.c` |
+| Still open | The 10 boots, the full game and the 10-minute tick count have **not** been run. The final build has booted once with the limit on and once with it off |
 
 ### T4. Ask the game for 60
 

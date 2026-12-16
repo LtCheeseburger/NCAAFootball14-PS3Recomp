@@ -173,9 +173,10 @@ extern "C" int  rsx_null_backend_pump_messages(void);
  * -----------------------------------------------------------------------*/
 /* On real hardware the RSX raises a vblank interrupt about 60 times a second
  * and that is what drives the game's frame loop. With no RSX it is synthesized
- * here: a host thread calls cellGcmTickVBlank/TickFlip, which invoke the
- * handlers the guest registered, and drains the GCM FIFO. Without this the
- * title initialises, registers its handlers and then waits forever.
+ * here: vblank_clock calls cellGcmTickVBlank, and frame_clock completes flips
+ * and drains the GCM FIFO; guest threads then run the registered handlers.
+ * Without this the title initialises, registers its handlers and then waits
+ * forever.
  *
  * The ticks are driven off real elapsed time rather than off how long present()
  * took. A hidden or occluded window makes present block hard, and pacing the
@@ -239,6 +240,44 @@ int ncaa_vt_guard(void* vctx, uint32_t site)
     return ok;
 }
 
+/* Vblank, 59.94 Hz, on a thread of its own. The game counts vblanks in its
+ * handler to hold gameplay at 30 FPS, so ticks must not wait for the drain (a
+ * stadium frame keeps that thread busy for 20-50 ms) nor follow the ~15.6 ms
+ * steps of GetTickCount64. Deadlines come from the start time, so they do not
+ * drift. After a long stall the missed ticks are dropped. */
+static volatile LONG g_vblanks = 0;
+
+static DWORD WINAPI vblank_clock(LPVOID)
+{
+    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL);
+    LARGE_INTEGER f, t0, now;
+    QueryPerformanceFrequency(&f);
+    QueryPerformanceCounter(&t0);
+    auto deadline = [&](long long n) { return t0.QuadPart + (LONGLONG)((double)n * 1001.0 / 60000.0 * (double)f.QuadPart); };
+#ifdef _WIN32
+#ifndef CREATE_WAITABLE_TIMER_HIGH_RESOLUTION
+#define CREATE_WAITABLE_TIMER_HIGH_RESOLUTION 0x00000002
+#endif
+    HANDLE timer = CreateWaitableTimerExW(NULL, NULL, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
+#endif
+    for (long long n = 1;; n++) {
+        for (;;) {
+            QueryPerformanceCounter(&now);
+            const double left = (double)(deadline(n) - now.QuadPart) / (double)f.QuadPart;   /* s */
+            if (left <= 0) break;
+#ifdef _WIN32
+            LARGE_INTEGER due; due.QuadPart = -(LONGLONG)(left * 1e7) - 1;
+            if (timer && SetWaitableTimer(timer, &due, 0, NULL, NULL, FALSE)) { WaitForSingleObject(timer, 100); continue; }
+#endif
+            Sleep(1);
+        }
+        if (now.QuadPart - deadline(n) > f.QuadPart / 4) { t0 = now; n = 0; }   /* far behind: start over */
+        cellGcmTickVBlank();
+        InterlockedIncrement(&g_vblanks);
+    }
+    return 0;
+}
+
 static DWORD WINAPI frame_clock(LPVOID)
 {
     const char* title = getenv("PS3_TITLE");
@@ -259,7 +298,8 @@ static DWORD WINAPI frame_clock(LPVOID)
             rsx_ok ? "OK -- window open" : "FAILED");
 
     unsigned  last_flip = 0;
-    ULONGLONG next_tick = GetTickCount64();
+    LONG      last_vblank = 0;
+    CreateThread(NULL, 256u * 1024, vblank_clock, NULL, 0, NULL);
 
     /* NCAA_CLOCK_DBG=1: every 2 s, the loop's iteration count, average and worst
      * iteration time, and the time spent in drains / presents / pumps. */
@@ -304,11 +344,8 @@ static DWORD WINAPI frame_clock(LPVOID)
             }
         }
         else Sleep(1);
-        ULONGLONG now = GetTickCount64();
-
-        int fired = 0;
-        while ((long long)(now - next_tick) >= 0 && fired < 240) {
-            cellGcmTickVBlank();
+        if (const LONG vblank = g_vblanks; vblank != last_vblank) {
+            last_vblank = vblank;
             cellGcmTickFlip();
             /* Present a pending flip BEFORE draining any further. The flip
              * fires at a get==put frame boundary on the guest thread, so the
@@ -323,10 +360,7 @@ static DWORD WINAPI frame_clock(LPVOID)
              * labels the game's per-frame logic blocks on, so it has to keep
              * advancing at 60 Hz even while present() throttles. */
             if (rsx_ok) cellGcm_rsx_process_fifo();
-            next_tick += 16;             /* ~60 Hz */
-            fired++;
         }
-        if (fired >= 240) next_tick = now;   /* fell too far behind -- resync */
 
         /* Drain at the outer cadence too, not only on the 16 ms tick: titles
          * fence every render pass on a label the drain writes, and one wave of
