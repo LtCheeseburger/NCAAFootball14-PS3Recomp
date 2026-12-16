@@ -1,0 +1,451 @@
+diff --git a/libs/video/rsx_d3d12_backend.c b/libs/video/rsx_d3d12_backend.c
+index fa9c466a..baae2994 100644
+--- a/libs/video/rsx_d3d12_backend.c
++++ b/libs/video/rsx_d3d12_backend.c
+@@ -8264,17 +8264,69 @@ static void vs_arrays(const rsx_state* st, u32 prim, u32 count)
+  * them. VTX_FULL=1 fills all 16 again. */
+ static u32 s_vtx_mask = 0xFFFFu;
+ static int vp_get_vs(const rsx_state* st);
++/* The current draw's arrays, resolved once (rsx_fetch_plan). VTX_PLAN=0 goes
++ * back to resolving every attribute of every vertex; VTX_PLAN=check runs both
++ * and counts slots that differ. */
++static rsx_fetch_plan s_vplan;
++static int s_vplan_mode = -1;      /* 0 off, 1 on, 2 check */
++static int s_vtx_pos_on;           /* VTX_POS wants every fetched position */
+ static void vtx_mask_update(void)
+ {
+     static int full = -1; if (full < 0) full = getenv("VTX_FULL") ? 1 : 0;
++    if (s_vplan_mode < 0) {
++        const char* e = getenv("VTX_PLAN");
++        s_vplan_mode = !e ? 1 : !strcmp(e, "check") ? 2 : atoi(e) != 0;
++        s_vtx_pos_on = getenv("VTX_POS") != NULL;
++    }
+     s_vtx_mask = 0xFFFFu;
+-    if (full || s_vs_gpu || !s_d3d.current_rsx_state) return;
+-    const int vi = vp_get_vs(s_d3d.current_rsx_state);
+-    if (vi >= 0 && s_d3d.vp_vs[vi].in_mask) s_vtx_mask = s_d3d.vp_vs[vi].in_mask | 1u;
++    s_vplan.st = NULL;
++    if (!s_d3d.current_rsx_state) return;
++    if (!full && !s_vs_gpu) {
++        const int vi = vp_get_vs(s_d3d.current_rsx_state);
++        if (vi >= 0 && s_d3d.vp_vs[vi].in_mask) s_vtx_mask = s_d3d.vp_vs[vi].in_mask | 1u;
++    }
++    if (s_vplan_mode) rsx_fetch_plan_prepare(&s_vplan, s_d3d.current_rsx_state, s_vtx_mask);
++}
++static void vplan_check(const rsx_state* state, u32 vi, VPSlot* out16)
++{
++    static unsigned long long slots, bad, races;
++    VPSlot a[16], b[16];
++    rsx_fetch_plan_vertex(&s_vplan, vi, (float (*)[4])a);
++    for (u32 m = s_vtx_mask; m; m &= m - 1) {
++        const u32 i = (u32)__builtin_ctz(m);
++        rsx_fetch_attrib(state, (int)i, vi, b[i].v);
++        slots++;
++        if (memcmp(&a[i], &b[i], sizeof a[i])) {
++            /* The guest may have written the array between the two reads: only
++             * a difference that stays is a wrong conversion. */
++            int same = 0;
++            for (int t = 0; t < 4 && !same; t++) {
++                rsx_fetch_plan_vertex(&s_vplan, vi, (float (*)[4])a);
++                rsx_fetch_attrib(state, (int)i, vi, b[i].v);
++                same = !memcmp(&a[i], &b[i], sizeof a[i]);
++            }
++            if (same) races++;
++            else if (bad++ < 16) {
++                const rsx_vertex_attrib* q = &state->vertex_attribs[i];
++                fprintf(stderr, "[vtx-plan-check] attr %u vertex %u type %u size %u stride %u off 0x%X:"
++                                " (%g %g %g %g) want (%g %g %g %g)\n", i, vi, q->type, q->size, q->stride, q->offset,
++                        a[i].v[0], a[i].v[1], a[i].v[2], a[i].v[3], b[i].v[0], b[i].v[1], b[i].v[2], b[i].v[3]);
++            }
++        }
++        out16[i] = b[i];
++        if ((slots & 0x3FFFFFF) == 0)
++            fprintf(stderr, "[vtx-plan-check] %llu slots, %llu differ, %llu changed by the guest meanwhile\n",
++                    slots, bad, races);
++    }
+ }
+ static void read_vp_vertex(const rsx_state* state, u32 vi, VPSlot* out16)
+ {
+     if (s_vs_on > 0) s_vs.conv++;
++    if (s_vplan.st == state && state && !s_vtx_pos_on) {
++        if (s_vplan_mode == 2) vplan_check(state, vi, out16);
++        else rsx_fetch_plan_vertex(&s_vplan, vi, (float (*)[4])out16);
++        return;
++    }
+     for (u32 m = s_vtx_mask; m; m &= m - 1) {
+         const int i = (int)(u32)__builtin_ctz(m);
+         rsx_fetch_attrib(state, i, vi, out16[i].v);
+diff --git a/libs/video/rsx_vertex_fetch.c b/libs/video/rsx_vertex_fetch.c
+index 53a39aaa..5e77f3c4 100644
+--- a/libs/video/rsx_vertex_fetch.c
++++ b/libs/video/rsx_vertex_fetch.c
+@@ -147,3 +147,182 @@ decode:;
+     if (n < 3) out[2] = 0.0f;
+     if (n < 2) out[1] = 0.0f;
+ }
++
++/* ---- rsx_fetch_plan ---------------------------------------------------- */
++
++#if defined(__SSE4_1__)
++#include <smmintrin.h>
++
++/* Component type in the high bits, component count - 1 in the low two. */
++enum { RSX_FP_SLOW, RSX_FP_CONST, RSX_FP_CMP,
++       RSX_FP_F = 4, RSX_FP_SF = 8, RSX_FP_UB = 12, RSX_FP_S1 = 16,
++       RSX_FP_S32K = 20, RSX_FP_UB256 = 24 };
++
++void rsx_fetch_plan_prepare(rsx_fetch_plan* plan, const rsx_state* st, u32 mask)
++{
++    plan->st = st; plan->mask = mask; plan->count = 0;
++    for (u32 i = 0; i < 16; i++) {
++        if (!(mask & (1u << i))) continue;
++        rsx_fetch_plan_attr* p = &plan->a[plan->count++];
++        const rsx_vertex_attrib* a = &st->vertex_attribs[i];
++        p->index = (u8)i;
++        p->kind = RSX_FP_SLOW;
++        p->main = 0;
++        if (st->inline_active) continue;
++        if (!a->enabled || a->stride == 0 || !vm_base) {
++            p->kind = RSX_FP_CONST;
++            memcpy(p->value, st->vertex_data4f[i], sizeof p->value);
++            continue;
++        }
++        p->divide = p->modulo = 0;
++        if (!rsx_vertex_freq_plain(a->frequency, (st->frequency_divider_op >> i) & 1u)) {
++            static int nofreq = -1;
++            if (nofreq < 0) nofreq = getenv("VP_NOFREQ") ? 1 : 0;
++            if (nofreq) { /* every array per vertex */ }
++            else if (st->frequency_divider_op & (1u << i)) p->modulo = a->frequency;
++            else p->divide = a->frequency;
++        }
++        const u32 n = (a->size == 0 || a->size > 4) ? 4 : a->size;
++        switch (a->type) {
++        case 1: p->kind = (u8)(RSX_FP_S1    + n - 1); break;
++        case 2: p->kind = (u8)(RSX_FP_F     + n - 1); break;
++        case 3: p->kind = (u8)(RSX_FP_SF    + n - 1); break;
++        case 4: p->kind = (u8)(RSX_FP_UB    + n - 1); break;
++        case 5: p->kind = (u8)(RSX_FP_S32K  + n - 1); break;
++        case 6: p->kind = RSX_FP_CMP; break;
++        case 7: p->kind = (u8)(RSX_FP_UB256 + n - 1); break;
++        default: continue;
++        }
++        p->stride = a->stride;
++        p->main = (a->offset & 0x80000000u) != 0;
++        p->base = a->offset & 0x7FFFFFFFu;
++        if (p->main) p->page = 0xFFFFFFFFu;               /* nothing resolved yet */
++        else p->base = cellGcmResolveLocated(1, p->base); /* linear over VRAM */
++    }
++}
++
++/* n * bytes-per-component bytes, never one more: the array may end where the
++ * mapped guest memory does. Missing components are zero bytes. */
++static inline __m128i fp_load32(const u8* p, u32 n)
++{
++    switch (n) {
++    case 4:  return _mm_loadu_si128((const __m128i*)p);
++    case 3:  { u32 z; memcpy(&z, p + 8, 4);
++               return _mm_insert_epi32(_mm_loadl_epi64((const __m128i*)p), (int)z, 2); }
++    case 2:  return _mm_loadl_epi64((const __m128i*)p);
++    default: { u32 x; memcpy(&x, p, 4); return _mm_cvtsi32_si128((int)x); }
++    }
++}
++static inline __m128i fp_load16(const u8* p, u32 n)
++{
++    u32 x; u16 h;
++    switch (n) {
++    case 4:  return _mm_loadl_epi64((const __m128i*)p);
++    case 3:  memcpy(&x, p, 4); memcpy(&h, p + 4, 2);
++             return _mm_insert_epi16(_mm_cvtsi32_si128((int)x), h, 2);
++    case 2:  memcpy(&x, p, 4); return _mm_cvtsi32_si128((int)x);
++    default: memcpy(&h, p, 2); return _mm_cvtsi32_si128(h);
++    }
++}
++static inline __m128i fp_load8(const u8* p, u32 n)
++{
++    u32 x = p[0];
++    if (n == 4) memcpy(&x, p, 4);
++    else { if (n > 1) x |= (u32)p[1] << 8; if (n > 2) x |= (u32)p[2] << 16; }
++    return _mm_cvtsi32_si128((int)x);
++}
++/* Big-endian 16-bit components to 32-bit lanes, value in the HIGH half. */
++static inline __m128i fp_be16_high(__m128i v)
++{
++    return _mm_shuffle_epi8(v, _mm_setr_epi8(-1, -1, 1, 0, -1, -1, 3, 2, -1, -1, 5, 4, -1, -1, 7, 6));
++}
++/* rsx_rd_half_be on four lanes: denormals become zero, infinity and NaN keep
++ * their mantissa bits. */
++static inline __m128 fp_half(__m128i high)
++{
++    const __m128i h    = _mm_srli_epi32(high, 16);
++    const __m128i sign = _mm_and_si128(high, _mm_set1_epi32((int)0x80000000u));
++    const __m128i em   = _mm_and_si128(h, _mm_set1_epi32(0x7FFF));
++    const __m128i exp  = _mm_and_si128(h, _mm_set1_epi32(0x7C00));
++    const __m128i zero = _mm_cmpeq_epi32(exp, _mm_setzero_si128());
++    const __m128i inf  = _mm_cmpeq_epi32(exp, _mm_set1_epi32(0x7C00));
++    __m128i f = _mm_add_epi32(_mm_slli_epi32(em, 13), _mm_set1_epi32(112 << 23));
++    f = _mm_add_epi32(f, _mm_and_si128(inf, _mm_set1_epi32(112 << 23)));
++    return _mm_castsi128_ps(_mm_or_si128(sign, _mm_andnot_si128(zero, f)));
++}
++
++void rsx_fetch_plan_vertex(rsx_fetch_plan* plan, u32 vi, float (*out)[4])
++{
++    const __m128 one = _mm_set1_ps(1.0f);
++    for (u32 k = 0; k < plan->count; k++) {
++        rsx_fetch_plan_attr* a = &plan->a[k];
++        float* o = out[a->index];
++        if (a->kind == RSX_FP_CONST) { _mm_storeu_ps(o, _mm_loadu_ps(a->value)); continue; }
++        if (a->kind == RSX_FP_SLOW) {
++            float v[4];
++            rsx_fetch_attrib(plan->st, a->index, vi, v);
++            _mm_storeu_ps(o, _mm_loadu_ps(v));
++            continue;
++        }
++        const u32 ei = a->divide ? vi / a->divide : a->modulo ? vi % a->modulo : vi;
++        u32 ea = a->base + ei * a->stride;
++        if (a->main) {       /* the IO table maps 1 MB pages */
++            const u32 off = ea;
++            if ((off >> 20) != a->page) {
++                a->page = off >> 20;
++                a->page_ea = cellGcmResolveLocated(0, off & 0xFFF00000u);
++            }
++            ea = a->page_ea + (off & 0xFFFFFu);
++        }
++        const u8* p = vm_base + ea;
++        const u32 n = (a->kind & 3u) + 1u;
++        __m128 v;
++        switch (a->kind & ~3u) {
++        case RSX_FP_F:
++            v = _mm_castsi128_ps(_mm_shuffle_epi8(fp_load32(p, n),
++                _mm_setr_epi8(3, 2, 1, 0, 7, 6, 5, 4, 11, 10, 9, 8, 15, 14, 13, 12)));
++            break;
++        case RSX_FP_SF:
++            v = fp_half(fp_be16_high(fp_load16(p, n)));
++            break;
++        case RSX_FP_UB:
++            v = _mm_div_ps(_mm_cvtepi32_ps(_mm_cvtepu8_epi32(fp_load8(p, n))), _mm_set1_ps(255.0f));
++            break;
++        case RSX_FP_UB256:
++            v = _mm_cvtepi32_ps(_mm_cvtepu8_epi32(fp_load8(p, n)));
++            break;
++        case RSX_FP_S1:
++            v = _mm_div_ps(_mm_cvtepi32_ps(_mm_srai_epi32(fp_be16_high(fp_load16(p, n)), 16)),
++                           _mm_set1_ps(32767.0f));
++            break;
++        case RSX_FP_S32K:
++            v = _mm_cvtepi32_ps(_mm_srai_epi32(fp_be16_high(fp_load16(p, n)), 16));
++            break;
++        default: {           /* RSX_FP_CMP: signed 11, 11, 10 bits */
++            u32 w; memcpy(&w, p, 4);
++            w = (w >> 24) | ((w >> 8) & 0xFF00u) | ((w << 8) & 0xFF0000u) | (w << 24);
++            const __m128i c = _mm_setr_epi32((s32)(w << 21) >> 21, (s32)(w << 10) >> 21, (s32)w >> 22, 0);
++            v = _mm_div_ps(_mm_cvtepi32_ps(c), _mm_setr_ps(1023.0f, 1023.0f, 511.0f, 1.0f));
++            _mm_storeu_ps(o, _mm_blend_ps(v, one, 8));
++            continue;
++        }
++        }
++        /* Missing y and z are already +0; a missing w is 1. */
++        _mm_storeu_ps(o, n < 4 ? _mm_blend_ps(v, one, 8) : v);
++    }
++}
++
++#else  /* no SSE4.1: the same interface over rsx_fetch_attrib */
++
++void rsx_fetch_plan_prepare(rsx_fetch_plan* plan, const rsx_state* st, u32 mask)
++{
++    plan->st = st; plan->mask = mask; plan->count = 0;
++    for (u32 i = 0; i < 16; i++)
++        if (mask & (1u << i)) plan->a[plan->count++].index = (u8)i;
++}
++void rsx_fetch_plan_vertex(rsx_fetch_plan* plan, u32 vi, float (*out)[4])
++{
++    for (u32 k = 0; k < plan->count; k++)
++        rsx_fetch_attrib(plan->st, plan->a[k].index, vi, out[plan->a[k].index]);
++}
++#endif
+diff --git a/libs/video/rsx_vertex_fetch.h b/libs/video/rsx_vertex_fetch.h
+index a52a2e14..97b114f9 100644
+--- a/libs/video/rsx_vertex_fetch.h
++++ b/libs/video/rsx_vertex_fetch.h
+@@ -68,6 +68,37 @@ float rsx_rd_half_be(const u8* p);  /* 2-byte IEEE half -> float  */
+  */
+ void rsx_fetch_attrib(const rsx_state* st, int idx, u32 vi, float out[4]);
+ 
++/* rsx_fetch_attrib for many vertices of one draw. _prepare reads each
++ * attribute's array setup once: where it lives, its stride and its format.
++ * _vertex then only computes addresses and converts, and gives exactly the
++ * bytes rsx_fetch_attrib would. Inline arrays and unknown types still go
++ * through rsx_fetch_attrib.
++ *
++ * A plan is valid until the vertex state or the IO mapping changes; prepare
++ * it again for every draw. */
++typedef struct rsx_fetch_plan_attr {
++    u8  index;          /* attribute register, 0..15                      */
++    u8  kind;           /* RSX_FP_* in rsx_vertex_fetch.c                 */
++    u8  main;           /* 1 = MAIN: ea/page below are a one-entry cache  */
++    u32 base;           /* LOCAL: address of element 0; MAIN: its offset  */
++    u32 stride;
++    u32 divide, modulo; /* frequency divisor of an instanced array, or 0  */
++    u32 page, page_ea;  /* MAIN: last 1 MB page resolved and its address  */
++    float value[4];     /* constant register of a disabled array          */
++} rsx_fetch_plan_attr;
++
++typedef struct rsx_fetch_plan {
++    const rsx_state* st;
++    u32 mask, count;
++    rsx_fetch_plan_attr a[16];
++} rsx_fetch_plan;
++
++void rsx_fetch_plan_prepare(rsx_fetch_plan* plan, const rsx_state* st, u32 mask);
++
++/* Writes the plan's attributes of vertex `vi` to out[attribute]; the other
++ * slots are left alone. Never reads `out`, which may be write-combined. */
++void rsx_fetch_plan_vertex(rsx_fetch_plan* plan, u32 vi, float (*out)[4]);
++
+ #ifdef __cplusplus
+ }
+ #endif
+diff --git a/libs/video/tests/test_vertex_fetch_batch.c b/libs/video/tests/test_vertex_fetch_batch.c
+new file mode 100644
+index 00000000..040bd822
+--- /dev/null
++++ b/libs/video/tests/test_vertex_fetch_batch.c
+@@ -0,0 +1,139 @@
++/*
++ * rsx_fetch_plan against rsx_fetch_attrib, which defines the right answer.
++ *
++ * Random array setups -- every type and size, unknown types, strides and
++ * offsets, both memory locations with an IO table that scatters its pages,
++ * unmapped IO pages, frequency dividers, inline arrays, disabled arrays --
++ * must give the same 16 bytes for every attribute of every vertex, leave
++ * unselected slots alone, and never read past the array's last byte.
++ *
++ * Build, from this directory:
++ *   clang -std=gnu17 -O2 -msse4.1 -I../../../include \
++ *       test_vertex_fetch_batch.c ../rsx_vertex_fetch.c -o test_vertex_fetch_batch
++ * With an argument it also times both.
++ */
++#include "../rsx_vertex_fetch.h"
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <time.h>
++#ifdef _WIN32
++#include <windows.h>
++#else
++#include <sys/mman.h>
++#endif
++
++#define MB (1u << 20)
++#define VRAM (64u * MB)          /* guest address of local memory */
++#define LIMIT (128u * MB)        /* guest memory ends here; the next page faults */
++u8* vm_base;
++static u32 io[64];               /* IO page -> guest address, 0 = unmapped */
++u32 cellGcmResolveOffset(u32 o) { return VRAM + o; }
++u32 cellGcmResolveLocated(int local, u32 o)
++{
++    if (!local && (o >> 20) < 64 && io[o >> 20]) return io[o >> 20] | (o & 0xFFFFFu);
++    return VRAM + o;
++}
++
++static u32 rs = 12345;
++static u32 rnd(void) { rs ^= rs << 13; rs ^= rs >> 17; rs ^= rs << 5; return rs; }
++
++static void map_guest(void)
++{
++#ifdef _WIN32
++    vm_base = VirtualAlloc(NULL, (size_t)LIMIT + 65536, MEM_RESERVE, PAGE_NOACCESS);
++    if (!vm_base || !VirtualAlloc(vm_base, LIMIT, MEM_COMMIT, PAGE_READWRITE)) exit(2);
++#else
++    vm_base = mmap(NULL, (size_t)LIMIT + 65536, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
++    if (vm_base == MAP_FAILED || mprotect(vm_base, LIMIT, PROT_READ | PROT_WRITE)) exit(2);
++#endif
++}
++
++static u32 elem_bytes(u32 type, u32 n)
++{
++    return type == 6 ? 4 : (type == 1 || type == 3 || type == 5) ? n * 2 : (type == 4 || type == 7) ? n : n * 4;
++}
++
++int main(int argc, char** argv)
++{
++    (void)argv;
++    static rsx_state st;
++    static u8 inl[65536];
++    u64 slots = 0, bad = 0, touched = 0, kinds[8][5] = {{0}};
++    map_guest();
++    for (u32 i = 0; i < LIMIT; i += 4) { u32 v = rnd(); memcpy(vm_base + i, &v, 4); }
++    /* Special halves and floats: zeros, denormals, infinities, NaNs. */
++    for (u32 i = 0; i < LIMIT; i += 64) { static const u8 s[8][4] = {{0,0,0,0},{0x80,0,0x80,0},{0x7C,0,0xFC,0},
++        {0x7C,1,0xFE,0},{0,1,0x83,0xFF},{0x7F,0x80,0,1},{0xFF,0xC0,0,0},{0,0x7F,0xFF,0xFF}};
++        memcpy(vm_base + i + (rnd() & 60), s[rnd() & 7], 4); }
++    for (u32 i = 0; i < sizeof inl; i++) inl[i] = (u8)rnd();
++    for (u32 i = 0; i < 64; i++) io[i] = (i % 7 == 6) ? 0 : (1 + (i * 37) % 63) * MB;
++
++    for (int round = 0; round < 40000; round++) {
++        memset(&st, 0, sizeof st);
++        const u32 mask = (rnd() & 0xFFFF) | 1u, nv = 64;
++        st.frequency_divider_op = rnd() & 0xFFFF;
++        st.inline_active = rnd() % 16 == 0;
++        st.inline_buf = rnd() % 8 ? inl : NULL;
++        st.inline_stride = rnd() & 255;
++        for (u32 i = 0; i < 16; i++) {
++            rsx_vertex_attrib* a = &st.vertex_attribs[i];
++            st.inline_attr_off[i] = rnd() & 255;
++            for (int k = 0; k < 4; k++) { u32 v = rnd(); memcpy(&st.vertex_data4f[i][k], &v, 4); }
++            a->enabled = rnd() % 5 != 0;
++            a->type = rnd() & 7;
++            a->size = rnd() % 5;
++            a->stride = rnd() % 9 ? rnd() & 127 : 0;
++            a->frequency = rnd() % 4 ? 0 : rnd() % 5;
++            const u32 eb = elem_bytes(a->type, a->size ? a->size : 4);
++            const u32 span = (nv - 1) * a->stride + eb;
++            if (rnd() & 1) a->offset = 0x80000000u | (rnd() % (63 * MB - span));
++            else a->offset = rnd() % 4 ? rnd() % (64 * MB - span) : 64 * MB - span;  /* up to the guard */
++            if (a->enabled) kinds[a->type][a->size]++;
++        }
++        rsx_fetch_plan plan;
++        rsx_fetch_plan_prepare(&plan, &st, mask);
++        for (u32 v = 0; v < nv; v++) {
++            const u32 vi = (rnd() & 3) ? v : rnd() % nv;
++            float got[16][4], want[4];
++            memset(got, 0xA5, sizeof got);
++            rsx_fetch_plan_vertex(&plan, vi, got);
++            for (int i = 0; i < 16; i++) {
++                if (!(mask & (1u << i))) { for (int k = 0; k < 16; k++) touched += ((u8*)got[i])[k] != 0xA5; continue; }
++                rsx_fetch_attrib(&st, i, vi, want);
++                slots++;
++                if (memcmp(got[i], want, 16) && bad++ < 8)
++                    printf("attr %d type %u size %u stride %u off %X vi %u\n", i, st.vertex_attribs[i].type,
++                           st.vertex_attribs[i].size, st.vertex_attribs[i].stride, st.vertex_attribs[i].offset, vi);
++            }
++        }
++    }
++    u32 unseen = 0;
++    for (int t = 0; t < 8; t++) for (int n = 0; n < 5; n++) unseen += !kinds[t][n];
++    printf("%llu attribute fetches, %llu differ, %llu unselected bytes touched, %u formats not covered\n",
++           (unsigned long long)slots, (unsigned long long)bad, (unsigned long long)touched, unseen);
++
++    if (argc > 1) {      /* a typical skinned mesh */
++        static const u32 ty[8] = {2, 3, 4, 7, 6, 3, 5, 4}, sz[8] = {3, 4, 4, 4, 1, 2, 4, 4};
++        memset(&st, 0, sizeof st);
++        for (u32 i = 0; i < 8; i++) { rsx_vertex_attrib* a = &st.vertex_attribs[i];
++            a->enabled = 1; a->type = ty[i]; a->size = sz[i]; a->stride = 64; a->offset = i * 8; }
++        static float out[4096][16][4];
++        for (int which = 0; which < 2; which++) {
++            const clock_t t0 = clock();
++            for (int r = 0; r < 2000; r++) {
++                rsx_fetch_plan plan;
++                if (which) rsx_fetch_plan_prepare(&plan, &st, 0xFF);
++                for (u32 v = 0; v < 4096; v++) {
++                    if (which) rsx_fetch_plan_vertex(&plan, v, out[v]);
++                    else for (int i = 0; i < 8; i++) rsx_fetch_attrib(&st, i, v, out[v][i]);
++                }
++            }
++            printf("%s: %.1f ns per vertex (8 attributes)\n", which ? "plan" : "attrib",
++                   1e9 * (double)(clock() - t0) / CLOCKS_PER_SEC / (2000.0 * 4096));
++        }
++    }
++    const int ok = !bad && !touched && !unseen;
++    puts(ok ? "PASS" : "FAIL");
++    return !ok;
++}

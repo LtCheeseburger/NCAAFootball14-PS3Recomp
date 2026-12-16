@@ -144,3 +144,13 @@ frames 186 sampled targets agree in size and pitch; only this one does not. Upst
 `RSX_CAP_FILE=<path>` starts a capture when that file appears. `FRAME_LOG=<csv>` writes one line per
 presented frame (time, draws, batches, render time, waits, shader compiles); `tools/frame_stats.py`
 summarises it. Debugging aids.
+
+## Vertex arrays are resolved once per draw (patch 0052)
+`rsx_vertex_fetch.c`, `rsx_fetch_plan`. `rsx_fetch_attrib` looked up the address, divider and format again
+for every attribute of every vertex. A plan does it once per draw and converts with SSE4.1; other targets
+use the old function. Same bytes: `libs/video/tests/test_vertex_fetch_batch.c`, and `VTX_PLAN=check` in a
+running game. `VTX_PLAN=0` turns it off. In NCAA 14's stadium this is +34% FPS. Upstream candidate: yes.
+
+## GPU and vertex time in the frame log (patch 0053)
+`rsx_d3d12_backend.c`. `FRAME_LOG` gains `gpu` (two timestamps around each batch), `draw` (time in the draw
+callbacks) and `vtx` (converting indexed vertices). Nothing runs when the log is off. Debugging aid.

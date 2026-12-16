@@ -4,6 +4,9 @@ Native 1280x720, patches 0001-0051, no RenderDoc and no captures. In the stadium
 **13-24 FPS (median 17.4)**. The limit is one CPU thread, the one that turns the game's GPU commands
 into D3D12 work. The graphics card is mostly idle.
 
+> **Update, same day.** Patches 0052 and 0053 are measured under
+> [After patch 0052](#after-patch-0052). The rest of this page is the state before them.
+
 ## Test system and build
 
 | | |
@@ -152,3 +155,35 @@ Raw CSVs, profiles, scenario script and clock tests: `build/evidence-2026-12-15/
 - A frame includes the counters' own cost in the second run.
 - An early run once dropped to 6-47 FPS in the menus. It did not recur in later runs; the cause is unknown.
 - Not measured: cold shader cache, full games, other stadiums, weather, night games, dynasty mode.
+
+## After patch 0052
+
+Patch 0052 resolves a draw's vertex arrays once instead of once per attribute of every vertex.
+
+**Same scene, old and new path switched in the running game** (three turns each). This is the comparison to
+trust, because nothing else changes:
+
+| Scene | Old FPS | New FPS | Old ms | New ms | Indexed conversion, old | New |
+|---|--:|--:|--:|--:|--:|--:|
+| Line of scrimmage | 18.2 | 24.8 | 54.9 | 40.3 | 24.8 ms | 11.0 ms |
+| Pause menu, stadium-wide camera | 13.6 | 18.2 | 73.7 | 55.0 | 27.2 ms | 12.3 ms |
+
+**Baseline route again** (Tennessee at Alabama, one run each, the new one with a large file copy running):
+
+| | Before | After |
+|---|--:|--:|
+| Menus | 65 FPS | 65 FPS |
+| Two drives, average | 16.9 FPS | 25.1 FPS |
+| Frames of 1,200 draws or more: average | 16.0 FPS | 22.2 FPS |
+| Same frames: median | 17.1 FPS | 23.6 FPS |
+| Same frames: 1% low | 8.7 FPS | 10.0 FPS |
+| Same frames: 0.1% low | 5.7 FPS | 5.7 FPS |
+| Live-play frames faster than 30 FPS | 0% | 19% |
+
+The plays differ between runs, so this route overstates the gain of the patch: the switched test gives
++34% to +36%. The worst hitches did not improve.
+
+- **GPU time**, now measured with timestamps: 10 ms per frame in live plays and 3.5 ms in menus. The card was
+  below full clock, so these are upper bounds.
+- **Game speed:** the play clock counted 15 seconds in 15.7 seconds of real time at 23 FPS.
+- Evidence: `build/evidence-2026-12-15/perf/perf5-*` and `poke.py` (git-ignored).

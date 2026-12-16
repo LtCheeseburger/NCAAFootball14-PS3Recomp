@@ -1,7 +1,7 @@
 # Roadmap to stable 60 FPS at 1280x720
 
-Plan, 2026-12-15. Every figure comes from [performance-baseline.md](performance-baseline.md). Nothing here
-has been built. "Ceiling" is the frame rate if a cost dropped to *zero* and nothing else became the limit.
+Plan, 2026-12-15. Every figure comes from [performance-baseline.md](performance-baseline.md) and describes the
+game before any item was built. Built since: **Q1** and the GPU half of **M0**, see [Progress](#progress). "Ceiling" is the frame rate if a cost dropped to *zero* and nothing else became the limit.
 It says what an item can be worth at most. It is not a forecast.
 
 ## Where we stand
@@ -22,6 +22,16 @@ Three conclusions follow:
 
 So there are two milestones: **stable 30 FPS** (the game's design rate, no change to the game) and
 then **60 FPS** (needs the split, and a change to the game's frame interval).
+
+## Progress
+
+| Item | State | Result |
+|---|---|---|
+| M0 Measurement | GPU half done (patch 0053) | Live plays use about 10 ms of GPU time per frame, with the card at part of its full clock. Guest thread time is still unmeasured, and so is the cost of the log |
+| Q1 Vertex conversion | Done (patch 0052) | Indexed conversion 25-27 ms to 11-12 ms per frame. Same scene, switched back and forth: 18.2 to 24.8 FPS at the line of scrimmage, 13.6 to 18.2 in the pause menu |
+
+**T1-T3 should come next.** 19% of live-play frames now arrive faster than the game's 30 FPS, up from none, and
+nothing holds them back. The play clock still keeps real time at an average of 23 FPS.
 
 ## Order of work and dependencies
 
@@ -94,6 +104,9 @@ patches in `patches/ps3recomp`.
 | Ceiling | 25 FPS average in the stadium if the whole stage were free |
 | Test | Run old and new conversion side by side on captured draws and compare every byte (`VTX_CACHE_CHECK` already does this for the cache) |
 | Accept when | Zero differing bytes over a full game route, and indexed upload per frame falls measurably |
+| Built | Patch 0052, `rsx_fetch_plan`. It resolves the arrays once per draw but still converts vertex by vertex, because the output buffer is write-combined. `VTX_PLAN=0` restores the old path, `VTX_PLAN=check` runs both |
+| Verified | 36.9 billion values compared in menus, intro, plays and pause: none differ. Unit test: 21.8 million random fetches, none differ, no read past the end of an array |
+| Left | 11-12 ms per frame, for M1 |
 
 ### Q2. Stop re-hashing programs for every draw
 

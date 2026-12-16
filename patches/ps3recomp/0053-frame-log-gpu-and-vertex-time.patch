@@ -1,0 +1,159 @@
+diff --git a/libs/video/rsx_d3d12_backend.c b/libs/video/rsx_d3d12_backend.c
+index baae2994..6428dfae 100644
+--- a/libs/video/rsx_d3d12_backend.c
++++ b/libs/video/rsx_d3d12_backend.c
+@@ -1630,6 +1630,56 @@ static int init_d3d12(u32 width, u32 height)
+  * Frame sync helpers
+  * -----------------------------------------------------------------------*/
+ 
++/* FRAME_LOG: GPU time of each batch from two timestamps around its command
++ * list, and time-stamp-counter totals of the draw callbacks and their indexed
++ * vertex uploads. The frame log converts them to ms. */
++static int s_fl_on = -1;
++static int fl_on(void) { if (s_fl_on < 0) { const char* e = getenv("FRAME_LOG"); s_fl_on = e && *e; } return s_fl_on; }
++static u64 fl_tsc(void) { return fl_on() ? __rdtsc() : 0; }
++static u64 s_fl_draw, s_fl_vtx;
++static double s_fl_gpu;             /* ms of finished batches since the last log line */
++static struct { ID3D12QueryHeap* heap; ID3D12Resource* buf; u64 freq; int state, pending; } s_gt;
++static void gpu_time_begin(void)
++{
++    if (!fl_on() || s_gt.state < 0) return;
++    if (!s_gt.state) {
++        s_gt.state = -1;
++        D3D12_QUERY_HEAP_DESC qd = {0};
++        qd.Type = D3D12_QUERY_HEAP_TYPE_TIMESTAMP; qd.Count = 2;
++        D3D12_HEAP_PROPERTIES hp = {0}; hp.Type = D3D12_HEAP_TYPE_READBACK;
++        D3D12_RESOURCE_DESC rd = {0};
++        rd.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER; rd.Width = 2 * sizeof(u64);
++        rd.Height = 1; rd.DepthOrArraySize = 1; rd.MipLevels = 1; rd.SampleDesc.Count = 1;
++        rd.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
++        if (FAILED(s_d3d.cmd_queue->lpVtbl->GetTimestampFrequency(s_d3d.cmd_queue, &s_gt.freq)) || !s_gt.freq ||
++            FAILED(s_d3d.device->lpVtbl->CreateQueryHeap(s_d3d.device, &qd, &IID_ID3D12QueryHeap, (void**)&s_gt.heap)) ||
++            FAILED(s_d3d.device->lpVtbl->CreateCommittedResource(s_d3d.device, &hp, D3D12_HEAP_FLAG_NONE, &rd,
++                D3D12_RESOURCE_STATE_COPY_DEST, NULL, &IID_ID3D12Resource, (void**)&s_gt.buf))) {
++            fprintf(stderr, "[frame-log] no GPU timestamps\n");
++            return;
++        }
++        s_gt.state = 1;
++    }
++    s_d3d.cmd_list->lpVtbl->EndQuery(s_d3d.cmd_list, s_gt.heap, D3D12_QUERY_TYPE_TIMESTAMP, 0);
++}
++static void gpu_time_end(void)
++{
++    if (s_gt.state != 1) return;
++    s_d3d.cmd_list->lpVtbl->EndQuery(s_d3d.cmd_list, s_gt.heap, D3D12_QUERY_TYPE_TIMESTAMP, 1);
++    s_d3d.cmd_list->lpVtbl->ResolveQueryData(s_d3d.cmd_list, s_gt.heap, D3D12_QUERY_TYPE_TIMESTAMP, 0, 2, s_gt.buf, 0);
++    s_gt.pending = 1;
++}
++static void gpu_time_read(void)     /* after a wait_for_gpu */
++{
++    u64* q = NULL;
++    const D3D12_RANGE rr = { 0, 2 * sizeof(u64) }, none = { 0, 0 };
++    if (!s_gt.pending) return;
++    s_gt.pending = 0;
++    if (FAILED(s_gt.buf->lpVtbl->Map(s_gt.buf, 0, &rr, (void**)&q)) || !q) return;
++    if (q[1] > q[0]) s_fl_gpu += (double)(q[1] - q[0]) * 1e3 / (double)s_gt.freq;
++    s_gt.buf->lpVtbl->Unmap(s_gt.buf, 0, &none);
++}
++
+ static void wait_for_gpu(void)
+ {
+     u32 fi = s_d3d.frame_index;
+@@ -5967,6 +6017,7 @@ static void render_frame(void)
+      * costs little. */
+     double _wstart;
+     { double _w0 = perf_now(); wait_for_gpu(); _wstart = perf_now() - _w0; s_wt_start += _wstart; s_wt_rf0 = _w0; }
++    gpu_time_read();
+     { extern unsigned cellGcm_flip_request_count(void); s_tex_epoch = cellGcm_flip_request_count() + 1u; }
+     rdoc_frame_begin(s_d3d.draw_count);
+ 
+@@ -6005,6 +6056,7 @@ static void render_frame(void)
+     /* Reset command allocator and list */
+     s_d3d.cmd_allocators[fi]->lpVtbl->Reset(s_d3d.cmd_allocators[fi]);
+     s_d3d.cmd_list->lpVtbl->Reset(s_d3d.cmd_list, s_d3d.cmd_allocators[fi], NULL);
++    gpu_time_begin();
+     s_d3d.tex_ring_used[fi] = 0;   /* this frame index's copies are done */
+ 
+     /* Upload the bound font atlas into an R8_UNORM texture and create its SRV.
+@@ -7404,6 +7456,7 @@ skip_dump_consider: ;
+     }
+ 
+     /* Close and execute */
++    gpu_time_end();
+     s_d3d.cmd_list->lpVtbl->Close(s_d3d.cmd_list);
+     ID3D12CommandList* cmd_lists[] = {(ID3D12CommandList*)s_d3d.cmd_list};
+     s_d3d.cmd_queue->lpVtbl->ExecuteCommandLists(s_d3d.cmd_queue, 1, cmd_lists);
+@@ -7741,12 +7794,15 @@ skip_dump_consider: ;
+ 
+     /* FRAME_LOG=<csv>: one line per presented frame, for frame-time percentiles
+      * (the title bar and [WAITS] are averages). Times in ms: end of the present,
+-     * time inside render_frame and its three blocking waits, D3DCompile time. */
+-    { static int pl = 0; static FILE* lf = NULL; static unsigned dr, bt; static double w[4], c0; static unsigned n0;
+-      if (!pl) { pl = 1; const char* e = getenv("FRAME_LOG");
++     * time inside render_frame and its three blocking waits, D3DCompile time,
++     * GPU time (a batch is read when the next one starts, so a frame's last
++     * batch counts towards the next line), time in the draw callbacks and, of
++     * that, converting indexed vertices. */
++    { static int pl = 0; static FILE* lf = NULL; static unsigned dr, bt; static double w[4], c0; static unsigned n0; static u64 tsc0; static double qpc0;
++      if (!pl) { pl = 1; const char* e = getenv("FRAME_LOG"); const double wp2_now = perf_now();
+           if (e && *e && (lf = fopen(e, "w")) != NULL) {
+               setvbuf(lf, NULL, _IOFBF, 1 << 16);
+-              fputs("t,flips,draws,batches,render,gpuwait,present,nextwait,compiles,compile_ms\n", lf); } }
++              fputs("t,flips,draws,batches,render,gpuwait,present,nextwait,compiles,compile_ms,gpu,draw,vtx\n", lf); tsc0 = __rdtsc(); qpc0 = wp2_now; } }
+       if (lf) {
+           extern unsigned cellGcm_flip_request_count(void);
+           const double wp2 = perf_now();
+@@ -7754,8 +7810,11 @@ skip_dump_consider: ;
+           w[0] += wp2 - s_wt_rf0; w[1] += _wstart; w[2] += _wp1 - _wp0; w[3] += wp2 - _wp1;
+           if (did_present) {
+               const double c = s_sc_vs_t + s_sc_ps_t; const unsigned n = s_sc_vs_n + s_sc_ps_n;
+-              fprintf(lf, "%.3f,%u,%u,%u,%.3f,%.3f,%.3f,%.3f,%u,%.3f\n", wp2 * 1e3, cellGcm_flip_request_count(), dr, bt,
+-                      w[0] * 1e3, w[1] * 1e3, w[2] * 1e3, w[3] * 1e3, n - n0, (c - c0) * 1e3);
++              const double tk = (perf_now() - qpc0) * 1e3 / (double)(__rdtsc() - tsc0);   /* ms per tick */
++              fprintf(lf, "%.3f,%u,%u,%u,%.3f,%.3f,%.3f,%.3f,%u,%.3f,%.3f,%.3f,%.3f\n", wp2 * 1e3, cellGcm_flip_request_count(), dr, bt,
++                      w[0] * 1e3, w[1] * 1e3, w[2] * 1e3, w[3] * 1e3, n - n0, (c - c0) * 1e3,
++                      s_fl_gpu, (double)s_fl_draw * tk, (double)s_fl_vtx * tk);
++              s_fl_gpu = 0; s_fl_draw = s_fl_vtx = 0;
+               c0 = c; n0 = n; dr = bt = 0; w[0] = w[1] = w[2] = w[3] = 0;
+           } } }
+ 
+@@ -9630,6 +9689,7 @@ static void d3d12_draw_indexed_impl(void* ud, u32 primitive, u32 first, u32 coun
+     const long long vs_t0 = vs_begin_indexed(s_d3d.current_rsx_state, primitive, first, count);
+     int ix_used = 0, ix_cont = 0;
+     const u32 ib0 = s_d3d.vp_ib_offset;
++    const u64 fl_t0 = fl_tsc();
+     if (primitive == RSX_PRIMITIVE_TRIANGLES && ix_on()) {
+         ix_cont = ix_can_continue(first);
+         emitted = upload_tris_vp_ix(s_d3d.current_rsx_state, first, count, ix_cont);
+@@ -9648,6 +9708,7 @@ static void d3d12_draw_indexed_impl(void* ud, u32 primitive, u32 first, u32 coun
+             printf("[D3D12] draw_indexed: skipping prim=%u (not wired)\n", primitive);
+         return;
+     }
++    s_fl_vtx += fl_tsc() - fl_t0;
+     vs_end(vs_t0, emitted);
+     if (ix_used && ix_cont) {          /* a batch of the previous record's run */
+         D3D12DrawRecord* pv = &s_d3d.draws[s_d3d.draw_count - 1];
+@@ -9989,9 +10050,11 @@ static void ui_trace_record(u32 begin)
+ static void d3d12_draw_arrays(void* ud, u32 primitive, u32 first, u32 count)
+ {
+     d3d12_flush_if_full(count);
++    const u64 fl_t0 = fl_tsc();
+     vtx_mask_update();
+     const u32 n0 = s_d3d.draw_count, vc0 = (n0 && n0 <= MAX_DRAWS) ? s_d3d.draws[n0 - 1].vertex_count : 0;
+     d3d12_draw_arrays_impl(ud, primitive, first, count);
++    s_fl_draw += fl_tsc() - fl_t0;
+     ui_trace_record(n0);
+     dd_note(0, primitive, n0, vc0);
+ }
+@@ -10013,9 +10076,11 @@ static void d3d12_draw_indexed(void* ud, u32 primitive, u32 first, u32 count)
+         first -= tail;
+         count += tail;
+     }
++    const u64 fl_t0 = fl_tsc();
+     vtx_mask_update();
+     const u32 n0 = s_d3d.draw_count, vc0 = (n0 && n0 <= MAX_DRAWS) ? s_d3d.draws[n0 - 1].vertex_count : 0;
+     d3d12_draw_indexed_impl(ud, primitive, first, count);
++    s_fl_draw += fl_tsc() - fl_t0;
+     ui_trace_record(n0);
+     dd_note(1, primitive, n0, vc0);
+ }

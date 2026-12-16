@@ -334,6 +334,9 @@ Only stage 1 is built. Stadium frames run at 13-24 FPS today.
 
 Stages 5 and 6 do not need stage 4: the GPU has spare time today. They must not delay stage 3.
 
-**Next five tasks:** M0 GPU timestamps and guest timing; Q1 batched vertex conversion (38% of the graphics
-thread); Q2 program lookup caching; Q3 descriptor reuse; T1-T3 vblank and frame wait. The last is
-needed before rendering gets faster: the runtime skips the wait that holds gameplay to 30 FPS.
+**Done:** Q1 vertex conversion (patch 0052: 18.2 to 24.8 FPS at the line of scrimmage, same bytes) and
+GPU timing from M0 (patch 0053).
+
+**Next four tasks:** T1-T3 vblank and frame wait; Q2 program lookup caching; Q3 descriptor reuse; guest
+thread timing from M0. The frame wait moved to the front: the runtime skips the wait that holds gameplay
+to 30 FPS, and 19% of live-play frames are now faster than that.

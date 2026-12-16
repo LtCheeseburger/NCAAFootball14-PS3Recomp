@@ -1,7 +1,7 @@
 # Renderer handoff, 2026-12-15
 
-The canonical series is `patches/ps3recomp/0001`-`0051` on the pinned ps3recomp commit `de4f0903`.
-All 51 patches apply to a clean export, and the result matches the tree that built the tested
+The canonical series is `patches/ps3recomp/0001`-`0053` on the pinned ps3recomp commit `de4f0903`.
+All 53 patches apply to a clean export, and the result matches the tree that built the tested
 executable. Performance is in [performance-baseline.md](performance-baseline.md).
 
 ## Status

@@ -1,4 +1,4 @@
-"""Frame-time statistics from a FRAME_LOG csv (patch 0051).
+"""Frame-time statistics from a FRAME_LOG csv (patches 0051, 0053).
 
   python tools/frame_stats.py frames.csv [--marks marks.csv] [--json out.json]
 
@@ -22,7 +22,7 @@ def stats(f):
     m = lambda k: st.mean(x[1][k] for x in f)
     return {'frames': n, 'seconds': round(sum(d) / 1e3, 1), 'avg_fps': round(1000 * n / sum(d), 1), 'median_fps': round(1000 / st.median(d), 1),
             'low1': round(low(.01), 1), 'low01': round(low(.001), 1), 'p50_ms': round(pct(.5), 1), 'p95_ms': round(pct(.95), 1), 'p99_ms': round(pct(.99), 1), 'max_ms': round(d[0], 1),
-            'render_ms': round(m('render'), 2), 'gpuwait_ms': round(m('gpuwait') + m('nextwait'), 2), 'present_ms': round(m('present'), 2),
+            'render_ms': round(m('render'), 2), 'gpuwait_ms': round(m('gpuwait') + m('nextwait'), 2), 'present_ms': round(m('present'), 2), **{k + '_ms': round(m(k), 2) for k in ('gpu', 'draw', 'vtx') if k in f[0][1]},
             'draws': round(m('draws')), 'batches': round(m('batches'), 1), 'compiles': int(sum(x[1]['compiles'] for x in f)), 'compile_ms': round(sum(x[1]['compile_ms'] for x in f), 1)}
 
 fr = [(b['t'] - c['t'], b) for c, b in zip(rows, rows[1:])]
