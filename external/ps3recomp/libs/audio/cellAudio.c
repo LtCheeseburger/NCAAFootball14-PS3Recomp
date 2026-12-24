@@ -147,6 +147,7 @@ static u64            s_audio_start_us = 0;
 static unsigned long long g_audio_dropped;   /* frames the device had no room for */
 #ifdef _WIN32
 static unsigned g_audio_holes[CELL_AUDIO_PORT_MAX];   /* AUDIO_RATE: empty blocks right after a block with sound */
+static unsigned long long g_audio_gaps, g_audio_dry;   /* since the start, for cellAudio_counters */
 #endif
 static volatile int  s_mix_thread_running = 0;
 static thread_t      s_mix_thread;
@@ -498,12 +499,10 @@ static void audio_mix_one_block(void)
 #ifdef _WIN32   /* reported by the Windows mix thread's AUDIO_RATE */
         /* AUDIO_RATE: a block with nothing in it right after one with sound is a hole, the guest's audio engine late
          * with it (what the mix then plays is a click or a gap, whatever the device does). */
-        { static int hole_on = -1; static u32 prev_nz[CELL_AUDIO_PORT_MAX];
-          if (hole_on < 0) hole_on = getenv("AUDIO_RATE") ? 1 : 0;
-          if (hole_on) { int nz = 0;
-            for (u32 s2 = 0; s2 < CELL_AUDIO_BLOCK_SAMPLES * nch; s2 += 2) if (src[s2] != 0.0f) { nz = 1; break; }
-            if (!nz && prev_nz[p]) g_audio_holes[p]++;
-            prev_nz[p] = nz; } }
+        { static u32 prev_nz[CELL_AUDIO_PORT_MAX]; int nz = 0;
+          for (u32 s2 = 0; s2 < CELL_AUDIO_BLOCK_SAMPLES * nch; s2 += 2) if (src[s2] != 0.0f) { nz = 1; break; }
+          if (!nz && prev_nz[p]) { g_audio_holes[p]++; g_audio_gaps++; }
+          prev_nz[p] = nz; }
 #endif
 
         for (u32 s = 0; s < CELL_AUDIO_BLOCK_SAMPLES; s++) {
@@ -675,7 +674,7 @@ static unsigned __stdcall audio_mix_thread_func(void* arg)
         /* Device queue under half a block: it is about to play silence (an
          * audible click/stutter). AUDIO_RATE reports how often. */
         if (room >= 0 && blocks > 64 &&
-            (UINT32)room + CELL_AUDIO_BLOCK_SAMPLES / 2 >= s_wasapi_buf_frames) g_audio_underruns++;
+            (UINT32)room + CELL_AUDIO_BLOCK_SAMPLES / 2 >= s_wasapi_buf_frames) { g_audio_underruns++; g_audio_dry++; }
 #endif
         if (room < 0) {
             LARGE_INTEGER now; QueryPerformanceCounter(&now);
@@ -1246,4 +1245,11 @@ s32 cellAudioUnsetPersonalDevice(s32 iPersonalStream)
     (void)iPersonalStream;
     printf("[cellAudio] UnsetPersonalDevice(stream=%d) - stub\n", iPersonalStream);
     return CELL_OK;
+}
+
+/* For a host's performance log (libs/video/rsx_frame_stats.h). */
+void cellAudio_counters(unsigned long long* gaps, unsigned long long* dry)
+{
+    *gaps = g_audio_gaps;
+    *dry = g_audio_dry;
 }

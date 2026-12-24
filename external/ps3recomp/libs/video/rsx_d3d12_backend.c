@@ -19,6 +19,7 @@
 #include <time.h>
 #include <stdarg.h>
 #include "ps3emu/log_first.h"
+#include "rsx_frame_stats.h"
 #include "rsx_d3d12_backend.h"
 #include "rsx_present_policy.h"
 #include "rsx_primitives.h"
@@ -1696,12 +1697,15 @@ static int init_d3d12(u32 width, u32 height)
 static int s_fl_on = -1;
 static int fl_on(void) { if (s_fl_on < 0) { const char* e = getenv("FRAME_LOG"); s_fl_on = e && *e; } return s_fl_on; }
 static u64 fl_tsc(void) { return fl_on() ? __rdtsc() : 0; }
+void (*g_rsx_frame_hook)(const rsx_frame_stats* f);
 static u64 s_fl_draw, s_fl_vtx;
 static double s_fl_gpu;             /* ms of finished batches since the last log line */
-static struct { ID3D12QueryHeap* heap; ID3D12Resource* buf; u64 freq; int state, pending; } s_gt;
+static struct { ID3D12QueryHeap* heap; ID3D12Resource* buf; u64 freq; int state, open, pending; } s_gt;
 static void gpu_time_begin(void)
 {
-    if (!fl_on() || s_gt.state < 0) return;
+    s_gt.open = 0;
+    if (s_gt.state < 0) return;
+    if (!fl_on() && (!g_rsx_frame_hook || (s_d3d.frame_count & 15))) return;     /* a host's log gets one batch in 16 */
     if (!s_gt.state) {
         s_gt.state = -1;
         D3D12_QUERY_HEAP_DESC qd = {0};
@@ -1721,10 +1725,11 @@ static void gpu_time_begin(void)
         s_gt.state = 1;
     }
     s_d3d.cmd_list->lpVtbl->EndQuery(s_d3d.cmd_list, s_gt.heap, D3D12_QUERY_TYPE_TIMESTAMP, 0);
+    s_gt.open = 1;
 }
 static void gpu_time_end(void)
 {
-    if (s_gt.state != 1) return;
+    if (!s_gt.open) return;
     s_d3d.cmd_list->lpVtbl->EndQuery(s_d3d.cmd_list, s_gt.heap, D3D12_QUERY_TYPE_TIMESTAMP, 1);
     s_d3d.cmd_list->lpVtbl->ResolveQueryData(s_d3d.cmd_list, s_gt.heap, D3D12_QUERY_TYPE_TIMESTAMP, 0, 2, s_gt.buf, 0);
     s_gt.pending = 1;
@@ -7954,7 +7959,7 @@ skip_dump_consider: ;
           if (e && *e && (lf = fopen(e, "w")) != NULL) {
               setvbuf(lf, NULL, _IOFBF, 1 << 16);
               fputs("t,flips,draws,batches,render,gpuwait,present,nextwait,compiles,compile_ms,gpu,draw,vtx,hold\n", lf); tsc0 = __rdtsc(); qpc0 = wp2_now; } }
-      if (lf) {
+      if (lf || g_rsx_frame_hook) {
           extern unsigned cellGcm_flip_request_count(void);
           extern double cellGcm_acquire_wait_ms(void);
           const double wp2 = perf_now();
@@ -7962,10 +7967,16 @@ skip_dump_consider: ;
           w[0] += wp2 - s_wt_rf0; w[1] += _wstart; w[2] += _wp1 - _wp0; w[3] += wp2 - _wp1;
           if (did_present) {
               const double c = s_sc_vs_t + s_sc_ps_t; const unsigned n = s_sc_vs_n + s_sc_ps_n;
-              const double tk = (perf_now() - qpc0) * 1e3 / (double)(__rdtsc() - tsc0);   /* ms per tick */
-              fprintf(lf, "%.3f,%u,%u,%u,%.3f,%.3f,%.3f,%.3f,%u,%.3f,%.3f,%.3f,%.3f,%.3f\n", wp2 * 1e3, cellGcm_flip_request_count(), dr, bt,
+              const double hold = cellGcm_acquire_wait_ms();   /* reading it clears it */
+              if (g_rsx_frame_hook) {
+                  const rsx_frame_stats f = { wp2 * 1e3, w[0] * 1e3, w[1] * 1e3, w[2] * 1e3, w[3] * 1e3, (c - c0) * 1e3,
+                      s_fl_gpu, hold, cellGcm_flip_request_count(), dr, bt, n - n0, s_d3d.device };
+                  g_rsx_frame_hook(&f);
+              }
+              const double tk = lf ? (perf_now() - qpc0) * 1e3 / (double)(__rdtsc() - tsc0) : 0;   /* ms per tick */
+              if (lf) fprintf(lf, "%.3f,%u,%u,%u,%.3f,%.3f,%.3f,%.3f,%u,%.3f,%.3f,%.3f,%.3f,%.3f\n", wp2 * 1e3, cellGcm_flip_request_count(), dr, bt,
                       w[0] * 1e3, w[1] * 1e3, w[2] * 1e3, w[3] * 1e3, n - n0, (c - c0) * 1e3,
-                      s_fl_gpu, (double)s_fl_draw * tk, (double)s_fl_vtx * tk, cellGcm_acquire_wait_ms());
+                      s_fl_gpu, (double)s_fl_draw * tk, (double)s_fl_vtx * tk, hold);
               s_fl_gpu = 0; s_fl_draw = s_fl_vtx = 0;
               c0 = c; n0 = n; dr = bt = 0; w[0] = w[1] = w[2] = w[3] = 0;
           } } }
