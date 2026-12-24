@@ -20,11 +20,13 @@ Size is relative effort: S, M, L, XL.
 | Area | State |
 |---|---|
 | Boot, menus, exhibition plays | Working. Ten boots in a row reached the stadium |
-| Speed in the stadium | About 29 FPS on average on the test PC (Ryzen 9 9900X, RTX 4070). The heaviest shots take about 50 ms, or 20 FPS |
+| Speed in the stadium | A full game on the test PC (Ryzen 9 9900X, RTX 4070) at 720p: plays 59.8 FPS, slowest 1% 42; cutscenes 29.4, slowest 1% 13. The game itself asks for 60 and 30 |
 | What limits speed | One graphics thread. The GPU has time to spare |
-| Processor use | Down from 9.0 to 5.5 busy cores in the stadium |
-| Full game, saves, Dynasty, Road to Glory | **Never verified** |
-| Audio | Plays in the samples taken. Never checked over a full game |
+| Processor use | Down from 9.0 to 5.9 busy cores in the stadium, now at 60 FPS in plays instead of 29 |
+| Full game | One finished without a crash |
+| Saves, Dynasty, Road to Glory | **Never verified** |
+| Release | [PerfTest-Dev](https://github.com/LtCheeseburger/NCAAFootball14-PS3Recomp/releases/tag/PerfTest-Dev): setup program and performance log. No other PC has reported yet |
+| Audio | Plays through a full game, with 27 ms gaps in plays |
 | Picture | Field and uniforms fixed. Crowd, exposure and night lighting still open. Rain and snow never checked |
 
 ## Needs
@@ -43,14 +45,14 @@ Size is relative effort: S, M, L, XL.
 | N10 | **Ordinary PCs** | Only one very fast PC has ever run it | Stable 30 on a real 6-core PC | M | Simulated on fewer cores. The game now writes a [performance log](perf-test.md) that testers can send |
 | N11 | **Setup that checks itself** | Wrong or outdated game files looked like renderer bugs before | A first-run check names the bad file. One other person builds it from the README alone | S | Done on this PC: the release makes the game on the player's PC, checks the files first and needs no build tools ([how](setup-program.md)). Another person's setup is open |
 
-How N5 gets there, in order. The heavy shots spend about 48 ms: 11 converting vertices, 12 on other per-draw work, 15 preparing
-and recording, 10 reading commands.
+What N5 still lacks is an end to the stalls at scene changes, mostly outside the renderer. Over a full game the graphics thread needs 9 ms
+for a typical stadium frame and 13 ms for the slowest 1%. Slower PCs (N10, W10) need these steps, in order:
 
 1. A replay benchmark: the graphics thread runs on recorded commands without the game, so a change can be judged in about a minute.
 2. Cheaper draws: stop hashing the same programs, copying unchanged constants and rebuilding identical descriptors (Q2, Q3).
 3. Keep meshes that did not change in video memory (M1), and stop waiting for the GPU before each batch (A1).
 
-If that falls short of 30 in heavy shots, W1 becomes a need.
+If a real 6-core PC then falls short of 30 in heavy shots, W1 becomes a need.
 
 ## Wants
 
@@ -68,8 +70,15 @@ If that falls short of 30 in heavy shots, W1 becomes a need.
 | W10 | **2013-class PCs at 30** | Four-core machines from the year the game came out | N10, W1 | L |
 | W11 | **Road to Glory** | Create a player, finish a season, reload | N4, N7 | M |
 | W12 | **Lower input delay** (U5) | Newest controller state on every step, short presses never lost | W3 | S |
+| W13 | **Automatic save backups** | The launcher keeps the last copies of every save, so one bad save cannot end a season. Built together with N4 | N4 | S |
+| W14 | **Import RPCS3 saves** | Players bring the Dynasty they already have. Untested: whether RPCS3's save folders load as they are | N4 | M |
+| W15 | **60 FPS cutscenes, optional** | The game asks for 30 there (`func_00F32B90` sets the interval). First compare the length and sound of one cutscene at 30 and 60. 30 stays the default | N6 | S |
+| W16 | **Update button in the launcher** | Testers and players stay on the newest version. Asks before it downloads anything | W8 | S |
+| W17 | **Heaviest jobs as native code** | Lower processor use. The five job workers use about 2.2 cores in plays and the sound job 0.75. Rewrite one, compare its results with the generated version on the same input, measure, then decide on the next | N8 | L |
+| W18 | **A game built for the player's processor** | Setup compiles on the player's PC, so it can use AVX2 where the processor has it. Gain unknown. The results must stay the same as in the plain build | N11 | S |
 
 W3 to W6 mostly use the GPU, so they can run beside the speed work. They must not delay N3 to N5.
+W4 and W5 are the first visible upgrades to do, then W7.
 
 ## Nice to have
 
@@ -87,6 +96,9 @@ W3 to W6 mostly use the GPU, so they can run beside the speed work. They must no
 | Compiler tuning (PGO, LTO) | Gain unknown. After N5 so the profile is right | M |
 | Sending general fixes to ps3recomp | Fewer patches for us to carry. Candidates are marked in [upstream.md](upstream.md) | M |
 | Benchmark page in the launcher | Collects results from other PCs | S |
+| Automatic test player | Plays a match on every new build and reports crashes, freezes and slowdowns. The scripts used for N3 are the start of it | M |
+| Free camera and photo mode | Shares its first step with X4: find the game's camera matrix | M |
+| Dynasty exporter | Stats, recruits and schedules in a spreadsheet or web page. Build it with X5 | M |
 | Full function documentation | 16.9% have names. Name what a feature needs, not everything | XL |
 
 ## Huge upside
@@ -109,14 +121,15 @@ Run the small test before planning anything larger. Ranked by payoff against cos
 
 | Stage | Do | Beside it | Move on when |
 |---|---|---|---|
-| **1. Safe and solid** (now) | N1, N2, N3 | N4 | Three full games finish and a save reloads |
-| **2. Playable season** | N5, N7, N8 | N6, N9, W3, W4 | Heavy shots hold 30 and a Dynasty season completes |
-| **3. Release 1.0** | N10, N11 | W7, small tests for X1, X2 and X5 | Someone else builds it and plays a season on an ordinary PC |
+| **1. Safe and solid** (now) | N3, N4, W13 (N1 and N2 are done) | W15 test | Three full games finish and a save reloads |
+| **2. Playable season** | N5, N7, N8 | N6, N9, W3, W4, W14, automatic test player | Scene changes no longer stall and a Dynasty season completes |
+| **3. Release 1.0** | N10, N11 | W7, W16, W18, trial of W17, small tests for X1, X2 and X5 | Someone else builds it and plays a season on an ordinary PC |
 | **4. Better than console** | W1, W5, W8, W9 | W6, W12, small test for X3 | Graphics work at most 14 ms per frame on the test PC |
 | **5. Release 2.0** | W2, W10, W11 | Nice to have | 60 FPS with unchanged gameplay, or a clear answer that it cannot be done |
 | **6. Bets that passed their test** | X1 to X7 | | Decided one at a time |
 
-The next four tasks are N1, a full game for N3, the N2 build test, and the replay benchmark for N5.
+Next, in order: saves with automatic backups (N4, W13), Dynasty (N7), the long runs of N3, the 60 FPS cutscene test (W15), then scene-change
+stalls (N5) and sound gaps (N8). A crash or a failed setup in a tester's log goes ahead of all of them.
 
 ## Not planned
 
@@ -150,7 +163,7 @@ The next four tasks are N1, a full game for N3, the N2 build test, and the repla
 | Phase of December 18 | Now |
 |---|---|
 | 1 Rendering, synchronization, pacing | N3, N9 |
-| 2 Processor polling, SPU jobs, threads | N10, W10 |
+| 2 Processor polling, SPU jobs, threads | N10, W10, W17 |
 | 3 Gameplay timing | N6 |
 | 4 Stable 30, then 60+ | N5, W1, W2, X4 |
 | 5 Graphics settings and renderer | W3-W6, nice to have |
