@@ -3524,7 +3524,15 @@ static void gcm_rsx_process_fifo_unlocked(void)
      * does, rather than tracking a second copy of the ring's geometry. */
     /* Not on a segmented ring: its `begin` is the current segment, and the
      * segment callback (gcm_fifo_next_segment) keeps the title inside it. */
-    if (s_gcm_ctx_out_ea && !(s_seg_size && vm_read32(s_gcm_ctx_out_ea) == s_gcm_context_ea)) {
+    /* GCM_TITLE_RECYCLE=0 turns this off, for a title that moves its context
+     * through segments of a larger ring itself. This thread reads begin, end and
+     * current while the guest is rewriting them: the old `end` beside the new
+     * `current` looks like an overrun, and recycling then rewinds put and get
+     * under the title and drops a frame's commands. NCAA Football 14 froze on a
+     * park it had already left behind. */
+    static int title_recycle = -1;
+    if (title_recycle < 0) { const char* e = getenv("GCM_TITLE_RECYCLE"); title_recycle = !(e && e[0] == '0'); }
+    if (title_recycle && s_gcm_ctx_out_ea && !(s_seg_size && vm_read32(s_gcm_ctx_out_ea) == s_gcm_context_ea)) {
         u32 ctx = vm_read32(s_gcm_ctx_out_ea);
         u32 begin = ctx ? vm_read32(ctx + 0x0) : 0;
         u32 end   = ctx ? vm_read32(ctx + 0x4) : 0;
