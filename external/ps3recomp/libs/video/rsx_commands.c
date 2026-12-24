@@ -901,7 +901,8 @@ int rsx_process_method(rsx_state* state, u32 method, u32 data)
             stride += sz;
         }
         const u32 nverts = stride ? s_inline_n / stride : 0;
-        { static int _n = 0; if (PS3_LOG_FIRST(_n, 12) || getenv("INLINE_DBG"))
+        { static int _n = 0, _all = -1; if (_all < 0) _all = getenv("INLINE_DBG") ? 1 : 0;
+          if (PS3_LOG_FIRST(_n, 12) || _all)
             fprintf(stderr, "[RSX] INLINE_ARRAY prim=%u bytes=%u stride=%u -> %u verts (fp=0x%X surf=0x%X)\n",
                     state->primitive_type, s_inline_n, stride, nverts, state->shader_program,
                     state->surface_color_offset[0]); }
