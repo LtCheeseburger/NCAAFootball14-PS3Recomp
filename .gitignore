@@ -37,3 +37,5 @@ HED-DATA
 USR-DATA
 # local-only: unreleased mod tooling, personal notes
 private/
+
+!launcher/assets/tunnel.png
