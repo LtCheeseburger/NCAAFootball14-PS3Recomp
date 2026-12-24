@@ -30,6 +30,9 @@ kickoff index split, shadow texture bindings and limits of single-frame replays.
 
 ---
 
+> **Current roadmap:** [docs/roadmap.md](docs/roadmap.md) sorts all open work into needs, wants, nice to haves and huge
+> upside, and says when each need is done. The plans below stay as detail and history.
+>
 > **Forward plan:** [docs/road-to-good.md](docs/road-to-good.md) defines "good", orders the
 > remaining work (M0-M7) and has a goal prompt for an agent session. It supersedes the roadmap below.
 

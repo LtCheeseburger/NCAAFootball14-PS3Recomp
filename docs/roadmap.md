@@ -1,0 +1,160 @@
+# NCAA Football 14 PC recomp: roadmap
+
+December 24, 2026. This is the one list of what to do and why. It replaces the milestones in
+[road-to-good.md](road-to-good.md), the unified roadmap and phase order in [PLAN.md](../PLAN.md), and the order of
+work in [optimization-plan.md](optimization-plan.md). Those pages keep the technical detail.
+
+## The four groups
+
+| Group | Test for being in it |
+|---|---|
+| **Needs** | Without it, nobody can rely on this to play a season. Release 1.0 waits for all of them |
+| **Wants** | It makes this clearly better than the console version. Release 2.0 |
+| **Nice to have** | Good, small or optional. Done when convenient, never ahead of a need |
+| **Huge upside** | Uncertain, but could change what the project is. Each gets a small test first, and more only if the test works |
+
+Size is relative effort: S, M, L, XL.
+
+## Where we are
+
+| Area | State |
+|---|---|
+| Boot, menus, exhibition plays | Working. Ten boots in a row reached the stadium |
+| Speed in the stadium | About 29 FPS on average on the test PC (Ryzen 9 9900X, RTX 4070). The heaviest shots take about 50 ms, or 20 FPS |
+| What limits speed | One graphics thread. The GPU has time to spare |
+| Processor use | Down from 9.0 to 5.5 busy cores in the stadium |
+| Full game, saves, Dynasty, Road to Glory | **Never verified** |
+| Audio | Plays in the samples taken. Never checked over a full game |
+| Picture | Field and uniforms fixed. Crowd, exposure and night lighting still open. Rain and snow never checked |
+
+## Needs
+
+| # | Item | Why | Done when | Size | State |
+|--:|---|---|---|:-:|---|
+| N1 | **Save the work** | Patches 0055-0060, the idle-worker fix, the launcher and the newest documents exist only as uncommitted files on one PC | Committed, pushed, and a fresh clone builds from it | S | To do |
+| N2 | **Shorter build** | 87.6% of the generated C++ is data decoded as code. The build takes 45-60 minutes and runs out of memory with many jobs. Every other item pays this cost | The lift stops at 016D9F00, the remaining functions match the current ones, and the game still reaches gameplay | M | Idea, untested |
+| N3 | **A full game without a crash** | It is the minimum promise. An older build had a render-thread crash after about 10 minutes that was never explained | Three full games and one 2-hour run with no crash, freeze or lost graphics device, one of the games on original disc data. A hang writes a report | M | Ten boots passed |
+| N4 | **Saves that survive** | A season is worthless without them. Load and save calls exist in the toolkit; the delete call is missing | Save, quit, reload and delete work for settings, rosters and Dynasty | M | Untested |
+| N5 | **Stable 30 FPS** | It is the game's own rate in plays, and heavy shots miss it | Every scene at 30, slowest 1% at 27 or better, on the test PC | L | Limit works, heavy shots miss |
+| N6 | **Correct game speed** | Clocks are right. Running, kicking, animation and AI timing are unproven | The [timing table](60fps-roadmap.md#does-more-fps-change-the-game) measured at 30 and compared with console footage or an emulator | M | Clocks only |
+| N7 | **Dynasty** | The long-term mode, and the reason saves and stability matter | Create, play a game, simulate a full season, recruit, start year two | L | Untested |
+| N8 | **Complete audio** | Commentary and crowd carry the presentation | One full game with commentary, crowd, band and music, and no gaps | M | Short samples only |
+| N9 | **Finish the picture** | Crowd, exposure and night games differ from the reference; weather is unknown | Day, night, rain and snow captures reviewed, each difference fixed or explained | L | Partly done |
+| N10 | **Ordinary PCs** | Only one very fast PC has ever run it | Stable 30 on a real 6-core PC | M | Simulated on fewer cores |
+| N11 | **Setup that checks itself** | Wrong or outdated game files looked like renderer bugs before | A first-run check names the bad file. One other person builds it from the README alone | S | To do |
+
+How N5 gets there, in order. The heavy shots spend about 48 ms: 11 converting vertices, 12 on other per-draw work, 15 preparing
+and recording, 10 reading commands.
+
+1. A replay benchmark: the graphics thread runs on recorded commands without the game, so a change can be judged in about a minute.
+2. Cheaper draws: stop hashing the same programs, copying unchanged constants and rebuilding identical descriptors (Q2, Q3).
+3. Keep meshes that did not change in video memory (M1), and stop waiting for the GPU before each batch (A1).
+
+If that falls short of 30 in heavy shots, W1 becomes a need.
+
+## Wants
+
+| # | Item | What the player gets | Needs first | Size |
+|--:|---|---|---|:-:|
+| W1 | **Graphics on several cores** (A2, A3) | The speed for 60 FPS and for older PCs. The largest and riskiest engineering item | N5 | XL |
+| W2 | **60 FPS in plays** (U2, T4) | Smoother play. Ships only if the timing table matches at 30 and 60 | N6, W1 | L |
+| W3 | **Settings and window modes** (B1, R1, U1) | Borderless, any window size, VSync, frame limiter, a settings file | N1 | M |
+| W4 | **16x anisotropic filtering** | A sharp field into the distance. Best result for the effort | W3 | S |
+| W5 | **1080p to 4K rendering** (R2-R4) | The largest visible improvement. The GPU already has room | W3 | L |
+| W6 | **Edge smoothing** | FXAA first, then SMAA, plus sharpening | W3 | M |
+| W7 | **Mod folders** | Load College Football Revamped and other mods from a folder, without replacing original files | N3 | M |
+| W8 | **Finished launcher** | Folder pickers, file check, presets, safe start. A prototype exists | N11, W3 | M |
+| W9 | **No first-play stutter** | Shaders and pipelines prepared in the background | N5 | M |
+| W10 | **2013-class PCs at 30** | Four-core machines from the year the game came out | N10, W1 | L |
+| W11 | **Road to Glory** | Create a player, finish a season, reload | N4, N7 | M |
+| W12 | **Lower input delay** (U5) | Newest controller state on every step, short presses never lost | W3 | S |
+
+W3 to W6 mostly use the GPU, so they can run beside the speed work. They must not delay N3 to N5.
+
+## Nice to have
+
+| Item | Note | Size |
+|---|---|:-:|
+| Brightness, contrast, saturation | Final output pass | S |
+| Supersampling, FSR 1 upscaling | After W5 | S |
+| Sharper shadows | 2x and 4x shadow maps, after W5 | M |
+| Bloom, glare and depth-of-field controls | Each effect's draws must be identified first | M |
+| Ambient occlusion | Needs readable scene depth | M |
+| HDR output | Needs the scoreboard separated from the scene | L |
+| In-game settings overlay | After W3 | M |
+| Button icons for the connected controller | Probably a texture swap, after W7 | S |
+| Local multiplayer check | Up to 4 pads are supported in code; needs a real test | S |
+| Compiler tuning (PGO, LTO) | Gain unknown. After N5 so the profile is right | M |
+| Sending general fixes to ps3recomp | Fewer patches for us to carry. Candidates are marked in [upstream.md](upstream.md) | M |
+| Benchmark page in the launcher | Collects results from other PCs | S |
+| Full function documentation | 16.9% have names. Name what a feature needs, not everything | XL |
+
+## Huge upside
+
+Run the small test before planning anything larger. Ranked by payoff against cost.
+
+| # | Bet | Why it could be big | Why it might work | Small test | Main risk |
+|--:|---|---|---|---|---|
+| X1 | **A modding platform** | New playbooks, AI, sliders, menus and Dynasty rules, changed in code and not only in data files | The menus are scripts that call the game through **one** function, 0056D39C. 2,699 of the functions behind it already have names | Log every menu call, then change the result of one from outside the game | Gameplay code is far less mapped than menus |
+| X2 | **HD texture packs with live reload** | Modern uniforms, fields and helmets, seen in the game seconds after saving | Textures already pass through our decoder with a checksum. Your OpenCFX Editor knows the formats | Replace one helmet texture by its checksum while the game runs | Fields and jerseys are assembled while running, so their parts must be replaced instead |
+| X3 | **Steam Deck and Linux** | A portable NCAA 14 | ps3recomp has a Vulkan backend, and its README reports a game running under Proton | Start the current build under Proton and see how far it gets | Four small cores, so it probably depends on W1 |
+| X4 | **120 FPS and above** | Modern smoothness with the original game speed | Extra frames are drawn between game steps, so physics never changes. The same data enables DLSS and FSR | Find the camera matrix in one captured play and draw one in-between frame | Matching players between frames is research |
+| X5 | **Live game data** | Stream overlays, league websites and automatic box scores for online leagues | `peek_guest.py` already reads the running game's memory | Show score, clock and down in a browser page | Addresses move, so each value needs a stable route |
+| X6 | **More EA PS3 sports games** | One toolset, several games | Much of the work concerns EA's job system, audio and graphics code, which other titles may share | Run the SPU module extractor on a second game you own and count matches | The sharing is an assumption |
+| X7 | **Online play and shared Dynasty** | Friends in one Dynasty again | 829 classes already have names, and most are messages to EA's servers | List what the game asks for when Dynasty goes online. Research only | Needs a complete replacement server. The hardest item here, with open legal questions |
+
+**Recommended first bets:** X1 and X2. Both build on W7 and on tools you already have. X5 is a cheap third.
+
+## Order of work
+
+| Stage | Do | Beside it | Move on when |
+|---|---|---|---|
+| **1. Safe and solid** (now) | N1, N2, N3 | N4 | Three full games finish and a save reloads |
+| **2. Playable season** | N5, N7, N8 | N6, N9, W3, W4 | Heavy shots hold 30 and a Dynasty season completes |
+| **3. Release 1.0** | N10, N11 | W7, small tests for X1, X2 and X5 | Someone else builds it and plays a season on an ordinary PC |
+| **4. Better than console** | W1, W5, W8, W9 | W6, W12, small test for X3 | Graphics work at most 14 ms per frame on the test PC |
+| **5. Release 2.0** | W2, W10, W11 | Nice to have | 60 FPS with unchanged gameplay, or a clear answer that it cannot be done |
+| **6. Bets that passed their test** | X1 to X7 | | Decided one at a time |
+
+The next four tasks are N1, a full game for N3, the N2 build test, and the replay benchmark for N5.
+
+## Not planned
+
+| Item | Reason |
+|---|---|
+| Running the simulation uncapped | No way to prove physics and AI stay correct. X4 gives the smoothness instead |
+| Ray tracing, vendor frame generation, hardware MSAA | High cost and poor fit, see [modern graphics](modern-graphics-roadmap.md) |
+| Ultrawide | The game itself would have to change its camera, culling and scoreboard. Black bars come with W3 |
+| Ultimate Team | Depends on EA's servers |
+| Sharing a ready-made game or any game files | Everyone builds from their own copy |
+
+## Rules that do not change
+
+- Measure before and after, three runs each. No claim from one run.
+- Every change has a switch back for one release, and the *Original PS3* look stays available.
+- Anything that touches the game's threads gets ten boots and a full game.
+- No minimum PC is published until a real one has passed.
+- No game files, decrypted executables, generated code, keys or captures in git.
+
+## Decisions for the owner
+
+| Decision | Assumed here |
+|---|---|
+| Does 1.0 need Dynasty? | Yes. Without it, 1.0 could come after stage 1 plus N5, N8 and N9 |
+| Does 1.0 need Road to Glory? | No, it is W11 |
+| Lowest PC for 1.0 | A modern 6-core. 2013-class PCs wait for W10 |
+| Which game data must work | Both the original disc and College Football Revamped. Recent results all use Revamped data, so the original disc needs its own pass in N3 |
+
+## Where the old phases went
+
+| Phase of December 18 | Now |
+|---|---|
+| 1 Rendering, synchronization, pacing | N3, N9 |
+| 2 Processor polling, SPU jobs, threads | N10, W10 |
+| 3 Gameplay timing | N6 |
+| 4 Stable 30, then 60+ | N5, W1, W2, X4 |
+| 5 Graphics settings and renderer | W3-W6, nice to have |
+| 6 Launcher | N11, W8 |
+| 7 Function inventory | X1 |
+| 8 Full documentation | Nice to have |
+| Not in the phases: saves, audio, modes, build time, mods | N2, N4, N7, N8, W7, W11 |
