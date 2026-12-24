@@ -1,0 +1,51 @@
+NCAA Football 14 for Windows: test release "PerfTest-Dev"
+=========================================================
+
+This package holds NO game code and NO game data. It turns YOUR OWN copy of
+NCAA Football 14 (PS3, BLUS31159) into a PC version, on your PC, once.
+
+You need
+  - Windows 10 or 11, 64-bit, and a graphics card that supports Direct3D 12
+  - 8 GB of memory (16 is better) and 5 GB of free space for the setup
+  - your disc's files: the folder that contains PS3_GAME
+  - the official v1.02 update, as RPCS3 installs it: dev_hdd0\game\BLUS31159
+  - EBOOT.ELF: the update's program, decrypted with RPCS3 (next section)
+
+Decrypt the program
+  1. Copy EBOOT.BIN from dev_hdd0\game\BLUS31159\USRDIR to another folder.
+  2. In RPCS3 choose Utilities > Decrypt PS3 Binaries and pick that copy.
+  3. RPCS3 writes EBOOT.elf beside it.
+
+Set up and play
+  1. Extract the whole ZIP to a folder of your own, not Program Files.
+  2. Start NCAA14-Launcher.exe. It is not signed, so Windows may warn you:
+     "More info", then "Run anyway".
+  3. Choose the disc folder, the update folder and EBOOT.ELF.
+  4. Press SET UP. It takes 15 to 60 minutes, once. You can use the PC
+     meanwhile. If you stop it, it continues later where it was.
+  5. Press PLAY. The keyboard works, and so do Xbox, PlayStation and Switch
+     controllers.
+
+Your game folders are only read, never changed.
+
+Send a performance log: this is what the release is for
+  1. Play a few downs of a Play Now game and quit. The first match prepares
+     its shaders and stops for seconds at a time. Later matches do not.
+  2. Play again, at least one quarter.
+  3. Press "Performance logs" in the launcher and send the newest file here:
+     https://github.com/LtCheeseburger/NCAAFootball14-PS3Recomp/issues/new?template=performance-log.yml
+  The log is plain text. It names your processor, graphics card and Windows
+  version, and no person or folder. Nothing is sent by itself.
+
+If something goes wrong
+  - Setup failed: send build\setup.log. It contains your folder paths; read
+    it first.
+  - A crash or freeze: "Crash reports" in the launcher. Send the text file,
+    never the .dmp file: that one holds game memory.
+  - Do not send anyone game.dll or EBOOT.ELF. They contain the game.
+
+Expect crashes on hardware we have not seen. Saves and Dynasty are untested.
+
+This project is not affiliated with EA, the NCAA or Sony. The source code is at
+https://github.com/LtCheeseburger/NCAAFootball14-PS3Recomp (MIT licence).
+The licences of the other software in this package are in the licenses folder.

@@ -180,6 +180,16 @@ elseif(PORT_ENABLE_SPU)
     endif()
 endif()
 
+# The recompiled game as a library of its own, game.dll. This program then holds
+# only code written for the project, and can be given to others; the library is
+# made on each player's computer by the setup program (docs/setup-program.md).
+# Off for development: one program is easier to debug and profile.
+option(NCAA_GAME_DLL "Leave the recompiled game out and load it from game.dll" OFF)
+set(NCAA_LINKED_GAME ${RECOMP_SOURCES} ${SPU_SOURCES})
+if(NCAA_GAME_DLL)
+    set(NCAA_LINKED_GAME game_host.cpp dll/host.def)
+endif()
+
 add_executable(${PROJECT_NAME}
     main.cpp
     stubs.cpp
@@ -189,9 +199,15 @@ add_executable(${PROJECT_NAME}
     ncaa_debug.c        # NCAA14 watchdog helpers (separate TU: header clash with ppu_recomp.h)
     ${PS3RECOMP_SCAFFOLD}
     ${HLE_NID_TABLE}
-    ${RECOMP_SOURCES}
-    ${SPU_SOURCES}
+    ${NCAA_LINKED_GAME}
 )
+if(NCAA_GAME_DLL)
+    # ncaa14.lib, the import library game.dll is linked against.
+    set_target_properties(${PROJECT_NAME} PROPERTIES ENABLE_EXPORTS ON)
+    set_property(SOURCE main.cpp APPEND PROPERTY COMPILE_DEFINITIONS NCAA_GAME_DLL_HOST)
+    # Name the symbol file without the folder it was built in.
+    target_link_options(${PROJECT_NAME} PRIVATE "/PDBALTPATH:%_PDB%")
+endif()
 
 # The lifted SPU sources use bare #include "spu_context.h". Scope that include
 # directory (and their flags) to those TUs alone: adding it to the whole target

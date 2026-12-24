@@ -27,6 +27,7 @@ ap.add_argument('--jobs', type=int, default=8, help='lifter processes (each hold
 ap.add_argument('--whole-segment', action='store_true', help='also lift the read-only data after the code, as before')
 ap.add_argument('--skip-ppu', action='store_true')
 ap.add_argument('--skip-spu', action='store_true')
+ap.add_argument('--patched', action='store_true', help='the toolkit is already patched (a release package has no Git)')
 a = ap.parse_args()
 
 if not os.path.isfile(a.elf):
@@ -67,7 +68,8 @@ def clip_functions(path, end):
 
 
 py = sys.executable
-run(py, '-I', os.path.join(HERE, 'apply_patches.py'))
+if not a.patched:
+    run(py, '-I', os.path.join(HERE, 'apply_patches.py'))
 
 eboot = os.path.join(a.analysis, 'EBOOT')
 if not a.skip_ppu:

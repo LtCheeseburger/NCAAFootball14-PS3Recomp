@@ -14,7 +14,7 @@ built on [ps3recomp](https://github.com/sp00nznet/ps3recomp) with a D3D12 backen
 
 ## Status
 
-**December 24, 2026 · [PerfTest-Dev](https://github.com/LtCheeseburger/NCAAFootball14-PS3Recomp/releases/tag/PerfTest-Dev) · Windows x64 · Patch 0069**
+**December 24, 2026 · [PerfTest-Dev](https://github.com/LtCheeseburger/NCAAFootball14-PS3Recomp/releases/tag/PerfTest-Dev) · Windows x64 · Patch 0070**
 
 > **Have a different PC? [Send a performance log](docs/perf-test.md).** The game writes one small text
 > file per run. It shows us what holds the frame rate back on your processor and graphics card.
@@ -23,8 +23,9 @@ built on [ps3recomp](https://github.com/sp00nznet/ps3recomp) with a D3D12 backen
 finished without a crash, with the official v1.02 executable and CFBR data. That is one game on one
 PC: expect crashes and freezes elsewhere. Saves are not confirmed, and other modes need testing.
 
-This experimental source release includes the host code, build tools and 69
-runtime patches. You build `ncaa14.exe` locally from your own game files.
+The [release](https://github.com/LtCheeseburger/NCAAFootball14-PS3Recomp/releases/tag/PerfTest-Dev) is a ZIP with a
+setup program. `ncaa14.exe` holds only our own code. The recompiled game, `game.dll`, is made on your PC
+from your own copy: [how that works](docs/setup-program.md).
 
 | Area | Latest evidence |
 |---|---|
@@ -44,7 +45,21 @@ it. v0.1.0-alpha.2 is much slower. Set `GCM_SEMA_ACQUIRE=0` to remove the limit.
 
 [Renderer status and known issues](docs/renderer-handoff.md) · [Performance](docs/performance-baseline.md) · [Performance test](docs/perf-test.md) · [Roadmap](docs/roadmap.md) · [Technical plan](PLAN.md) · [Optimization and graphics plan](docs/optimization-plan.md) · [60 FPS plan](docs/60fps-roadmap.md) · [Progress log](docs/progress.md)
 
-## Requirements
+## Play it (no build tools needed)
+
+You need Windows 10 or 11 x64, a Direct3D 12 graphics card, 8 GB of memory (16 is better), 5 GB of free space for the
+setup, your own disc dump (BLUS31159), the official v1.02 update, and RPCS3 to decrypt the update's program once.
+
+1. Decrypt `USRDIR\EBOOT.BIN` of the v1.02 update with RPCS3: [steps](docs/inputs.md#decrypting-it-yourself).
+2. Download the ZIP from the [release page](https://github.com/LtCheeseburger/NCAAFootball14-PS3Recomp/releases/tag/PerfTest-Dev)
+   and extract all of it to a folder of your own.
+3. Start `NCAA14-Launcher.exe`, choose the disc folder, the update folder and the decrypted `EBOOT.ELF`, and press **SET UP**.
+   It runs once. You can use the PC meanwhile, and it continues where it was if you stop it.
+4. Press **PLAY**. Then please [send the performance log](docs/perf-test.md).
+
+Never pass on `game.dll` or `EBOOT.ELF`: they contain the game.
+
+## Build it yourself: requirements
 
 - Windows 10/11 x64, a D3D12 GPU
 - Visual Studio 2022 (clang-cl), CMake, Ninja (bundled with VS)
@@ -54,7 +69,7 @@ it. v0.1.0-alpha.2 is much slower. Set `GCM_SEMA_ACQUIRE=0` to remove the limit.
 - RPCS3, only to decrypt your own EBOOT
 - Your own NCAA Football 14 disc dump (BLUS31159, **unmodified**) + the official v1.02 update
 
-## Setup
+## Build it yourself: setup
 
 ```powershell
 git clone --recursive --branch PerfTest-Dev https://github.com/LtCheeseburger/NCAAFootball14-PS3Recomp.git

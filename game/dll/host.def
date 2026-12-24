@@ -1,0 +1,37 @@
+; What game.dll takes from the program (game/dll/game_dll.h).
+NAME ncaa14.exe
+EXPORTS
+    ps3_indirect_call
+    ps3_indirect_call_to
+    ps3_hle_call
+    lv2_syscall
+    ppu_stwcx32
+    ppu_stdcx64
+    ppu_timebase_now
+    ppu_vec_st_watch
+    vm_read8
+    vm_read16
+    vm_read32
+    vm_read64
+    vm_write8
+    vm_write16
+    vm_write32
+    vm_write64
+    ?ncaa_vt_guard@@YAHPEAXI@Z
+    spu_begin_image
+    spu_drain_call
+    spu_halt
+    spu_img_restore
+    spu_indirect_branch
+    spu_lookup
+    spu_ls_watch_slow
+    spu_overlay_register_region_reloc
+    spu_overlay_register_sig
+    spu_rchcnt
+    spu_rdch
+    spu_register_function
+    spu_stop
+    spu_workload_register_img
+    spu_wrch
+    ncaa_spu_busy
+    ncaa_spu_idle

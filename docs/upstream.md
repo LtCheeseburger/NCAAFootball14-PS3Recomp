@@ -245,3 +245,10 @@ after a test with a second title.
 `rsx_frame_stats.h`, `rsx_d3d12_backend.c`, `cellAudio.c`. A host can set `g_rsx_frame_hook` and gets the times of each
 presented frame, which the renderer takes anyway, plus the GPU's time for one batch in 16. `cellAudio_counters` returns the
 sound gaps and the times the device ran dry. `game/perf_log.cpp` uses both, see [perf-test.md](perf-test.md). Upstream candidate: yes.
+
+## Lifted code in a library of its own (patch 0070)
+
+`spu_context.h`, `spu_dispatch_mt.c`, `spu_lifter.py`. A title can compile its lifted code into a DLL beside a program that
+holds the runtime, so that the program can be passed on without game code ([setup-program.md](setup-program.md)). The lifted
+SPU files can now be compiled with `SPU_HOST_FN` set to the import keyword and with their own `SPU_THREAD_LOCAL`. Without
+those two names nothing changes. Upstream candidate: yes.

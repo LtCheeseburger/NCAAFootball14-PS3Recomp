@@ -1,5 +1,7 @@
 # Performance and Rust launcher rollout
 
+The launcher is now the setup program of the release: see [setup-program.md](setup-program.md). The section below is about building it.
+
 ## Running this prototype
 
 Build from the repository root with Windows x64 Rust MSVC and Visual Studio build tools.
@@ -9,9 +11,7 @@ cargo build --locked --manifest-path launcher/Cargo.toml --target-dir build/laun
 build\launcher\debug\ncaa14-launcher.exe
 ```
 
-Keep the launcher under the project directory. Enter the absolute disc directory containing PS3_GAME and the folder containing the v1.02 ncaa14.exe. The launcher uses inputs/EBOOT.ELF and tools/run_game.bat. NCAA14_DISC and NCAA_BUILD override saved paths on startup. Local selections live in build/launcher-paths.txt. Closing the launcher leaves the game running.
-
-The two recording options replace build/launcher-frames.csv and build/launcher-debug.log respectively on the next recorded run. Copy logs you want to keep. Leave diagnostic logging off for benchmarks. The batch file defaults to quiet buffered output. Set NCAA_DEBUG_LOG=1 for verbose unbuffered output.
+Keep the launcher under the project directory. It looks for `game.dll` beside `tools`, as in a release package; without one it offers SET UP. Paths are kept in run/launcher.txt, the output of the last start in run/last-start.log. Closing the launcher leaves the game running and stops a setup.
 
 ## Measuring progress
 

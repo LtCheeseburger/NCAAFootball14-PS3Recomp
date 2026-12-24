@@ -1,21 +1,42 @@
+//! The setup program and launcher. It holds no game code: it makes game.dll
+//! from the player's own copy (tools/setup_game.py), then starts the game.
 #![windows_subsystem = "windows"]
 use eframe::egui::{self, Color32, RichText, Vec2};
 use std::{
     env, fs,
+    io::{BufRead, BufReader, Write},
     os::windows::process::CommandExt,
     path::{Path, PathBuf},
-    process::{Child, Command},
+    process::{Child, Command, Stdio},
+    sync::mpsc::{channel, Receiver},
     time::Duration,
 };
+
+const NO_WINDOW: u32 = 0x0800_0000;
+const GOLD: Color32 = Color32::from_rgb(255, 190, 67);
+const GREY: Color32 = Color32::from_rgb(176, 188, 204);
+const RED: Color32 = Color32::from_rgb(255, 128, 112);
+
+#[derive(Default)]
+struct Setup {
+    step: String,
+    part: f32,
+    left: i64,
+    lines: Vec<String>,
+    failed: Option<String>,
+    done: bool,
+}
 
 struct Launcher {
     root: PathBuf,
     disc: String,
-    build: String,
-    log: bool,
-    debug: bool,
+    elf: String,
+    update: String,
+    ready: bool,
     status: String,
-    child: Option<Child>,
+    problems: Vec<String>,
+    game: Option<Child>,
+    setup: Option<(Child, Receiver<String>, Setup)>,
     art: egui::TextureHandle,
 }
 
@@ -30,181 +51,311 @@ fn project() -> Option<PathBuf> {
         })
 }
 
-impl Launcher {
-    fn start(&mut self) -> Result<(), String> {
-        let disc = Path::new(self.disc.trim());
-        let build = Path::new(self.build.trim());
-        for (file, msg) in [
-            (
-                disc.join("PS3_GAME/USRDIR"),
-                "Select the disc folder containing PS3_GAME.",
-            ),
-            (
-                build.join("ncaa14.exe"),
-                "Select the folder containing ncaa14.exe.",
-            ),
-            (
-                self.root.join("inputs/EBOOT.ELF"),
-                "Missing inputs/EBOOT.ELF.",
-            ),
-        ] {
-            if !file.is_absolute() || !file.exists() {
-                return Err(msg.into());
-            }
+/// What a person picks is often one folder too high or too low.
+fn disc_folder(p: PathBuf) -> PathBuf {
+    if p.join("PS3_GAME").is_dir() {
+        return p;
+    }
+    for up in p.ancestors().skip(1).take(3) {
+        if up.join("PS3_GAME").is_dir() {
+            return up.to_owned();
         }
-        let mut cmd = Command::new(env::var_os("COMSPEC").unwrap_or_else(|| "cmd.exe".into()));
-        cmd.current_dir(&self.root)
-            .args(["/d", "/v:off", "/c", r"tools\run_game.bat"])
-            .creation_flags(0x08000000)
-            .env("NCAA14_DISC", disc)
-            .env("NCAA_BUILD", build)
-            .env("NCAA_ELF", self.root.join("inputs/EBOOT.ELF"))
-            .env_remove("NCAA_LAUNCHER")
-            .env("NCAA_DEBUG_LOG", if self.debug { "1" } else { "0" })
-            .env("GCM_SEMA_ACQUIRE", "1")
-            .env_remove("FRAME_LOG");
-        let dir = self.root.join("build");
-        fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-        if self.log {
-            cmd.env("FRAME_LOG", dir.join("launcher-frames.csv"));
+    }
+    p
+}
+
+fn update_folder(p: PathBuf) -> PathBuf {
+    for sub in ["", "BLUS31159", "game/BLUS31159", "dev_hdd0/game/BLUS31159"] {
+        let d = if sub.is_empty() { p.clone() } else { p.join(sub) };
+        if d.join("USRDIR").is_dir() && d.join("PARAM.SFO").is_file() {
+            return d;
         }
-        if self.debug {
-            let file =
-                fs::File::create(dir.join("launcher-debug.log")).map_err(|e| e.to_string())?;
-            cmd.stdout(file.try_clone().map_err(|e| e.to_string())?)
-                .stderr(file);
-        }
-        self.child = Some(cmd.spawn().map_err(|e| e.to_string())?);
-        self.status = "Game running".into();
-        if fs::write(
-            dir.join("launcher-paths.txt"),
-            format!("{}\n{}", self.disc, self.build),
-        )
-        .is_err()
-        {
-            self.status.push_str(" · Could not save paths");
-        }
-        Ok(())
+    }
+    match p.parent() {
+        Some(up) if p.ends_with("USRDIR") => up.to_owned(),
+        _ => p,
     }
 }
-impl eframe::App for Launcher {
-    fn update(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
-        if let Some(child) = self.child.as_mut() {
-            match child.try_wait() {
-                Ok(Some(code)) => {
-                    self.status = format!("Game closed ({code})");
-                    self.child = None;
-                }
-                Ok(None) => ctx.request_repaint_after(Duration::from_millis(750)),
-                Err(e) => self.status = e.to_string(),
+
+fn minutes(s: i64) -> String {
+    match s {
+        i64::MIN..=-1 => String::new(),
+        0..=89 => "about a minute left".into(),
+        _ => format!("about {} minutes left", (s + 30) / 60),
+    }
+}
+
+impl Launcher {
+    fn python(&self) -> PathBuf {
+        let own = self.root.join("python/python.exe");
+        if own.is_file() { own } else { "python".into() }
+    }
+
+    /// game.dll is there and was made for this release.
+    fn check_ready(&mut self) {
+        let read = |n: &str| fs::read_to_string(self.root.join(n)).map(|s| s.trim().to_owned()).ok();
+        let wanted = read("recipe.txt");
+        self.ready = self.root.join("game.dll").is_file()
+            && (wanted.is_none() || wanted == read("game.dll.txt"));
+    }
+
+    fn save_paths(&self) {
+        let dir = self.root.join("run");
+        let _ = fs::create_dir_all(&dir);
+        let _ = fs::write(dir.join("launcher.txt"), format!("{}\n{}\n{}\n", self.disc, self.elf, self.update));
+    }
+
+    fn command(&self, program: PathBuf) -> Command {
+        let mut c = Command::new(program);
+        c.current_dir(&self.root)
+            .creation_flags(NO_WINDOW)
+            .env("NCAA14_DISC", self.disc.trim())
+            .env("NCAA14_GAME", self.update.trim())
+            .env("NCAA_ELF", self.elf.trim())
+            .env("PYTHONUTF8", "1");
+        c
+    }
+
+    fn start_setup(&mut self) {
+        self.save_paths();
+        self.problems.clear();
+        for (value, what) in [
+            (&self.disc, "Choose the disc folder first."),
+            (&self.elf, "Choose the decrypted EBOOT.ELF first."),
+            (&self.update, "Choose the update folder first."),
+        ] {
+            if value.trim().is_empty() || !Path::new(value.trim()).exists() {
+                self.status = what.into();
+                return;
             }
         }
-        egui::CentralPanel::default()
-            .frame(egui::Frame::NONE)
-            .show(ctx, |ui| {
-                let rect = ui.max_rect();
-                let w = (rect.width() * 0.43).max(355.);
-                ui.painter().image(
-                    self.art.id(),
-                    rect,
-                    egui::Rect::from_min_max(egui::pos2(0., 0.), egui::pos2(1., 1.)),
-                    Color32::WHITE,
-                );
-                let mut panel = rect;
-                panel.set_width(w);
-                ui.painter().rect_filled(
-                    panel,
-                    0.,
-                    Color32::from_rgba_unmultiplied(3, 12, 25, 185),
-                );
-                let gold = Color32::from_rgb(255, 190, 67);
-                ui.scope_builder(egui::UiBuilder::new().max_rect(panel.shrink(32.)), |ui| {
-                    ui.visuals_mut().override_text_color = Some(Color32::WHITE);
-                    ui.spacing_mut().item_spacing.y = 9.;
-                    ui.label(RichText::new("PC   /   RECOMPILATION").color(gold).strong());
-                    ui.label(RichText::new("NCAA Football 14").size(32.).strong());
-                    ui.label("Original timing   ·   Direct3D 12");
-                    ui.add_space(14.);
-                    ui.add_enabled_ui(self.child.is_none(), |ui| {
-                        ui.label("Disc folder");
-                        ui.add(
-                            egui::TextEdit::singleline(&mut self.disc).desired_width(f32::INFINITY),
-                        );
-                        ui.label("Game build folder");
-                        ui.add(
-                            egui::TextEdit::singleline(&mut self.build)
-                                .desired_width(f32::INFINITY),
-                        );
-                        ui.add_space(6.);
-                        ui.checkbox(&mut self.log, "Record frame times");
-                        ui.checkbox(&mut self.debug, "Write diagnostic log");
-                        ui.add_space(12.);
-                        if ui
-                            .add_sized(
-                                [ui.available_width(), 48.],
-                                egui::Button::new(
-                                    RichText::new("PLAY")
-                                        .strong()
-                                        .size(20.)
-                                        .color(Color32::BLACK),
-                                )
-                                .fill(gold),
-                            )
-                            .clicked()
-                        {
-                            if let Err(e) = self.start() {
-                                self.status = e;
-                            }
+        let _ = fs::create_dir_all(self.root.join("build"));
+        let mut log = fs::File::create(self.root.join("build/setup.log")).ok();
+        let child = self
+            .command(self.python())
+            .args(["-I", "-u", r"tools\setup_game.py"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn();
+        let mut child = match child {
+            Ok(c) => c,
+            Err(e) => {
+                self.status = format!("Setup could not start: {e}");
+                return;
+            }
+        };
+        let (tx, rx) = channel();
+        let (out, err) = (child.stdout.take().unwrap(), child.stderr.take().unwrap());
+        let tx2 = tx.clone();
+        std::thread::spawn(move || {
+            for l in BufReader::new(err).lines().map_while(Result::ok) {
+                if tx2.send(l).is_err() { break; }
+            }
+        });
+        std::thread::spawn(move || {
+            for l in BufReader::new(out).lines().map_while(Result::ok) {
+                if let Some(f) = log.as_mut() { let _ = writeln!(f, "{l}"); }
+                if tx.send(l).is_err() { break; }
+            }
+        });
+        self.status.clear();
+        self.setup = Some((child, rx, Setup { left: -1, step: "Starting".into(), ..Default::default() }));
+    }
+
+    /// Setup starts a compiler per processor core: end the whole tree.
+    fn stop_setup(&mut self) {
+        if let Some((mut child, _, _)) = self.setup.take() {
+            let _ = Command::new("taskkill")
+                .args(["/T", "/F", "/PID", &child.id().to_string()])
+                .creation_flags(NO_WINDOW)
+                .status();
+            let _ = child.wait();
+            self.status = "Setup stopped. It continues where it was when you start it again.".into();
+        }
+    }
+
+    fn poll_setup(&mut self) {
+        let Some((child, rx, s)) = self.setup.as_mut() else { return };
+        let take = |l: String, s: &mut Setup| {
+            if let Some(t) = l.strip_prefix("@step ") { s.step = t.into(); s.left = -1; }
+            else if let Some(t) = l.strip_prefix("@progress ") {
+                let mut n = t.split(' ').filter_map(|x| x.parse::<i64>().ok());
+                s.part = n.next().unwrap_or(0) as f32 / 1000.;
+                s.left = n.next().unwrap_or(-1);
+            }
+            else if let Some(t) = l.strip_prefix("@failed ") { s.failed = Some(t.into()); }
+            else if l == "@done" { s.done = true; }
+            else if !l.trim().is_empty() { s.lines.push(l); }
+        };
+        while let Ok(l) = rx.try_recv() { take(l, s); }
+        if let Ok(Some(code)) = child.try_wait() {
+            while let Ok(l) = rx.recv_timeout(Duration::from_millis(200)) { take(l, s); }
+            if s.done {
+                self.status = "Setup is complete.".into();
+            } else {
+                self.status = s.failed.clone().unwrap_or(format!("Setup ended early ({code})."));
+                let bad: Vec<String> = s.lines.iter()
+                    .filter(|l| l.contains("  BAD ") || l.contains("Fix: "))
+                    .map(|l| l.replace("  BAD  ", "").trim().to_owned()).collect();
+                self.problems = if bad.is_empty() { s.lines.iter().rev().take(8).rev().cloned().collect() } else { bad };
+            }
+            self.setup = None;
+            self.check_ready();
+        }
+    }
+
+    fn play(&mut self) {
+        self.save_paths();
+        let shell = env::var_os("COMSPEC").unwrap_or_else(|| "cmd.exe".into());
+        let _ = fs::create_dir_all(self.root.join("run"));
+        let mut cmd = self.command(shell.into());
+        cmd.args(["/d", "/v:off", "/c", r"tools\run_game.bat"]).stdin(Stdio::null());
+        match fs::File::create(self.root.join("run/last-start.log")) {
+            Ok(f) => {
+                if let Ok(g) = f.try_clone() { cmd.stdout(g); }
+                cmd.stderr(f);
+            }
+            Err(_) => { cmd.stdout(Stdio::null()).stderr(Stdio::null()); }
+        }
+        match cmd.spawn() {
+            Ok(c) => { self.game = Some(c); self.status = "The game is running.".into(); self.problems.clear(); }
+            Err(e) => self.status = format!("The game could not start: {e}"),
+        }
+    }
+
+    fn open(&mut self, folder: &str) {
+        let p = self.root.join(folder);
+        let _ = fs::create_dir_all(&p);
+        let _ = Command::new("explorer.exe").arg(p.as_os_str()).spawn();
+    }
+}
+
+fn row(ui: &mut egui::Ui, label: &str, hint: &str, value: &mut String, pick: impl FnOnce(&str) -> Option<PathBuf>) {
+    ui.horizontal(|ui| {
+        ui.label(RichText::new(label).strong());
+        ui.label(RichText::new(hint).small().color(GREY));
+    });
+    ui.horizontal(|ui| {
+        let w = ui.available_width() - 90.;
+        ui.add(egui::TextEdit::singleline(value).desired_width(w).text_color(Color32::WHITE));
+        if ui.add_sized([72., 22.], egui::Button::new("Choose…")).clicked() {
+            if let Some(p) = pick(value) { *value = p.to_string_lossy().into_owned(); }
+        }
+    });
+}
+
+fn folder(title: &str, now: &str) -> Option<PathBuf> {
+    let d = rfd::FileDialog::new().set_title(title);
+    if Path::new(now).is_dir() { d.set_directory(now) } else { d }.pick_folder()
+}
+
+impl eframe::App for Launcher {
+    fn on_exit(&mut self, _: Option<&eframe::glow::Context>) {
+        self.save_paths();
+        self.stop_setup();
+    }
+
+    fn update(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
+        self.poll_setup();
+        if let Some(child) = self.game.as_mut() {
+            if let Ok(Some(code)) = child.try_wait() {
+                self.status = if code.success() { "The game was closed.".into() }
+                    else { "The game ended with an error. See run\\last-start.log.".into() };
+                self.game = None;
+            }
+        }
+        if self.game.is_some() || self.setup.is_some() {
+            ctx.request_repaint_after(Duration::from_millis(250));
+        }
+        egui::CentralPanel::default().frame(egui::Frame::NONE).show(ctx, |ui| {
+            let rect = ui.max_rect();
+            ui.painter().image(self.art.id(), rect,
+                egui::Rect::from_min_max(egui::pos2(0., 0.), egui::pos2(1., 1.)), Color32::WHITE);
+            let mut panel = rect;
+            panel.set_width((rect.width() * 0.5).max(460.));
+            ui.painter().rect_filled(panel, 0., Color32::from_rgba_unmultiplied(3, 12, 25, 215));
+            ui.scope_builder(egui::UiBuilder::new().max_rect(panel.shrink(28.)), |ui| {
+                ui.visuals_mut().override_text_color = Some(Color32::WHITE);
+                ui.spacing_mut().item_spacing.y = 7.;
+                ui.label(RichText::new("PC RECOMPILATION  ·  PERFTEST-DEV").color(GOLD).strong());
+                ui.label(RichText::new("NCAA Football 14").size(30.).strong());
+                ui.add_space(6.);
+                let busy = self.setup.is_some() || self.game.is_some();
+                ui.add_enabled_ui(!busy, |ui| {
+                    row(ui, "Disc folder", "the folder that contains PS3_GAME", &mut self.disc,
+                        |now| folder("Disc folder of BLUS31159", now).map(disc_folder));
+                    row(ui, "Update folder", r"RPCS3: dev_hdd0\game\BLUS31159", &mut self.update,
+                        |now| folder("Installed v1.02 update, BLUS31159", now).map(update_folder));
+                    row(ui, "EBOOT.ELF", "the v1.02 EBOOT.BIN, decrypted with RPCS3", &mut self.elf, |now| {
+                        let d = rfd::FileDialog::new().set_title("Decrypted v1.02 EBOOT.ELF").add_filter("Decrypted program", &["elf"]);
+                        match Path::new(now).parent() { Some(p) if p.is_dir() => d.set_directory(p), _ => d }.pick_file()
+                    });
+                });
+                ui.add_space(8.);
+                let big = [ui.available_width(), 46.];
+                let gold = |t: &str| egui::Button::new(RichText::new(t).strong().size(19.).color(Color32::BLACK)).fill(GOLD);
+                let mut cancel = false;
+                if let Some((_, _, s)) = &self.setup {
+                    ui.label(RichText::new(&s.step).strong());
+                    ui.add(egui::ProgressBar::new(s.part).fill(GOLD).text(
+                        RichText::new(format!("{:.0}%", s.part * 100.)).color(Color32::BLACK)));
+                    ui.horizontal(|ui| {
+                        cancel = ui.button("Stop").clicked();
+                        ui.label(RichText::new(minutes(s.left)).color(GREY));
+                    });
+                    ui.label(RichText::new("You can use the PC meanwhile. This is needed once.").small().color(GREY));
+                } else if self.ready {
+                    if ui.add_enabled_ui(!busy, |ui| ui.add_sized(big, gold("PLAY"))).inner.clicked() { self.play(); }
+                } else if ui.add_sized(big, gold("SET UP")).clicked() {
+                    self.start_setup();
+                }
+                if cancel { self.stop_setup(); }
+                if !self.status.is_empty() {
+                    ui.label(&self.status);
+                }
+                if !self.problems.is_empty() {
+                    egui::ScrollArea::vertical().max_height((ui.available_height() - 40.).max(60.)).auto_shrink([false, true]).show(ui, |ui| {
+                        for p in &self.problems {
+                            ui.label(RichText::new(p).small().color(if p.starts_with("Fix: ") { GREY } else { RED }));
                         }
                     });
-                    ui.label(&self.status);
+                }
+                if !busy && !self.ready && self.status.is_empty() {
+                    ui.label(RichText::new("Setup turns your own copy of the game into a PC version. It takes 15 to 60 minutes, once, and needs 5 GB for that time.")
+                        .small().color(GREY));
+                }
+                ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
+                    ui.horizontal(|ui| {
+                        if ui.button("Performance logs").clicked() { self.open(r"run\perf"); }
+                        if ui.button("Crash reports").clicked() { self.open(r"run\reports"); }
+                        if self.ready && !busy && ui.button("Set up again").clicked() { self.start_setup(); }
+                    });
                 });
             });
+        });
     }
 }
+
 fn main() -> eframe::Result {
     let opts = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size(Vec2::new(1088., 612.))
-            .with_min_inner_size(Vec2::new(850., 540.)),
+            .with_min_inner_size(Vec2::new(880., 560.)),
         ..Default::default()
     };
-    eframe::run_native(
-        "NCAA Football 14",
-        opts,
-        Box::new(|cc| {
-            let root = project().ok_or("Place the launcher inside the project folder.")?;
-            let saved =
-                fs::read_to_string(root.join("build/launcher-paths.txt")).unwrap_or_default();
-            let mut lines = saved.lines();
-            let disc =
-                env::var("NCAA14_DISC").unwrap_or_else(|_| lines.next().unwrap_or_default().into());
-            let default = root.join("build/game");
-            let build = env::var("NCAA_BUILD").unwrap_or_else(|_| {
-                saved
-                    .lines()
-                    .nth(1)
-                    .unwrap_or(&default.to_string_lossy())
-                    .into()
-            });
-            let img = image::load_from_memory(include_bytes!("../assets/tunnel.png"))?.to_rgba8();
-            let pixels = egui::ColorImage::from_rgba_unmultiplied(
-                [img.width() as usize, img.height() as usize],
-                &img,
-            );
-            let art = cc
-                .egui_ctx
-                .load_texture("stadium", pixels, Default::default());
-            Ok(Box::new(Launcher {
-                root,
-                disc,
-                build,
-                art,
-                log: false,
-                debug: false,
-                status: String::new(),
-                child: None,
-            }))
-        }),
-    )
+    eframe::run_native("NCAA Football 14", opts, Box::new(|cc| {
+        let root = project().ok_or("Keep this program in its folder: it needs the files beside it. Extract the whole ZIP first.")?;
+        let saved = fs::read_to_string(root.join("run/launcher.txt")).unwrap_or_default();
+        let mut lines = saved.lines().map(str::to_owned);
+        let mut next = |var: &str| lines.next().filter(|s| !s.is_empty()).or_else(|| env::var(var).ok()).unwrap_or_default();
+        let (disc, elf, update) = (next("NCAA14_DISC"), next("NCAA_ELF"), next("NCAA14_GAME"));
+        let img = image::load_from_memory(include_bytes!("../assets/tunnel.png"))?.to_rgba8();
+        let pixels = egui::ColorImage::from_rgba_unmultiplied([img.width() as usize, img.height() as usize], &img);
+        let art = cc.egui_ctx.load_texture("stadium", pixels, Default::default());
+        let mut l = Launcher { root, disc, elf, update, ready: false, status: String::new(), problems: vec![],
+            game: None, setup: None, art };
+        l.check_ready();
+        Ok(Box::new(l))
+    }))
 }

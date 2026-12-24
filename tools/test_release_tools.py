@@ -1,0 +1,51 @@
+"""The release package's safety check, and the build script's bookkeeping. Needs no game files."""
+import os, subprocess, sys, tempfile
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+import build_game_dll as b, make_release as m, setup_game as s
+
+
+def refused(files, base):
+    for i, (name, data) in enumerate(files):
+        d = os.path.join(base, f'p{i}'); p = os.path.join(d, name)
+        os.makedirs(os.path.dirname(p), exist_ok=True)
+        open(os.path.join(d, 'ncaa14.exe'), 'wb').write(b'MZ')
+        open(p, 'wb').write(data)
+        try: m.check(d)
+        except SystemExit as e: assert name.replace('/', os.sep).split(os.sep)[-1] in str(e), e
+        else: raise AssertionError(f'{name} was let through')
+
+
+def main():
+    home = os.path.expanduser('~')
+    with tempfile.TemporaryDirectory() as t:
+        refused([('game.dll', b'MZ'), ('inputs/EBOOT.ELF', b'\x7fELF'), ('x/data.txt', b'SCE\0abc'), ('a.pdb', b'x'),
+                 ('gen/a.cpp', b'void func_00010200(ppu_context* ctx) {\n'), ('gen/b.c', b'void Job_spu_func_000000B0(spu_context* ctx) {\n'),
+                 ('log.txt', b'from ' + home.encode() + b'\\x'), ('wide.dat', home.encode('utf-16le')),
+                 ('root.txt', m.ROOT.replace('\\', '/').encode()), ('ncaa14.exe', b'\0' * 21_000_000)], t)
+        good = os.path.join(t, 'good', 'game', 'dll'); os.makedirs(good)
+        open(os.path.join(t, 'good', 'ncaa14.exe'), 'wb').write(b'MZ')
+        open(os.path.join(good, 'game_dll.h'), 'w').write('void func(void);')
+        m.check(os.path.join(t, 'good'))
+
+        # A file is compiled again when it, a header or its command changed, and not otherwise.
+        src = os.path.join(t, 'a.c'); open(src, 'w').write('int x;')
+        w = b.Build('clang', os.path.join(t, 'obj'), 1, 0); os.makedirs(w.objdir)
+        assert not w.current(src, [])
+        open(w.obj(src), 'w').write('o'); open(w.obj(src) + '.cmd', 'w').write(' '.join(w.command(src, [])))
+        assert w.current(src, []) and not w.current(src, ['-O1'])
+        w.headers = os.path.getmtime(w.obj(src)) + 5
+        assert not w.current(src, [])
+    assert b.default_jobs() >= 1 and len(s.recipe()) == 16 and s.recipe() == s.recipe()
+    # The two lists name what they should: every import of the library is an export of the program.
+    names = [l.strip() for l in open(os.path.join(b.DLL, 'host.def')) if l.startswith('    ')]
+    assert 'spu_indirect_branch' in names and 'ps3_indirect_call' in names and len(names) == len(set(names))
+    r = subprocess.run([sys.executable, '-I', os.path.join(HERE, 'setup_game.py'), '--elf', 'none.elf'], capture_output=True, text=True,
+                       env={k: v for k, v in os.environ.items() if not k.startswith('NCAA')})
+    assert r.returncode == 1 and '@failed ' in r.stdout and 'Fix: ' in r.stdout, r.stdout + r.stderr
+    print('release tools: ok')
+
+
+if __name__ == '__main__':
+    main()

@@ -96,6 +96,7 @@ extern int32_t g_sys_process_exit_code;
 /* Host-provided symbols the runtime and the HLE libraries link against. */
 uint8_t* vm_base = nullptr;
 extern uint32_t ppu_vm_size;                  /* ppu_loader.cpp: the OOB guard */
+int ncaa_game_load(void);                    /* game_host.cpp: only when the lifted code is a library */
 int ncaa_fifo_pending(void);                  /* game/ncaa_debug.c: ctrl->put != get */
 int cellGcm_fifo_kick_pending(void);         /* cellGcmSys.c: a park word was rewritten */
 
@@ -584,6 +585,9 @@ int main(int argc, char** argv)
     derive_vfs_root(argv[1]);
     printf("[boot] VFS root: %s\n", ppu_vfs_root);
 
+#ifdef NCAA_GAME_DLL_HOST
+    if (!ncaa_game_load()) return 1;   /* the lifted code is in game.dll: game/game_host.cpp */
+#endif
     ppu_recomp_register();   /* lifted function table -> address map */
     ps3_load_prx_modules();  /* this game's lifted system PRX, if it has any */
     ppu_hle_init();          /* firmware import NID -> HLE handlers */

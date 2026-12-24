@@ -3,6 +3,9 @@ setlocal
 rem Run ncaa14.exe. Disc is read from the RPCS3 disc folder (read-only use);
 rem all writable state (/dev_hdd0: saves, cache) goes to the local, git-ignored run\dev_hdd0.
 set "ROOT=%~dp0.."
+rem A release package brings its own Python, and has ncaa14.exe and game.dll beside this folder.
+if exist "%ROOT%\python\python.exe" set "PATH=%ROOT%\python;%PATH%"
+if not defined NCAA_BUILD if exist "%ROOT%\ncaa14.exe" set "NCAA_BUILD=%ROOT%"
 rem Base game: official v1.02 EBOOT decrypted to inputs\EBOOT.ELF, unmodified disc data.
 rem NCAA14_DISC = your BLUS31159 disc folder (read-only). NCAA14_GAME (optional) = the
 rem installed v1.02 update folder; it is mirrored into run\dev_hdd0 so nothing is written there.
