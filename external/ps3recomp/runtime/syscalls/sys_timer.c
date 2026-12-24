@@ -129,6 +129,48 @@ static void write_be64(uint32_t addr, uint64_t val)
     *p = val;
 }
 
+#ifdef _WIN32
+/* PS3_USLEEP_SPIN_US=<n>: a thread that has been in back-to-back sub-millisecond
+ * sleeps for n microseconds sleeps for real from then on. Unset: never.
+ *
+ * Sub-millisecond sleeps are timed by spinning, since a Windows timer rounds
+ * them up to ~0.5 ms. A guest loop that polls with usleep(50) then holds a
+ * whole core for as long as it waits. A wait that ends soon stays exact here;
+ * one that does not gives the core back, and is noticed up to ~0.5 ms late.
+ * Sleeps count as back to back while the guest does less than
+ * USLEEP_GAP_US of work between them. Returns 1 if it slept. */
+#define USLEEP_GAP_US 100
+#ifndef CREATE_WAITABLE_TIMER_HIGH_RESOLUTION
+#define CREATE_WAITABLE_TIMER_HIGH_RESOLUTION 0x00000002
+#endif
+static int usleep_long_poll(uint64_t usec)
+{
+    static int64_t spin_us = -1;
+    static _Thread_local int64_t t_first, t_last;   /* this run of sleeps: start, latest end */
+    static _Thread_local HANDLE t_timer;             /* closed with the process */
+    if (spin_us < 0) { const char* e = getenv("PS3_USLEEP_SPIN_US"); spin_us = e && *e ? strtoll(e, 0, 10) : 0;
+                       if (spin_us < 0) spin_us = 0; }
+    if (!spin_us) return 0;
+    ensure_qpc_init();
+    const int64_t f = s_qpc_freq.QuadPart;
+    LARGE_INTEGER now; QueryPerformanceCounter(&now);
+    if (!t_last || now.QuadPart - t_last > USLEEP_GAP_US * f / 1000000) t_first = now.QuadPart;
+    int slept = 0;
+    if (now.QuadPart - t_first >= spin_us * f / 1000000) {
+        if (!t_timer) t_timer = CreateWaitableTimerExW(NULL, NULL, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
+        LARGE_INTEGER due; due.QuadPart = -(LONGLONG)(usec * 10);
+        if (t_timer && SetWaitableTimer(t_timer, &due, 0, NULL, NULL, FALSE)) {
+            WaitForSingleObject(t_timer, 100);
+            slept = 1;
+        }
+    }
+    /* The spin that follows when this returns 0 ends about `usec` from now. */
+    QueryPerformanceCounter(&now);
+    t_last = now.QuadPart + (slept ? 0 : (int64_t)usec * f / 1000000);
+    return slept;
+}
+#endif
+
 /* ---------------------------------------------------------------------------
  * sys_timer_usleep
  *
@@ -272,6 +314,8 @@ int64_t sys_timer_usleep(ppu_context* ctx)
         } else {
             Sleep((DWORD)(usec / 1000));
         }
+    } else if (usec > 0 && usleep_long_poll(usec)) {
+        /* slept for real: see usleep_long_poll */
     } else if (usec > 0) {
         /* Sub-millisecond sleep. Sleep()/waitable timers round up to the
          * ~0.5-1 ms scheduler quantum, far too coarse for a guest that relies
