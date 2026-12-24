@@ -41,7 +41,7 @@ Size is relative effort: S, M, L, XL.
 | N8 | **Complete audio** | Commentary and crowd carry the presentation | One full game with commentary, crowd, band and music, and no gaps | M | A defect is known: in plays the sound drops out for 27 ms at a time, at worst a third of it. Patch 0068 removes about two thirds of the gaps |
 | N9 | **Finish the picture** | Crowd, exposure and night games differ from the reference; weather is unknown | Day, night, rain and snow captures reviewed, each difference fixed or explained | L | Partly done |
 | N10 | **Ordinary PCs** | Only one very fast PC has ever run it | Stable 30 on a real 6-core PC | M | Simulated on fewer cores. The game now writes a [performance log](perf-test.md) that testers can send |
-| N11 | **Setup that checks itself** | Wrong or outdated game files looked like renderer bugs before | A first-run check names the bad file. One other person builds it from the README alone | S | `check_setup.py` names the bad file. Another person's build is open |
+| N11 | **Setup that checks itself** | Wrong or outdated game files looked like renderer bugs before | A first-run check names the bad file. One other person builds it from the README alone | S | Done on this PC: the release makes the game on the player's PC, checks the files first and needs no build tools ([how](setup-program.md)). Another person's setup is open |
 
 How N5 gets there, in order. The heavy shots spend about 48 ms: 11 converting vertices, 12 on other per-draw work, 15 preparing
 and recording, 10 reading commands.
@@ -63,7 +63,7 @@ If that falls short of 30 in heavy shots, W1 becomes a need.
 | W5 | **1080p to 4K rendering** (R2-R4) | The largest visible improvement. The GPU already has room | W3 | L |
 | W6 | **Edge smoothing** | FXAA first, then SMAA, plus sharpening | W3 | M |
 | W7 | **Mod folders** | Load College Football Revamped and other mods from a folder, without replacing original files | N3 | M |
-| W8 | **Finished launcher** | Folder pickers, file check, presets, safe start. A prototype exists | N11, W3 | M |
+| W8 | **Finished launcher** | Presets, safe start. Folder pickers, file check and setup are done | N11, W3 | M |
 | W9 | **No first-play stutter** | Shaders and pipelines prepared in the background | N5 | M |
 | W10 | **2013-class PCs at 30** | Four-core machines from the year the game came out | N10, W1 | L |
 | W11 | **Road to Glory** | Create a player, finish a season, reload | N4, N7 | M |

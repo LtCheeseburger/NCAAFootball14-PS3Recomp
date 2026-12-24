@@ -37,7 +37,8 @@ struct Launcher {
     problems: Vec<String>,
     game: Option<Child>,
     setup: Option<(Child, Receiver<String>, Setup)>,
-    art: egui::TextureHandle,
+    backdrop: egui::TextureHandle,
+    logo: egui::TextureHandle,
 }
 
 fn project() -> Option<PathBuf> {
@@ -270,11 +271,18 @@ impl eframe::App for Launcher {
         }
         egui::CentralPanel::default().frame(egui::Frame::NONE).show(ctx, |ui| {
             let rect = ui.max_rect();
-            ui.painter().image(self.art.id(), rect,
-                egui::Rect::from_min_max(egui::pos2(0., 0.), egui::pos2(1., 1.)), Color32::WHITE);
+            /* Fill the window and keep the shape: a wider or taller window cuts the edges off. */
+            let (tex, win) = (self.backdrop.size_vec2(), rect.size());
+            let part = win / (win.x / tex.x).max(win.y / tex.y) / tex;
+            ui.painter().image(self.backdrop.id(), rect,
+                egui::Rect::from_center_size(egui::pos2(0.5, 0.5), part), Color32::WHITE);
             let mut panel = rect;
             panel.set_width((rect.width() * 0.5).max(460.));
-            ui.painter().rect_filled(panel, 0., Color32::from_rgba_unmultiplied(3, 12, 25, 215));
+            let free = egui::Rect::from_min_max(egui::pos2(panel.right(), rect.top()), rect.max);
+            ui.painter().image(self.logo.id(),
+                egui::Rect::from_center_size(free.center(), Vec2::splat(free.width().min(free.height()))),
+                egui::Rect::from_min_max(egui::pos2(0., 0.), egui::pos2(1., 1.)), Color32::WHITE);
+            ui.painter().rect_filled(panel, 0., Color32::from_rgba_unmultiplied(8, 8, 9, 205));
             ui.scope_builder(egui::UiBuilder::new().max_rect(panel.shrink(28.)), |ui| {
                 ui.visuals_mut().override_text_color = Some(Color32::WHITE);
                 ui.spacing_mut().item_spacing.y = 7.;
@@ -298,10 +306,10 @@ impl eframe::App for Launcher {
                 let mut cancel = false;
                 if let Some((_, _, s)) = &self.setup {
                     ui.label(RichText::new(&s.step).strong());
-                    ui.add(egui::ProgressBar::new(s.part).fill(GOLD).text(
-                        RichText::new(format!("{:.0}%", s.part * 100.)).color(Color32::BLACK)));
+                    ui.add(egui::ProgressBar::new(s.part).fill(GOLD));
                     ui.horizontal(|ui| {
                         cancel = ui.button("Stop").clicked();
+                        ui.label(format!("{:.0}%", s.part * 100.));
                         ui.label(RichText::new(minutes(s.left)).color(GREY));
                     });
                     ui.label(RichText::new("You can use the PC meanwhile. This is needed once.").small().color(GREY));
@@ -322,7 +330,7 @@ impl eframe::App for Launcher {
                     });
                 }
                 if !busy && !self.ready && self.status.is_empty() {
-                    ui.label(RichText::new("Setup turns your own copy of the game into a PC version. It takes 15 to 60 minutes, once, and needs 5 GB for that time.")
+                    ui.label(RichText::new("Setup turns your own copy of the game into a PC version. It takes 10 to 60 minutes, once, and needs 5 GB for that time.")
                         .small().color(GREY));
                 }
                 ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
@@ -350,11 +358,15 @@ fn main() -> eframe::Result {
         let mut lines = saved.lines().map(str::to_owned);
         let mut next = |var: &str| lines.next().filter(|s| !s.is_empty()).or_else(|| env::var(var).ok()).unwrap_or_default();
         let (disc, elf, update) = (next("NCAA14_DISC"), next("NCAA_ELF"), next("NCAA14_GAME"));
-        let img = image::load_from_memory(include_bytes!("../assets/tunnel.png"))?.to_rgba8();
-        let pixels = egui::ColorImage::from_rgba_unmultiplied([img.width() as usize, img.height() as usize], &img);
-        let art = cc.egui_ctx.load_texture("stadium", pixels, Default::default());
+        let picture = |name: &str, png: &[u8]| -> Result<egui::TextureHandle, image::ImageError> {
+            let img = image::load_from_memory(png)?.to_rgba8();
+            let pixels = egui::ColorImage::from_rgba_unmultiplied([img.width() as usize, img.height() as usize], &img);
+            Ok(cc.egui_ctx.load_texture(name, pixels, Default::default()))
+        };
+        let backdrop = picture("backdrop", include_bytes!("../assets/backdrop.png"))?;
+        let logo = picture("logo", include_bytes!("../assets/logo.png"))?;
         let mut l = Launcher { root, disc, elf, update, ready: false, status: String::new(), problems: vec![],
-            game: None, setup: None, art };
+            game: None, setup: None, backdrop, logo };
         l.check_ready();
         Ok(Box::new(l))
     }))

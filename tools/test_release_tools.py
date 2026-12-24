@@ -37,6 +37,7 @@ def main():
         assert w.current(src, []) and not w.current(src, ['-O1'])
         w.headers = os.path.getmtime(w.obj(src)) + 5
         assert not w.current(src, [])
+    assert [b.default_jobs(c, (0, f)) for c, f in ((24, 14), (12, 26), (8, 4), (4, 1))] == [13, 12, 2, 1]
     assert b.default_jobs() >= 1 and len(s.recipe()) == 16 and s.recipe() == s.recipe()
     # The two lists name what they should: every import of the library is an export of the program.
     names = [l.strip() for l in open(os.path.join(b.DLL, 'host.def')) if l.startswith('    ')]

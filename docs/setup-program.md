@@ -6,7 +6,7 @@ all of it EA's code in another form. Nobody may pass that file on. The release t
 | File | Holds | Made by |
 |---|---|---|
 | `ncaa14.exe`, 5.5 MB | Graphics, sound, input, files, saves, performance log: only code written for this project and ps3recomp | us, in the release |
-| `game.dll`, about 350 MB | The recompiled game | the setup program, on each player's PC, from their own `EBOOT.ELF` |
+| `game.dll`, 443 MB | The recompiled game | the setup program, on each player's PC, from their own `EBOOT.ELF` |
 | `NCAA14-Launcher.exe`, 6 MB | The window with SET UP and PLAY | us, in the release |
 
 The player needs no Visual Studio, Windows SDK, Python or Git. The release brings `clang`, `lld-link`

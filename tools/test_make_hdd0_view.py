@@ -20,4 +20,11 @@ with tempfile.TemporaryDirectory() as t:
         r = subprocess.run([sys.executable, *start, src, dst], capture_output=True, text=True)     # again: keeps local files
         assert r.returncode == 0 and open(os.path.join(dst, 'PARAM.SFO'), 'rb').read() == b'changed by the game', r.stderr
         assert open(os.path.join(src, 'PARAM.SFO'), 'rb').read() == small
+    # Stopped in the middle of a file: the piece must not be taken for the file.
+    dst = os.path.join(t, 'stopped', 'BLUS31159')
+    cut = "import runpy, shutil, sys\ndef half(s, d):\n    open(d, 'wb').write(b'smA'); raise SystemExit(9)\nshutil.copyfile = half\nsys.argv = sys.argv[1:]\nrunpy.run_path(sys.argv[0], run_name='__main__')\n"
+    assert subprocess.run([sys.executable, '-c', cut, TOOL, src, dst]).returncode == 9 and not os.path.exists(dst)
+    r = subprocess.run([sys.executable, TOOL, '--progress', src, dst], capture_output=True, text=True)
+    assert r.returncode == 0 and open(os.path.join(dst, 'PARAM.SFO'), 'rb').read() == small, r.stderr
+    assert '@progress 500 -1' in r.stdout and not [f for _, _, fs in os.walk(dst) for f in fs if f.endswith('.copying')]
 print('ok')

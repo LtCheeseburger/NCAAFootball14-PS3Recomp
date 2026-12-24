@@ -132,8 +132,9 @@ def main():
     copy(os.path.join(ROOT, 'LICENSE'), os.path.join(lic, 'NCAA14-recompilation.txt'))
     copy(os.path.join(up, 'LICENSE'), os.path.join(lic, 'ps3recomp.txt'))
     copy(os.path.join(py, 'LICENSE.txt'), os.path.join(lic, 'Python.txt'))
-    sdl = glob.glob(os.path.join(a.host, '_deps', 'sdl3-src', 'LICENSE.txt')) or [os.environ.get('NCAA_SDL_LICENSE', '')]
-    copy(sdl[0], os.path.join(lic, 'SDL3.txt'))
+    with open(os.path.join(a.host, 'CMakeCache.txt'), encoding='utf-8') as f:
+        sdl = re.search(r'^SDL3_SOURCE_DIR:\w+=(.+)$', f.read(), re.M).group(1)
+    copy(os.path.join(sdl, 'LICENSE.txt'), os.path.join(lic, 'SDL3.txt'))
     sysroot = subprocess.run(['rustc', '--print', 'sysroot'], capture_output=True, text=True, check=True).stdout.strip()
     texts = glob.glob(os.path.join(sysroot, 'share', 'doc', 'rust', 'licenses')) or glob.glob(os.path.join(sysroot, '..', '*', 'share', 'doc', 'rust', 'licenses'))
     with open(os.path.join(lic, 'LLVM.txt'), 'w', encoding='utf-8', newline='\n') as f:

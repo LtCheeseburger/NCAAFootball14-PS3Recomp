@@ -60,6 +60,25 @@ static HANDLE open_report(const char* kind, char base[MAX_PATH])
     return f;
 }
 
+#ifdef NCAA_GAME_DLL_HOST
+/* game.dll is made on the player's PC and has no symbol file. The function table knows where each PPU function
+ * starts. SPU functions are not in it: the same setup gives the same game.dll, so the offset finds those. */
+struct guest_function { uint64_t addr; void (*func)(void*); const char* name; };
+extern "C" const guest_function function_table[];
+extern "C" const uint64_t function_table_count;
+
+static void put_guest_function(HANDLE f, const char* address)
+{
+    const guest_function* best = NULL;
+    for (uint64_t i = 0; i < function_table_count; i++) {
+        const char* p = (const char*)(void*)function_table[i].func;
+        if (p <= address && (!best || p > (const char*)(void*)best->func)) best = &function_table[i];
+    }
+    if (best && address - (const char*)(void*)best->func < 0x40000)
+        put(f, "  func_%08X+0x%llX", (unsigned)best->addr, (unsigned long long)(address - (const char*)(void*)best->func));
+}
+#endif
+
 static void put_address(HANDLE f, const char* label, void* address)
 {
     HMODULE m = NULL; char name[MAX_PATH] = "?";
@@ -67,11 +86,16 @@ static void put_address(HANDLE f, const char* label, void* address)
     if (m) GetModuleFileNameA(m, name, sizeof name);
     const char* file = strrchr(name, '\\');
     put(f, "%s%p  %s+0x%llX", label, address, file ? file + 1 : name, (unsigned long long)((char*)address - (char*)m));
+#ifdef NCAA_GAME_DLL_HOST
+    if (file && !_stricmp(file + 1, "game.dll")) { put_guest_function(f, (const char*)address); put(f, "\r\n"); return; }
+#endif
     /* Lifted functions are named after their guest address: func_XXXXXXXX. */
     alignas(SYMBOL_INFO) char room[sizeof(SYMBOL_INFO) + 256] = {};
     SYMBOL_INFO* sym = (SYMBOL_INFO*)room; sym->SizeOfStruct = sizeof(SYMBOL_INFO); sym->MaxNameLen = 255;
     DWORD64 off = 0;
-    if (SymFromAddr(GetCurrentProcess(), (DWORD64)address, &off, sym)) put(f, "  %s+0x%llX", sym->Name, (unsigned long long)off);
+    /* Without ncaa14.pdb only this program's exports have names, and the nearest one is the wrong name. */
+    if (SymFromAddr(GetCurrentProcess(), (DWORD64)address, &off, sym) && !(m == GetModuleHandleA(NULL) && (sym->Flags & SYMFLAG_EXPORT)))
+        put(f, "  %s+0x%llX", sym->Name, (unsigned long long)off);
     put(f, "\r\n");
 }
 
@@ -98,7 +122,8 @@ static void write_dump(HANDLE f, const char* base, EXCEPTION_POINTERS* ep)
     BOOL ok = MiniDumpWriteDump(GetCurrentProcess(), GetCurrentProcessId(), d, type, ep ? &info : NULL, NULL, NULL);
     DWORD err = GetLastError();
     CloseHandle(d);
-    put(f, ok ? "dump: %s\r\n" : "dump failed: %s (error 0x%lX)\r\n", path, err);
+    const char* file = strrchr(path, '\\');      /* the folder may hold the user's name, and people send this text */
+    put(f, ok ? "dump: %s\r\n" : "dump failed: %s (error 0x%lX)\r\n", file ? file + 1 : path, err);
 }
 
 /* The toolkit's state dumps print to stderr. Point stderr at the report while they run. */
@@ -219,6 +244,9 @@ extern "C" void ncaa_report_start(void)
             Sleep(5000);
             const char* k = (const char*)a;
             if (!strcmp(k, "crash")) *(volatile int*)8 = 1;
+#ifdef NCAA_GAME_DLL_HOST
+            if (!strcmp(k, "game-crash")) function_table[1000].func(NULL);   /* inside game.dll, without a context */
+#endif
             if (!strcmp(k, "abort")) abort();
             if (!strcmp(k, "graphics-lost")) on_device_lost("a test", 0);
             if (!strcmp(k, "freeze")) g_ncaa_test_freeze = 1;   /* frame_clock stops, so the game waits for it */

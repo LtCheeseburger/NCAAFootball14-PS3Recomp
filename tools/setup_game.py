@@ -107,13 +107,13 @@ def main():
 
     say('@step Compiling the game for this PC')
     cmd = [py, '-I', os.path.join(HERE, 'build_game_dll.py'), '--gen', GEN, '--work', os.path.join(WORK, 'obj'), '--out', a.out]
-    code, _ = run(cmd + (['--jobs', a.jobs] if a.jobs else []), 110, 985)
+    code, _ = run(cmd + (['--jobs', a.jobs] if a.jobs else []), 110, 940)
     if code: stop('Compiling the game failed. Press the button to try again: it continues where it stopped.')
     with open(os.path.join(a.out, 'game.dll.txt'), 'w') as f: f.write(what)
 
     if os.environ.get('NCAA14_GAME') and not os.path.isdir(os.path.join(ROOT, 'run', 'dev_hdd0', 'game', 'BLUS31159', 'USRDIR')):
         say('@step Preparing the update folder')
-        code, _ = run([py, '-I', os.path.join(HERE, 'make_hdd0_view.py')], 985, 995)
+        code, _ = run([py, '-I', os.path.join(HERE, 'make_hdd0_view.py'), '--progress'], 940, 995)
         if code: stop('Preparing the update folder failed.')
     if not a.keep:
         say('@step Deleting the working files')

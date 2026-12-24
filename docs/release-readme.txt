@@ -21,7 +21,7 @@ Set up and play
   2. Start NCAA14-Launcher.exe. It is not signed, so Windows may warn you:
      "More info", then "Run anyway".
   3. Choose the disc folder, the update folder and EBOOT.ELF.
-  4. Press SET UP. It takes 15 to 60 minutes, once. You can use the PC
+  4. Press SET UP. It takes 10 to 60 minutes, once. You can use the PC
      meanwhile. If you stop it, it continues later where it was.
   5. Press PLAY. The keyboard works, and so do Xbox, PlayStation and Switch
      controllers.
@@ -46,6 +46,7 @@ If something goes wrong
 
 Expect crashes on hardware we have not seen. Saves and Dynasty are untested.
 
-This project is not affiliated with EA, the NCAA or Sony. The source code is at
+This project is not affiliated with EA, the NCAA, Sony or College Football
+Revamped, whose logo the launcher shows. The source code is at
 https://github.com/LtCheeseburger/NCAAFootball14-PS3Recomp (MIT licence).
 The licences of the other software in this package are in the licenses folder.

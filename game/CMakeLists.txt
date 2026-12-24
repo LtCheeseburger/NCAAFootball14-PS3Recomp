@@ -204,7 +204,7 @@ add_executable(${PROJECT_NAME}
 if(NCAA_GAME_DLL)
     # ncaa14.lib, the import library game.dll is linked against.
     set_target_properties(${PROJECT_NAME} PROPERTIES ENABLE_EXPORTS ON)
-    set_property(SOURCE main.cpp APPEND PROPERTY COMPILE_DEFINITIONS NCAA_GAME_DLL_HOST)
+    set_property(SOURCE main.cpp crash_report.cpp APPEND PROPERTY COMPILE_DEFINITIONS NCAA_GAME_DLL_HOST)
     # Name the symbol file without the folder it was built in.
     target_link_options(${PROJECT_NAME} PRIVATE "/PDBALTPATH:%_PDB%")
 endif()

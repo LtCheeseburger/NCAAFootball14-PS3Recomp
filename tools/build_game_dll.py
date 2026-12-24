@@ -34,11 +34,11 @@ def memory_gb():
     return m.a / 2**30, m.b / 2**30       # installed, free now
 
 
-def default_jobs():
-    """One job per logical processor, but no more than the memory carries: a
-    large file takes about 1 GB."""
-    total, _ = memory_gb()
-    return max(1, min(os.cpu_count() or 4, int((total - 4) / 1.1)))
+def default_jobs(cores=None, memory=None):
+    """One job per logical processor, but no more than the free memory carries.
+    A job takes 0.6 to 0.9 GB. 1.5 GB stay free for everything else."""
+    _, free = memory or memory_gb()
+    return max(1, min(cores or os.cpu_count() or 4, int((free - 1.5) / 0.9)))
 
 
 def find_llvm():
