@@ -214,6 +214,7 @@ typedef struct CellSaveDataFileSet {
 typedef struct CellSaveDataDoneGet {
     s32  excResult;
     char dirName[CELL_SAVEDATA_DIRNAME_SIZE];
+    s32  sizeKB;
     s32  hddFreeSizeKB;
     char reserved[64];
 } CellSaveDataDoneGet;
@@ -306,6 +307,11 @@ s32 cellSaveDataFixedLoad2(u32 version, CellSaveDataSetList* setList,
                             CellSaveDataFixedCallback funcFixed,
                             CellSaveDataStatCallback funcStat,
                             CellSaveDataFileCallback funcFile,
+                            u32 container, void* userdata);
+
+s32 cellSaveDataFixedDelete(CellSaveDataSetList* setList, CellSaveDataSetBuf* setBuf,
+                            CellSaveDataFixedCallback funcFixed,
+                            CellSaveDataDoneCallback funcDone,
                             u32 container, void* userdata);
 
 s32 cellSaveDataListAutoLoad(u32 version, u32 errDialog,
