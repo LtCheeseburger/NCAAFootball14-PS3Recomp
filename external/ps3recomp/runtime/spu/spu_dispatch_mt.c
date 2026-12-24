@@ -18,8 +18,8 @@
 #include <stdlib.h>
 
 typedef void (*spu_dispatch_fn)(spu_context*);
-spu_dispatch_fn spu_lookup(uint32_t addr, int image_id);  /* spu_channels.c (exported) */
-void spu_indirect_branch(spu_context* ctx);               /* full resolver in the lib */
+SPU_HOST_FN spu_dispatch_fn spu_lookup(uint32_t addr, int image_id);  /* spu_channels.c (exported) */
+SPU_HOST_FN void spu_indirect_branch(spu_context* ctx);               /* full resolver in the lib */
 
 void spu_indirect_branch_mt(spu_context* ctx)
 {

@@ -99,7 +99,7 @@ extern "C" {
  * musttail fast path spu_indirect_branch_mt (runtime/spu/spu_dispatch_mt.c) and
  * define SPU_USE_DISPATCH_MT for the lifted TUs; dispatch sites below go
  * through SPU_IB_DISPATCH so the choice is a compile-time switch. */
-void spu_indirect_branch(spu_context* ctx);
+SPU_HOST_FN void spu_indirect_branch(spu_context* ctx);
 void spu_indirect_branch_mt(spu_context* ctx);
 #ifdef SPU_USE_DISPATCH_MT
 #  define SPU_IB_DISPATCH spu_indirect_branch_mt
@@ -111,16 +111,16 @@ void spu_indirect_branch_mt(spu_context* ctx);
  * stop-and-signal event to the PPU (SPURS bring-up handshake), and longjmps the
  * host SPU thread back to spu_run_with_halt so the job does not spin past the
  * stop. Complements ctx->status; harmless where the runtime handles status. */
-void spu_stop(spu_context* ctx);
+SPU_HOST_FN void spu_stop(spu_context* ctx);
 /* Lower-level longjmp helper: abort the host SPU thread back to spu_run_with_halt
  * (used for the infinite no-op self-loop / idle halt idiom). */
-void spu_halt(spu_context* ctx);
+SPU_HOST_FN void spu_halt(spu_context* ctx);
 
 /* Channel access -- implemented by the runtime (MFC DMA engine, mailboxes,
  * signal notification, decrementer). See runtime/spu/spu_dma.h. */
-u128 spu_rdch(spu_context* ctx, uint32_t channel);
-uint32_t spu_rchcnt(spu_context* ctx, uint32_t channel);
-void spu_wrch(spu_context* ctx, uint32_t channel, u128 value);
+SPU_HOST_FN u128 spu_rdch(spu_context* ctx, uint32_t channel);
+SPU_HOST_FN uint32_t spu_rchcnt(spu_context* ctx, uint32_t channel);
+SPU_HOST_FN void spu_wrch(spu_context* ctx, uint32_t channel, u128 value);
 
 /* Execution trace (only emitted when the lifter was invoked with --trace). */
 void spu_trace_init(const char* path);

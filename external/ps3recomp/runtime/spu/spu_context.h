@@ -886,7 +886,17 @@ static inline int spu_channel_has_data(const spu_channel* ch)
  * SPU_RET. Hooks below are STUBS for now (spu_drain.c) -- lockstep/fltrec land
  * in later milestones.
  * -----------------------------------------------------------------------*/
-#if defined(_MSC_VER)
+/* A title can keep its lifted code in a library of its own, beside a program
+ * that holds the runtime. The lifted files are then compiled with SPU_HOST_FN
+ * set to the import keyword: spu_indirect_branch is compared by address, so the
+ * library must see the program's address and not a linker stub. They also bring
+ * their own SPU_THREAD_LOCAL, since a thread-local cannot be imported by name. */
+#ifndef SPU_HOST_FN
+#  define SPU_HOST_FN
+#endif
+#if defined(SPU_THREAD_LOCAL)
+/* set by the build */
+#elif defined(_MSC_VER)
 #  define SPU_THREAD_LOCAL __declspec(thread)
 #else
 #  define SPU_THREAD_LOCAL __thread
@@ -894,7 +904,7 @@ static inline int spu_channel_has_data(const spu_channel* ch)
 
 /* Indirect-branch dispatcher (spu_channels.c): resolves ctx->pc to a lifted
  * function in the active image and runs it. Referenced by SPU_RET/SPU_DRAIN. */
-void spu_indirect_branch(spu_context* ctx);
+SPU_HOST_FN void spu_indirect_branch(spu_context* ctx);
 
 /* Pending cross-function transfer target; NULL when none. Thread-local: each
  * spu_context is pinned to one host thread for its lifetime. */
@@ -919,7 +929,7 @@ static inline int spu_stack_reset_needed(const spu_context* ctx)
 }
 /* Restore image_id after a call-bracket (adopt-on-serve); re-applies the
  * persistent LS-0xA00 workload module if one is set. */
-void spu_img_restore(spu_context* ctx, int32_t saved_img);
+SPU_HOST_FN void spu_img_restore(spu_context* ctx, int32_t saved_img);
 /* Wake a host thread blocked in a channel wait (channel-stall milestone). */
 void spu_ch_wake(spu_context* ctx);
 /* Runaway lifted-call recursion guard. A lifted brsl/bisl nests a real host
@@ -953,7 +963,7 @@ SPU_GATE int g_spu_irqwait_diag = -1;
 void spu_irqwait_diag(spu_context* ctx);
 
 /* Drain a translated call up to its explicit architectural return PC. */
-void spu_drain_call(spu_context* ctx, uint32_t return_pc);
+SPU_HOST_FN void spu_drain_call(spu_context* ctx, uint32_t return_pc);
 /* SPU_PCHIST=1: bucket SPU execution by the GPU module's own symbols.
  *
  * SPU_VRAMPC showed 3.7M VRAM writes from Host2Local_Body and ZERO from
