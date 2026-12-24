@@ -45,7 +45,8 @@ def launcher(work):
     home = os.path.expanduser('~')
     env = dict(os.environ, CARGO_TARGET_DIR=work,
                CARGO_ENCODED_RUSTFLAGS='\x1f'.join(['--remap-path-prefix=' + os.path.join(home, '.cargo') + '=cargo',
-                                                    '--remap-path-prefix=' + ROOT + '=ncaa14', '-Ctarget-feature=+crt-static']))
+                                                    '--remap-path-prefix=' + ROOT + '=ncaa14', '--remap-path-prefix=' + work + '=build',
+                                                    '-Ctarget-feature=+crt-static']))
     subprocess.run(['cargo', 'build', '--release', '--offline', '--locked', '--manifest-path', os.path.join(ROOT, 'launcher', 'Cargo.toml')],
                    check=True, env=env)
     return os.path.join(work, 'release', 'ncaa14-launcher.exe')
@@ -66,10 +67,13 @@ def rust_licences(out):
                         f.write(f'\n--- {os.path.basename(t)}\n{g.read().strip()}\n')
 
 
-def check(folder):
-    """Nothing private, nothing of the game."""
+def check(folder, builds=()):
+    """Nothing private, nothing of the game. builds: folders of this PC that programs were built in."""
     private = [os.path.expanduser('~').lower().encode(), os.path.basename(os.path.expanduser('~')).lower().encode() + b'\\',
                ROOT.lower().encode(), ROOT.replace('\\', '/').lower().encode()]
+    for b in builds:
+        b = os.path.abspath(b).lower()
+        private += [b.encode(), b.replace('\\', '/').encode()]
     bad = []
     for d, _, files in os.walk(folder):
         for f in files:
@@ -156,7 +160,7 @@ def main():
     if got != recipe: raise SystemExit(f'the packaged files differ from the project ({got or "no answer"} instead of {recipe})')
     for d, dirs, _ in os.walk(out):
         if '__pycache__' in dirs: shutil.rmtree(os.path.join(d, '__pycache__'))
-    check(out)
+    check(out, (a.host, os.path.dirname(out)))
     size = sum(os.path.getsize(os.path.join(d, f)) for d, _, fs in os.walk(out) for f in fs)
     print(f'{out}: {size / 1e6:.0f} MB, checked: no game code, no private paths')
     if a.no_zip: return

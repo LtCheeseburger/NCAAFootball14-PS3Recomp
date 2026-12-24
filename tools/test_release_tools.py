@@ -28,6 +28,10 @@ def main():
         open(os.path.join(t, 'good', 'ncaa14.exe'), 'wb').write(b'MZ')
         open(os.path.join(good, 'game_dll.h'), 'w').write('void func(void);')
         m.check(os.path.join(t, 'good'))
+        open(os.path.join(good, 'note.txt'), 'w').write('from X:/Work/Out/launcher-build')
+        try: m.check(os.path.join(t, 'good'), ['X:\\work\\out'])
+        except SystemExit as e: assert 'note.txt' in str(e)
+        else: raise AssertionError('a build folder was let through')
 
         # A file is compiled again when it, a header or its command changed, and not otherwise.
         src = os.path.join(t, 'a.c'); open(src, 'w').write('int x;')
