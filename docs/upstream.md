@@ -187,3 +187,41 @@ overrun, and the rewind drops commands. Test: `test_gcm_title_recycle.c` shows b
 `sys_timer.c`, `PS3_USLEEP_SPIN_US=<n>`. Sleeps under 1 ms are timed by spinning. With this set, a thread that has been in
 back-to-back short sleeps for n microseconds uses a high-resolution timer instead, about 0.5 ms each. Off by default. NCAA 14 in the stadium
 with 200: 0.9 core less, frame times unchanged. Test: `test_usleep_long_poll.c`. Windows only. Upstream candidate: yes, as an option.
+
+## Fixed-name saves can be deleted (patch 0061)
+`cellSaveData.c`. `cellSaveDataFixedDelete` was missing, so its import went to a stub that reported success and kept the
+save. It now asks the title's callback which save, as the console does. A deleted save is moved to
+`<save root>_deleted/<name>.<time>-<n>`, not erased. Test: `test_savedata_fixed_delete.c`. Upstream candidate: yes; the
+move instead of an erase is our choice.
+
+## Save lists carry their details (patch 0062)
+`cellSaveData.c`. The list callbacks got directory names without the title, sizes and times a title sorts and shows, and
+`OK_LAST` was treated like `OK_NEXT`. Lists are filled from each save's PARAM.SFO and sorted as asked. Test:
+`test_savedata_list_details.c`. Upstream candidate: yes.
+
+## The host can hear about a lost graphics device (patch 0063)
+`rsx_d3d12_backend.c`. When Windows removes the device every call fails, the picture stops and the title runs on.
+`g_rsx_device_lost_hook` is called once with the place and the reason. `game/crash_report.cpp` uses it. Upstream
+candidate: yes.
+
+## Shader programs are looked up once, not hashed for every draw (patch 0064)
+`rsx_d3d12_backend.c`, `rsx_commands.c`. Every draw hashed its vertex program byte by byte and scanned its fragment
+program five times. The vertex program is now looked up only when a word of it changed (`vp_dirty`), and a fragment
+program's scans are kept and checked with one compare. Two debug settings were read from the environment on every draw.
+A recorded stadium frame of 2,510 draws went from 73 to 61 ms, with identical pictures. Upstream candidate: yes.
+
+## Unchanged meshes stay in video memory (patch 0065)
+`rsx_d3d12_backend.c`, `rsx_vertex_fetch.c/.h`, `rsx_commands.c`. Every draw converted its vertices again. Between two
+captures ten seconds apart, 1,229 of 1,241 indexed meshes had the same bytes. A mesh whose guest bytes were unchanged on
+its second draw is copied to a buffer in video memory, and later draws only hash those bytes. The comment above
+`mesh_on` describes the rules. Quads share their corners, and the 256-index words of one draw reach the backend as one
+call. `MESH_CACHE=0` turns it off, `check` converts every reused mesh again and counts differences, `MESH_CACHE_MB` sets
+the size (512), `MESH_STATS=1` prints counts. The recorded frame went from 61 to 30 ms and no longer stops halfway to
+empty the vertex buffer. That stop also changed the picture slightly, depending on where it fell. Upstream candidate: yes.
+
+## A flip with no room waits for its place (patch 0066)
+`cellGcmSys.c`. `_cellGcmSetFlipCommand` writes a marker into the command buffer, but not into the last 4 KB, which are
+the title's reserve. There it fell back to flipping at call time, before the frame was drawn: that frame then had no flip
+of its own and was drawn together with the next one. NCAA 14 ends a ring segment on a flip about every 150 frames, and
+each time one frame stayed up for 67 ms. The flip's place in the stream is now kept and it fires when the walker gets
+there. `GCM_FLIP_AT=0` restores the old behaviour. Test: cases 9 to 11 of `test_gcm_flip_stream.c`. Upstream candidate: yes.

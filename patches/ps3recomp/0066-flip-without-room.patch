@@ -1,0 +1,213 @@
+diff --git a/libs/video/cellGcmSys.c b/libs/video/cellGcmSys.c
+index 1e8cf24..1633c94 100644
+--- a/libs/video/cellGcmSys.c
++++ b/libs/video/cellGcmSys.c
+@@ -148,6 +148,62 @@ static int gcm_flip_executed_take(void)
+  * derive it from the observed per-frame volume if a title outgrows it. */
+ #define GCM_FLIP_WRAP_BYTES 0x40000u
+ 
++/* Flips that found no room in the command buffer (gcm_flip_into_fifo): they
++ * belong at the context's write head, but the bytes there are the title's
++ * reserve. The position is kept here and the drain fires the flip when it gets
++ * there, before whatever the title writes at that place next. Firing such a
++ * flip at call time, which was the fallback, showed it before its frame was
++ * drawn; that frame then had no flip of its own and was merged with the next
++ * one. NCAA Football 14 ends a ring segment on a flip about every 150 frames,
++ * and each one was a frame shown for twice its time.
++ * Written by the flipping guest thread, taken by the drain. `seq` is the
++ * flip's number among those queued: a later flip reached first means the
++ * walker never passed this place. */
++#define GCM_FLIP_AT_N 8u
++static struct { u32 io, seq, buffer; unsigned long long ms; } s_flip_at[GCM_FLIP_AT_N];
++static volatile u32 s_flip_at_head = 0, s_flip_at_tail = 0;
++static int gcm_flip_at_queue(u32 io, u32 buffer)
++{
++    extern unsigned long long ps3_ms_now(void);
++    static int on = -1;
++    if (on < 0) { const char* e = getenv("GCM_FLIP_AT"); on = !(e && e[0] == '0'); }
++    const u32 t = s_flip_at_tail;
++    if (!on || io == 0xFFFFFFFFu || t - s_flip_at_head >= GCM_FLIP_AT_N) return 0;
++    s_flip_at[t % GCM_FLIP_AT_N].io = io;
++    s_flip_at[t % GCM_FLIP_AT_N].seq = s_fifo_flips_queued;
++    s_flip_at[t % GCM_FLIP_AT_N].buffer = buffer;
++    s_flip_at[t % GCM_FLIP_AT_N].ms = ps3_ms_now();
++    atomic_thread_fence(memory_order_release);
++    s_fifo_flips_queued++;
++    s_flip_at_tail = t + 1u;
++    static int n = 0;
++    if (PS3_LOG_FIRST(n, 4))
++        fprintf(stderr, "[cellGcmSys] no room for a flip in the command buffer: it fires when the walker reaches io %08X\n", io);
++    return 1;
++}
++/* The drain is at `get`: is the oldest of these flips due? Also when the walker
++ * has caught up and the place has not come up for 100 ms, so that a title which
++ * rewound its context past it is not left waiting for the flip. */
++static int gcm_flip_at_due(u32 get, u32 put)
++{
++    extern unsigned long long ps3_ms_now(void);
++    const u32 h = s_flip_at_head;
++    if (h == s_flip_at_tail) return 0;
++    atomic_thread_fence(memory_order_acquire);
++    return s_flip_at[h % GCM_FLIP_AT_N].io == get ||
++           (get == put && ps3_ms_now() - s_flip_at[h % GCM_FLIP_AT_N].ms > 100ull);
++}
++/* Drop the ones the walker went past: all of them after a resync, else those
++ * queued before the flip marker it has just reached. */
++static void gcm_flip_at_drop(int all)
++{
++    while (s_flip_at_head != s_flip_at_tail &&
++           (all || s_flip_at[s_flip_at_head % GCM_FLIP_AT_N].seq == s_fifo_flips_reached)) {
++        if (s_fifo_flips_reached != s_fifo_flips_queued) s_fifo_flips_reached++;
++        s_flip_at_head++;
++    }
++}
++
+ int cellGcm_take_flip_pending(void)
+ {
+     int v = s_flip_pending;
+@@ -1980,7 +2036,8 @@ static void gcm_fifo_resync_why(const char* why, u32* getoff, u32 put)
+      * by the backend as prim=0. */
+     u32 land = gcm_spu_block_for_put(put);
+     if (land == 0xFFFFFFFFu) land = put;
+-    else { static int b = 0; if (PS3_LOG_FIRST(b, 8))
++    gcm_flip_at_drop(1);
++    if (land != put) { static int b = 0; if (PS3_LOG_FIRST(b, 8))
+         fprintf(stderr, "[cellGcmSys] resync landing on SPU pushbuffer "
+                 "0x%08X (put 0x%08X) instead of skipping to put\n", land, put); }
+ 
+@@ -2735,7 +2792,18 @@ static void gcm_rsx_process_fifo_unlocked(void)
+      * short of `put` every tick is the signature of a FIFO that can never
+      * catch up, and the reason is the whole diagnosis. */
+     const char* why = "caught-up";
+-    while (s_fifo_getoff != put && budget-- > 0) {
++    while ((s_fifo_getoff != put || gcm_flip_at_due(s_fifo_getoff, put)) && budget-- > 0) {
++        if (gcm_flip_at_due(s_fifo_getoff, put)) {   /* a flip that had no room; as for a marker below */
++            if (gcm_flip_vsync_hold()) { s_flip_hold_pass = 1; why = "flip-vsync"; break; }
++            gcm_fifo_flip_resets_state(&s_state);
++            gcm_set_current_display_buffer(s_flip_at[s_flip_at_head % GCM_FLIP_AT_N].buffer);
++            s_flip_at_head++;
++            s_flip_pending = 1;
++            s_flip_request_count++;
++            if (s_fifo_flips_reached != s_fifo_flips_queued) s_fifo_flips_reached++;
++            if (gcm_fifo_backlog(put, s_fifo_getoff) < GCM_FIFO_CATCHUP_BYTES) { why = "flip"; break; }
++            continue;
++        }
+         if (s_ho_head != s_ho_tail && s_fifo_getoff == s_ho_from[s_ho_head % GCM_HO_Q]) {   /* GCM_WINDOW_HANDOFF */
+             s_fifo_getoff = s_ho_to[s_ho_head % GCM_HO_Q];
+             s_ho_head++;
+@@ -2763,6 +2831,7 @@ static void gcm_rsx_process_fifo_unlocked(void)
+             /* Whatever the walker had not reached is gone, and so are the flips
+              * queued in it: none of them will ever be executed, so do not let a
+              * flip wait on them. */
++            gcm_flip_at_drop(1);
+             s_fifo_flips_reached = s_fifo_flips_queued;
+             why = "no-io-mapping";
+             break;
+@@ -2907,6 +2976,7 @@ static void gcm_rsx_process_fifo_unlocked(void)
+             if ((w & 0xFFFFFF00u) == GCM_FLIP_MARKER) {
+                 /* Queued by _cellGcmSetFlipCommand, which already did the
+                  * guest-visible half of the request. */
++                gcm_flip_at_drop(0);
+                 gcm_set_current_display_buffer(w & 7u);
+                 s_flip_pending = 1;
+                 s_flip_request_count++;
+@@ -3963,7 +4033,8 @@ s32 cellGcmSetFlipCommand(u32 bufferId) { return gcm_flip_request(bufferId, 0);
+  * their last draws (a dialog, a dimming overlay) for one flip. Write a marker
+  * at ctx->current instead; the drain stops at it and fires the flip there,
+  * exactly as it does for the 0xFEAD words a statically-linked libgcm emits.
+- * Returns 0 when there is no room or ctx is not a mapped command buffer. */
++ * With no room there, its position is queued instead (gcm_flip_at_queue).
++ * Returns 0 when ctx is not a mapped command buffer. */
+ static int gcm_flip_into_fifo(u32 ctx, u32 bufferId)
+ {
+     if (!ctx || bufferId >= CELL_GCM_MAX_DISPLAY_BUFFER_NUM ||
+@@ -3971,7 +4042,7 @@ static int gcm_flip_into_fifo(u32 ctx, u32 bufferId)
+     /* Never near the end: those bytes are the title's reserve before its
+      * ring wraps, and the recycle above keys on them. On a segmented ring a
+      * full segment is closed first instead. */
+-    if (!gcm_ctx_room(ctx, 8)) return 0;
++    if (!gcm_ctx_room(ctx, 8)) return gcm_flip_at_queue(gcm_ea2io(vm_read32(ctx + 8)), bufferId);
+     const u32 end = vm_read32(ctx + 4), cur = vm_read32(ctx + 8);
+     if (gcm_ea2io(cur) == 0xFFFFFFFFu) return 0;
+     vm_write32(cur, GCM_FLIP_MARKER | bufferId);
+diff --git a/libs/video/tests/test_gcm_flip_stream.c b/libs/video/tests/test_gcm_flip_stream.c
+index 617a753..00a807c 100644
+--- a/libs/video/tests/test_gcm_flip_stream.c
++++ b/libs/video/tests/test_gcm_flip_stream.c
+@@ -22,6 +22,12 @@
+  *   7. A flip requested outside the stream completes on the next beat, once.
+  *   8. A flip in the stream puts ZSTENCIL_CLEAR_VALUE back to its reset value
+  *      for every consumer of the methods, after the methods ahead of it.
++ *   9. A flip with no room left in the context is not fired at call time and
++ *      writes nothing into the title's reserve: it fires when the walker gets
++ *      to its place, after the commands ahead of it and before those behind.
++ *  10. It fires there with nothing written behind it, too.
++ *  11. One whose place the walker never passes is dropped at the next flip in
++ *      the stream, and by a resync, and holds nothing back.
+  *
+  * gcc -std=gnu17 -I include -I libs/video libs/video/tests/test_gcm_flip_stream.c
+  *   -ffunction-sections -fdata-sections -Wl,--gc-sections -pthread
+@@ -254,6 +260,63 @@ int main(void)
+           "the draw engine gets the flip's 0xFFFFFF00 too");
+     g_engine_on = 0;
+ 
++    /* 9: 0x800 bytes before the end, inside the reserve. Two methods are ahead
++     * of the flip, unflushed, and two are written behind it. */
++    (void)cellGcm_take_flip_pending();
++    const u32 near_end = buf + 0x30000u - 0x800u, io9 = gcm_ea2io(near_end);
++    s_fifo_getoff = io9;
++    vm_write32(GCM_CONTROL_GUEST_ADDR + 0, io9);
++    vm_write32(near_end + 0, 0x00040100u); vm_write32(near_end + 4, 0);
++    vm_write32(near_end + 8, 0x5A5A5A5Au);             /* what the title left there */
++    vm_write32(ctx + 8, near_end + 8);
++    u32 count = cellGcm_flip_request_count();
++    check(_cellGcmSetFlipCommand((void*)(uintptr_t)ctx, 1) == CELL_OK, "a flip with no room is accepted");
++    check(vm_read32(near_end + 8) == 0x5A5A5A5Au && vm_read32(ctx + 8) == near_end + 8,
++          "it writes nothing into the title's reserve");
++    check(cellGcm_flip_request_count() == count && !cellGcm_take_flip_pending(),
++          "it does not fire at call time");
++    cellGcm_request_tick();
++    p = GCM_PENDING_TAKE();
++    check(!(p & 2), "nor does a beat complete it before the drain");
++    vm_write32(near_end + 8, 0x00040100u); vm_write32(near_end + 12, 0);
++    vm_write32(ctx + 8, near_end + 16);
++    vm_write32(GCM_CONTROL_GUEST_ADDR + 0, io9 + 16);
++    cellGcm_rsx_process_fifo();
++    check(s_fifo_getoff == io9 + 8 && cellGcm_flip_request_count() == count + 1 && cellGcm_take_flip_pending(),
++          "it fires at its place, between the two frames");
++    cellGcm_request_tick();
++    p = GCM_PENDING_TAKE();
++    check(p & 2, "and the next beat completes it");
++    cellGcm_rsx_process_fifo();
++    check(s_fifo_getoff == io9 + 16 && cellGcm_flip_request_count() == count + 1, "once; the walker goes on");
++
++    /* 10: everything ahead is flushed, nothing is behind. */
++    (void)_cellGcmSetFlipCommand((void*)(uintptr_t)ctx, 1);
++    cellGcm_rsx_process_fifo();
++    check(cellGcm_flip_request_count() == count + 2 && cellGcm_take_flip_pending(),
++          "a flip at put fires without waiting for more commands");
++
++    /* 11: the title starts over at the head of the buffer instead of going on
++     * at the flip's place, and its next flip has room. */
++    vm_write32(near_end + 16, 0x00040100u); vm_write32(near_end + 20, 0);
++    vm_write32(ctx + 8, near_end + 24);
++    (void)_cellGcmSetFlipCommand((void*)(uintptr_t)ctx, 1);
++    s_fifo_getoff = io;
++    vm_write32(ctx + 8, buf);
++    (void)_cellGcmSetFlipCommand((void*)(uintptr_t)ctx, 1);
++    vm_write32(GCM_CONTROL_GUEST_ADDR + 0, io + 4);
++    cellGcm_rsx_process_fifo();
++    check(cellGcm_flip_request_count() == count + 3, "the next flip in the stream is one flip");
++    check(s_flip_at_head == s_flip_at_tail && s_fifo_flips_reached == s_fifo_flips_queued,
++          "and the one passed over holds nothing back");
++    vm_write32(ctx + 8, near_end);
++    (void)_cellGcmSetFlipCommand((void*)(uintptr_t)ctx, 1);
++    vm_write32(GCM_CONTROL_GUEST_ADDR + 0, io + 64);
++    s_fifo_getoff = 0x0FD00000u;              /* no mapping there */
++    cellGcm_rsx_process_fifo();
++    check(s_flip_at_head == s_flip_at_tail && s_fifo_flips_reached == s_fifo_flips_queued,
++          "nor does one lost in a resync");
++
+     printf("[gcm_flip_stream] %s (%d failed)\n", fails ? "FAIL" : "PASS", fails);
+     free(vm_base);
+     return fails ? 1 : 0;
