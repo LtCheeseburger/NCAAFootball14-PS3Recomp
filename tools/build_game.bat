@@ -10,5 +10,6 @@ rem The lifted PPU TUs need ~4-5 GB each to compile: 24 jobs OOMs at 32 GB.
 if not defined NCAA_JOBS set "NCAA_JOBS=6"
 python -I "%ROOT%\tools\apply_patches.py" || exit /b 3
 python -I "%ROOT%\tools\ppu_hotfix.py" "%NCAA_GEN%" || exit /b 4
+python -I "%ROOT%\tools\spu_hotfix.py" "%ROOT%\build\gen\spu_all" || exit /b 5
 cmake -S "%ROOT%\game" -B "%NCAA_BUILD%" -G Ninja "-DRECOMP_DIR=%NCAA_GEN%" -DCMAKE_BUILD_TYPE=RelWithDebInfo -DCMAKE_C_COMPILER=clang-cl -DCMAKE_CXX_COMPILER=clang-cl "-DSPU_DIR=%ROOT%\build\gen\spu_all" || exit /b 1
 cmake --build "%NCAA_BUILD%" -j %NCAA_JOBS% %* || exit /b 2

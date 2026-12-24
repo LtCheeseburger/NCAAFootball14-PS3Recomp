@@ -183,6 +183,7 @@ endif()
 add_executable(${PROJECT_NAME}
     main.cpp
     stubs.cpp
+    spu_idle.c          # idle SPU job workers sleep (hooked in by tools/spu_hotfix.py)
     ncaa_debug.c        # NCAA14 watchdog helpers (separate TU: header clash with ppu_recomp.h)
     ${PS3RECOMP_SCAFFOLD}
     ${HLE_NID_TABLE}
@@ -212,6 +213,12 @@ endif()
 # link error, it is a "no rule to make" for a file nothing can consume.
 if(WIN32 AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/app.rc")
     target_sources(${PROJECT_NAME} PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/app.rc")
+endif()
+
+option(NCAA_TRACE_CALLS "Compile optional PPU indirect dispatch tracing (patch 0056)" OFF)
+if(NCAA_TRACE_CALLS)
+    set_property(SOURCE "${PS3RECOMP_DIR}/runtime/ppu/ppu_loader.cpp"
+                 APPEND PROPERTY COMPILE_DEFINITIONS NCAA_TRACE_CALLS)
 endif()
 
 target_include_directories(${PROJECT_NAME} PRIVATE
