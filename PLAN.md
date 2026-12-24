@@ -339,7 +339,31 @@ Stages 5 and 6 do not need stage 4: the GPU has spare time today. They must not 
 
 **Done:** Q1 vertex conversion (patch 0052: 18.2 to 24.8 FPS at the line of scrimmage, same bytes) and
 GPU timing from M0 (patch 0053). T1-T3 vblank and frame wait (patch 0054): gameplay is held to the game's own
-30 FPS. Ten boots and a full game with it are still to be tested.
+30 FPS. Ten boots passed (2026-12-20). A full game with it is still to be tested.
 
 **Next tasks:** the long tests of T1-T3 and a replay benchmark; quiet logging and idle SPU threads; settings file
 and anisotropic filtering; then Q2 and Q3. Heavy stadium shots still take 41-56 ms.
+
+### Phase order (2026-12-18)
+
+Set by the project owner. It decides what to work on next; the stages above keep the detail of each item.
+
+| Order | Phase | State |
+|--:|---|---|
+| 1 | Rendering pipeline, synchronization and frame pacing | Pacing and freeze fixes in, see [frame pacing](docs/frame-pacing.md). Ten boots passed on a full build. A full game still to test |
+| 2 | CPU polling, SPU jobs and threading | **In progress**: 9.0 to 5.5 busy cores, 4.6 with the optional sleep switch, see [CPU threads](docs/cpu-threads.md) |
+| 3 | Physics, animation, AI and gameplay timing | |
+| 4 | Stable 30 FPS, then validated 60+ FPS | |
+| 5 | Modern graphics settings and renderer improvements | |
+| 6 | Rust launcher, hardware detection and benchmarking | Prototype in `launcher/` |
+| 7 | Function inventory and searchable knowledge base | First pass done, below |
+| 8 | Full subsystem and function documentation | |
+
+### Function map (2026-12-18)
+
+[Naming the game's functions](docs/function-naming.md) covers 16,398 of 96,812 real PPU functions. 8,713 of those names
+describe what the function is. Next: follow the named menu functions into the engine code they call.
+
+**Build finding:** 87.6% of the generated C++ (5.80 of 6.62 GB) is read-only data decoded as code. Stopping the lift at
+016D9F00 should shorten the one-hour build and its memory use. Not tried yet. It needs a comparison of the remaining functions and a
+boot to gameplay before it is adopted.

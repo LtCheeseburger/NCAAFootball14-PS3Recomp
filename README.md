@@ -1,5 +1,9 @@
 # NCAA Football 14 — PS3 static recompilation
 
+See the [Rust launcher prototype and performance test plan](docs/performance-launcher.md) for local build instructions, frame-time reporting and proposed hardware targets.
+
+The [function atlas](docs/function-atlas.md) maps PPU and SPU entry points, firmware names, callers and callees, with notes on the frame submission path.
+
 A static recompilation of **NCAA Football 14 (PS3, BLUS31159, v1.02)** to native Windows x64,
 built on [ps3recomp](https://github.com/sp00nznet/ps3recomp) with a D3D12 backend.
 
