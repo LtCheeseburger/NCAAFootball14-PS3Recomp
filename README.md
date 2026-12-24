@@ -70,6 +70,7 @@ git clone https://github.com/sp00nznet/ps3recomp external/ps3recomp
 git -C external/ps3recomp checkout --detach de4f090328ea08bef6b2f15caec0b85e343a7ece
 ```
 
+0. At any point, `python -I tools\check_setup.py` lists what is still missing or wrong, names the file, and says how to fix it.
 1. Decrypt the v1.02 EBOOT to `inputs\EBOOT.ELF` (steps and expected SHA-256 in [docs/inputs.md](docs/inputs.md)).
 2. Point the tools at your game folders (read-only):
    ```powershell

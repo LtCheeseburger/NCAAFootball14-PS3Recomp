@@ -1,0 +1,276 @@
+"""Check everything the build and the game need, and name each bad file with its fix. Changes no game file.
+
+Usage: python -I tools/check_setup.py [--run]
+  --run    only what a finished build needs to start (tools/run_game.bat calls this)
+
+Reads NCAA14_DISC, NCAA14_GAME and NCAA_ELF like the other scripts. Exit code 0: ready. 1: something is wrong.
+Modded archives are fine. After a check without errors the size and a quick fingerprint of every game file are kept
+in run/setup.json, so a later check can say which file changed since.
+"""
+import hashlib, json, os, shutil, struct, subprocess, sys
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+SNAPSHOT = os.path.join(ROOT, 'run', 'setup.json')
+MIRROR = os.path.join(ROOT, 'run', 'dev_hdd0', 'game', 'BLUS31159')
+TITLE = 'BLUS31159'
+# Official files (docs/inputs.md): name -> size, SHA-256
+ELF = (30077256, '7e91ba62d99f61e5da2aa05c3cd8879ad85ceaf5d464e3c42cf082fc238ca2ec')
+DISC_EXE = (12985984, '27fb330ac0134ed94ae3a7eb4f0096fc398e8752ed6d23ee41b32aa3cefe117a')
+UPDATE_EXE = (12971120, '5b7c8350b12d45f78e3a419e3e2f7ed587406412a4a45d334e1faca39c441ddb')
+ARCHIVES = ('qkl_boot.ast', 'qkl_fe2ig.ast', 'qkl_interface.ast', 'qkl_misc.ast', 'qkl_patch.ast', 'qkl_stream.ast')
+SPEECH = ('PA', 'PCHAT', 'TV')
+
+errors, notes = [], []
+
+
+def bad(what, fix):
+    errors.append((what, fix))
+    print(f'  BAD   {what}\n        Fix: {fix}')
+
+
+def ok(what):
+    print(f'  ok    {what}')
+
+
+def note(what):
+    notes.append(what)
+    print(f'  note  {what}')
+
+
+def sha256(path):
+    h = hashlib.sha256()
+    with open(path, 'rb') as f:
+        while part := f.read(1 << 20):
+            h.update(part)
+    return h.hexdigest()
+
+
+def fingerprint(path):
+    """Size plus a hash of the first and last 256 KB: finds a replaced or cut file without reading gigabytes."""
+    size = os.path.getsize(path)
+    h = hashlib.sha256()
+    with open(path, 'rb') as f:
+        h.update(f.read(1 << 18))
+        if size > 1 << 18:
+            f.seek(max(1 << 18, size - (1 << 18)))
+            h.update(f.read(1 << 18))
+    return [size, h.hexdigest()[:16]]
+
+
+def sfo(path):
+    with open(path, 'rb') as f:
+        b = f.read()
+    if b[:4] != b'\0PSF':
+        raise ValueError('not a PARAM.SFO')
+    keys, data, count = struct.unpack('<III', b[8:20])
+    out = {}
+    for i in range(count):
+        name, _, used, _, off = struct.unpack('<HHIII', b[20 + i * 16:36 + i * 16])
+        key = b[keys + name:b.index(b'\0', keys + name)].decode()
+        out[key] = b[data + off:data + off + used].rstrip(b'\0').decode(errors='replace')
+    return out
+
+
+def find(folder, name):
+    """A file whatever the case of its name: archives exist as .ast and .AST."""
+    try:
+        for f in os.listdir(folder):
+            if f.lower() == name.lower():
+                return os.path.join(folder, f)
+    except OSError:
+        pass
+    return None
+
+
+def exact(path, want, label, fix):
+    size, digest = want
+    if not path or not os.path.isfile(path):
+        return bad(f'{label} is missing', fix)
+    if os.path.getsize(path) != size:
+        with open(path, 'rb') as f:
+            magic = f.read(4)
+        hint = ' (still encrypted)' if magic == b'SCE\0' and digest == ELF[1] else ''
+        return bad(f'{path}: {os.path.getsize(path):,} bytes{hint}, expected {size:,}', fix)
+    if sha256(path) != digest:
+        return bad(f'{path}: right size, wrong contents (SHA-256 differs)', fix)
+    ok(label)
+
+
+def check_tools():
+    print('Build tools')
+    if sys.version_info < (3, 10):
+        bad(f'Python {sys.version.split()[0]}', 'install Python 3.10 or newer')
+    else:
+        ok(f'Python {sys.version.split()[0]}')
+    ok('Git') if shutil.which('git') else bad('Git is not on the PATH', 'install Git for Windows')
+    vs = os.environ.get('VSI', r'C:\Program Files\Microsoft Visual Studio\2022\Community')
+    parts = {'Visual Studio 2022': r'VC\Auxiliary\Build\vcvars64.bat', 'clang-cl': r'VC\Tools\Llvm\x64\bin\clang-cl.exe',
+             'CMake': r'Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\cmake.exe',
+             'Ninja': r'Common7\IDE\CommonExtensions\Microsoft\CMake\Ninja\ninja.exe'}
+    for name, rel in parts.items():
+        if os.path.isfile(os.path.join(vs, rel)):
+            ok(name)
+        else:
+            bad(f'{name} not found in {vs}', 'in the Visual Studio Installer add "Desktop development with C++" and '
+                '"C++ Clang tools for Windows"; for another edition or folder set VSI to it')
+    toolkit = os.path.join(ROOT, 'external', 'ps3recomp', 'tools', 'ppu_lifter.py')
+    if os.path.isfile(toolkit):
+        ok('ps3recomp toolkit')
+    else:
+        bad('external/ps3recomp is empty', 'run: git submodule update --init external/ps3recomp')
+    free = shutil.disk_usage(ROOT).free / 1e9
+    if free < 15:
+        bad(f'{free:.0f} GB free on {os.path.splitdrive(ROOT)[0]}', 'free 15 GB: the generated code and the build need it')
+    else:
+        ok(f'{free:.0f} GB free disk space')
+    try:
+        import ctypes
+
+        class Status(ctypes.Structure):
+            _fields_ = [('length', ctypes.c_ulong), ('load', ctypes.c_ulong)] + [
+                (n, ctypes.c_ulonglong) for n in ('total', 'avail', 'tpage', 'apage', 'tvirt', 'avirt', 'ext')]
+        s = Status(); s.length = ctypes.sizeof(s)
+        ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(s))
+        jobs = max(1, min(6, int(min(s.avail, s.apage) / 1e9 // 3)))
+        note(f'{s.avail / 1e9:.0f} GB memory free: build with NCAA_JOBS={jobs} (a job takes about 1 GB, up to 4 for a short time)')
+    except (AttributeError, OSError):
+        pass
+
+
+def check_exe():
+    print('Game program')
+    elf = os.environ.get('NCAA_ELF') or os.path.join(ROOT, 'inputs', 'EBOOT.ELF')
+    exact(elf, ELF, 'inputs/EBOOT.ELF is the official v1.02 program',
+          'decrypt USRDIR\\EBOOT.BIN of the v1.02 update with RPCS3 (docs/inputs.md) and save it as inputs\\EBOOT.ELF')
+
+
+def check_disc():
+    print('Disc folder (NCAA14_DISC)')
+    disc = os.environ.get('NCAA14_DISC')
+    if not disc:
+        return bad('NCAA14_DISC is not set', 'set it to your disc folder, the one that contains PS3_GAME')
+    if os.path.isdir(os.path.join(disc, 'USRDIR')) and not os.path.isdir(os.path.join(disc, 'PS3_GAME')):
+        return bad(f'{disc} is the PS3_GAME folder itself', 'set NCAA14_DISC to the folder above it')
+    usr = os.path.join(disc, 'PS3_GAME', 'USRDIR')
+    if not os.path.isdir(usr):
+        return bad(f'{usr} does not exist', 'set NCAA14_DISC to the folder that contains PS3_GAME')
+    title(os.path.join(disc, 'PS3_GAME', 'PARAM.SFO'), None)
+    exact(find(usr, 'EBOOT.BIN'), DISC_EXE, 'disc EBOOT.BIN is the original', 'copy EBOOT.BIN from your disc again')
+    for name in ARCHIVES:
+        header(find(usr, name), os.path.join(usr, name), b'BGFA', 'copy it from your disc, or install the mod again')
+    for name in SPEECH:
+        rel = os.path.join(usr, 'data', 'ps3', 'speech', name)
+        header(find(rel, 'samplebanks_dat.sbs'), os.path.join(rel, 'samplebanks_dat.sbs'), b'SBKS', 'copy it from your disc')
+    return usr
+
+
+def header(path, wanted, magic, fix):
+    if not path:
+        return bad(f'{wanted} is missing', fix)
+    with open(path, 'rb') as f:
+        start = f.read(4)
+    if start != magic:
+        return bad(f'{path}: ' + ('empty file' if not start else 'not a game archive, or damaged'), fix)
+    ok(f'{os.path.relpath(path, os.path.dirname(os.path.dirname(path)))}  {os.path.getsize(path) / 1e6:,.0f} MB')
+
+
+def title(path, version):
+    try:
+        info = sfo(path)
+    except (OSError, ValueError, struct.error) as e:
+        return bad(f'{path}: {e}', 'copy PARAM.SFO again')
+    if info.get('TITLE_ID') != TITLE:
+        return bad(f'{path}: this is {info.get("TITLE_ID")}, not {TITLE}', 'use the US disc version of NCAA Football 14')
+    if version and info.get('APP_VER') != version:
+        return bad(f'{path}: version {info.get("APP_VER")}, expected {version}', f'install the official {version} update')
+    ok(f'{TITLE} {info.get("APP_VER", "")}'.strip())
+
+
+def check_update():
+    print('Installed update (NCAA14_GAME)')
+    game = os.environ.get('NCAA14_GAME')
+    if not game:
+        if os.path.isdir(os.path.join(MIRROR, 'USRDIR')):
+            return note('NCAA14_GAME is not set; the copy in run/dev_hdd0 is used and cannot be checked against its source')
+        return bad('NCAA14_GAME is not set', 'set it to the installed v1.02 update: ...\\dev_hdd0\\game\\BLUS31159')
+    if not os.path.isdir(os.path.join(game, 'USRDIR')):
+        return bad(f'{game} has no USRDIR', 'set NCAA14_GAME to ...\\dev_hdd0\\game\\BLUS31159')
+    title(os.path.join(game, 'PARAM.SFO'), '01.02')
+    # The program that runs is inputs/EBOOT.ELF. A mod may replace this one, and that does no harm.
+    exe = find(os.path.join(game, 'USRDIR'), 'EBOOT.BIN')
+    if exe and os.path.getsize(exe) == UPDATE_EXE[0] and sha256(exe) == UPDATE_EXE[1]:
+        ok('update EBOOT.BIN is the original')
+    else:
+        note('the update folder has another EBOOT.BIN. It is not used: the game runs inputs/EBOOT.ELF')
+    if os.path.isdir(MIRROR):
+        check_mirror(game)
+    return game
+
+
+def check_mirror(game):
+    """tools/make_hdd0_view.py never refreshes a file, so its copies go stale when the source changes."""
+    stale, missing, total = [], [], 0
+    for folder, _, files in os.walk(game):
+        for f in files:
+            src = os.path.join(folder, f)
+            rel = os.path.relpath(src, game)
+            copy = os.path.join(MIRROR, rel)
+            total += 1
+            if not os.path.lexists(copy):
+                missing.append(rel)
+            elif os.path.islink(copy):
+                if not os.path.exists(copy):
+                    stale.append(rel)
+            elif os.path.getmtime(src) > os.path.getmtime(copy):   # changed after the copy was made
+                with open(src, 'rb') as a, open(copy, 'rb') as b:
+                    if a.read() != b.read():
+                        stale.append(rel)
+    if not stale and not missing:
+        return ok(f'run/dev_hdd0 matches it ({total:,} files)')
+    names = (stale + missing)[:5]
+    bad(f'run/dev_hdd0 is out of date: {len(stale)} old, {len(missing)} missing, such as {", ".join(names)}',
+        f'rename the folder {MIRROR}, then start the game again: it makes a new one. Saves are not in it')
+
+
+def check_changes(folders):
+    old = {}
+    try:
+        with open(SNAPSHOT, encoding='utf-8') as f:
+            old = json.load(f)
+    except (OSError, ValueError):
+        pass
+    now = {}
+    for folder in folders:
+        for name in os.listdir(folder):
+            path = os.path.join(folder, name)
+            if os.path.isfile(path) and name.lower().endswith(('.ast', '.bin', '.sbs')):
+                now[path] = fingerprint(path)
+    changed = [p for p in now if p in old and old[p] != now[p]]
+    for p in changed:
+        what = f'{old[p][0]:,} -> {now[p][0]:,} bytes' if old[p][0] != now[p][0] else 'same size, other contents'
+        note(f'changed since the last good check: {p} ({what})')
+    if not errors:
+        os.makedirs(os.path.dirname(SNAPSHOT), exist_ok=True)
+        with open(SNAPSHOT, 'w', encoding='utf-8') as f:
+            json.dump(now, f, indent=1)
+
+
+def main():
+    if '--run' not in sys.argv:
+        check_tools()
+    check_exe()
+    folders = [f for f in (check_disc(), check_update()) if f]
+    if folders:
+        usr = os.path.join(folders[-1], 'USRDIR')
+        check_changes(folders[:1] + ([usr] if len(folders) > 1 and os.path.isdir(usr) else []))
+    if errors:
+        print(f'\n{len(errors)} problem{"s" if len(errors) > 1 else ""} to fix:')
+        for what, _ in errors:
+            print(f'  {what}')
+        return 1
+    print('\nReady.')
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())
