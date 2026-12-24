@@ -231,3 +231,17 @@ there. `GCM_FLIP_AT=0` restores the old behaviour. Test: cases 9 to 11 of `test_
 `<RSX_FP_CACHE_DIR>/used.txt` lists the compiled shaders earlier runs used, at most 8,192. A low-priority thread reads those files
 once at the start, so their first use does not wait for the disk in the middle of a frame. Files that are gone are skipped.
 `SHADER_READ_AHEAD=0` turns it off. The effect on slow frames has not been measured yet.
+
+## The mixer waits for late sound (patch 0068)
+
+`cellAudio.c`. NCAA 14 keeps only 3 blocks (16 ms) of sound ready. WASAPI takes 10 ms at a time, so our mixer pulled two
+blocks at once, met the title's empty blocks and played a 27 ms gap. While more than a third of the device buffer is still
+full, a block is now taken only when it and the next one hold sound, at most one every 4 ms. `AUDIO_HOLD=0` turns it off.
+In the second to sixth minute of two different games: 810 gaps without it, 252 with it. The rest is open. Upstream candidate: yes,
+after a test with a second title.
+
+## Frame figures for the host (patch 0069)
+
+`rsx_frame_stats.h`, `rsx_d3d12_backend.c`, `cellAudio.c`. A host can set `g_rsx_frame_hook` and gets the times of each
+presented frame, which the renderer takes anyway, plus the GPU's time for one batch in 16. `cellAudio_counters` returns the
+sound gaps and the times the device ran dry. `game/perf_log.cpp` uses both, see [perf-test.md](perf-test.md). Upstream candidate: yes.

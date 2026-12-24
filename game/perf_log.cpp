@@ -1,0 +1,367 @@
+/* A performance log that people with other hardware can send: run/perf/perf-<date>-<time>.txt (docs/perf-test.md).
+ *
+ * It must not cost frames. The graphics thread calls on_frame once per shown frame, and that only adds numbers in
+ * fixed memory: no lock, no allocation, no file. A thread at the lowest priority turns them into text every 10
+ * seconds. NCAA_PERF_LOG=0 turns all of it off, NCAA_PERF_DIR moves the folder.
+ *
+ * What goes in: processor, memory, graphics card and driver, Windows version, screen, frame times, busy threads,
+ * sound gaps. What never does: user or computer name, folder paths, serial numbers. Nothing is sent anywhere.
+ */
+#ifdef _WIN32
+#define NOMINMAX
+#include <winsock2.h>
+#include <windows.h>
+#include <winioctl.h>
+#include <d3d12.h>
+#include <dxgi1_4.h>
+#include <intrin.h>
+#include <powrprof.h>
+#include <stdarg.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <tlhelp32.h>
+#include <atomic>
+#include <map>
+#include <string>
+#include <vector>
+#include <algorithm>
+#include "rsx_frame_stats.h"
+#pragma comment(lib, "dxgi.lib")
+#pragma comment(lib, "powrprof.lib")
+
+#ifndef NCAA_VERSION
+#define NCAA_VERSION "unknown"
+#endif
+#ifndef NCAA_PATCHES
+#define NCAA_PATCHES 0
+#endif
+
+extern "C" uint8_t* vm_base;
+
+namespace {
+
+/* The game's 30 FPS limit, v1.02: a word that the game sets to 2 with every frame, that its vblank handler (00F3361C)
+ * counts down, and that the graphics chip waits for. It stays 0 while the game runs at 60, in plays. */
+constexpr uint32_t LIMIT = 0x01CB0C08;      /* holds the word's address */
+constexpr int BINS = 512, SLOW = 24, EVERY_MS = 10000;
+enum Scene { MENU, PLAY, CUTSCENE, SCENES };
+const char* const SCENE[SCENES] = { "menu", "play", "cutscene" };
+
+struct Sums {
+    unsigned frames, over25, over38, over50, over100, compiles;
+    double ms, worst, draws, render, gpuwait, nextwait, compile, gpu, hold;
+    unsigned batches, gpus;        /* gpu is the sum of gpus measured batches */
+    unsigned bin[BINS];            /* 0.25 ms wide up to 64 ms, 2 ms after that */
+};
+struct SlowFrame { double at, ms, render, gpuwait, compile, hold; unsigned draws, compiles; int scene; };
+struct Page { Sums s[SCENES]; SlowFrame slow[SLOW]; unsigned slows, frames; uint64_t cost; };
+
+Page s_page[2];
+std::atomic<int> s_now{0};        /* the page the graphics thread adds to */
+std::atomic<int> s_busy{-1};      /* the page it is in the middle of */
+std::atomic<void*> s_device{nullptr};
+double s_first;
+HANDLE s_file = INVALID_HANDLE_VALUE;
+
+int bin_of(double ms) { return ms < 64 ? (int)(ms * 4) : std::min(BINS - 1, 256 + (int)((ms - 64) / 2)); }
+double bin_ms(int b) { return b < 256 ? (b + 1) / 4.0 : 64 + (b - 255) * 2.0; }
+
+uint32_t guest32(uint32_t a) { uint32_t v; memcpy(&v, vm_base + a, 4); return _byteswap_ulong(v); }
+
+bool limited_to_30()
+{
+    static int left;                 /* one frame may be shown just as the count reaches 0 */
+    const uint32_t word = guest32(LIMIT);
+    if (word && guest32(word)) left = 2;
+    return left && left--;
+}
+
+void on_frame(const rsx_frame_stats* f)
+{
+    const uint64_t c0 = __rdtsc();
+    static double last;
+    const double ms = f->t - last;
+    if (!last) { s_first = last = f->t; s_device.store(f->device); return; }
+    last = f->t;
+    int p;
+    do { p = s_now.load(); s_busy.store(p); } while (p != s_now.load());
+    Page& g = s_page[p];
+    const bool slow30 = limited_to_30();
+    const int scene = f->draws < 500 ? MENU : slow30 ? CUTSCENE : PLAY;
+    Sums& s = g.s[scene];
+    s.frames++; s.ms += ms; s.bin[bin_of(ms)]++;
+    s.over25 += ms > 25; s.over38 += ms > 38; s.over50 += ms > 50; s.over100 += ms > 100;
+    if (ms > s.worst) s.worst = ms;
+    s.draws += f->draws; s.render += f->render; s.gpuwait += f->gpuwait; s.nextwait += f->nextwait + f->present;
+    s.compiles += f->compiles; s.compile += f->compile; s.hold += f->hold;
+    s.batches += f->batches; if (f->gpu > 0) { s.gpu += f->gpu; s.gpus++; }
+    if (ms > 50 && g.slows < SLOW)
+        g.slow[g.slows++] = { (f->t - s_first) / 1000, ms, f->render, f->gpuwait, f->compile, f->hold, f->draws, f->compiles, scene };
+    g.frames++; g.cost += __rdtsc() - c0;
+    s_busy.store(-1);
+}
+
+void put(const char* fmt, ...)
+{
+    char line[2048];
+    va_list ap; va_start(ap, fmt);
+    int n = _vsnprintf_s(line, sizeof line, _TRUNCATE, fmt, ap);
+    va_end(ap);
+    if (n < 0) n = (int)strlen(line);
+    DWORD wrote; WriteFile(s_file, line, (DWORD)n, &wrote, NULL);
+}
+
+double at_bin(const Sums& s, double share)
+{
+    unsigned left = (unsigned)(s.frames * share);
+    for (int b = 0; b < BINS; b++) { if (s.bin[b] > left) return bin_ms(b); left -= s.bin[b]; }
+    return s.worst;
+}
+
+/* FPS of the slowest 1% of the frames. */
+double low1(const Sums& s)
+{
+    unsigned want = std::max(1u, s.frames / 100), left = want; double ms = 0;
+    for (int b = BINS - 1; b >= 0 && left; b--) { const unsigned n = std::min(left, s.bin[b]); ms += n * std::min(bin_ms(b), s.worst); left -= n; }
+    return ms > 0 ? 1000.0 * want / ms : 0;
+}
+
+void add(Sums& a, const Sums& b)
+{
+    a.frames += b.frames; a.over25 += b.over25; a.over38 += b.over38; a.over50 += b.over50; a.over100 += b.over100;
+    a.compiles += b.compiles; a.ms += b.ms; a.worst = std::max(a.worst, b.worst); a.draws += b.draws; a.render += b.render;
+    a.gpuwait += b.gpuwait; a.nextwait += b.nextwait; a.compile += b.compile; a.gpu += b.gpu; a.hold += b.hold;
+    a.batches += b.batches; a.gpus += b.gpus;
+    for (int i = 0; i < BINS; i++) a.bin[i] += b.bin[i];
+}
+
+void put_sums(const char* what, double at, const char* scene, const Sums& s)
+{
+    const double n = s.frames;
+    put("%s at=%.0f scene=%s frames=%u fps=%.1f low1=%.1f p50=%.2f p95=%.2f p99=%.2f worst=%.0f over25=%u over38=%u over50=%u over100=%u "
+        "draws=%.0f render=%.2f gpuwait=%.2f present=%.2f hold=%.2f gpu=%.2f shaders=%u shader_ms=%.0f\r\n",
+        what, at, scene, s.frames, 1000 * n / s.ms, low1(s), at_bin(s, .5), at_bin(s, .95), at_bin(s, .99), s.worst,
+        s.over25, s.over38, s.over50, s.over100, s.draws / n, s.render / n, s.gpuwait / n, s.nextwait / n, s.hold / n, s.gpus ? s.gpu / s.gpus * s.batches / n : 0,
+        s.compiles, s.compile);
+}
+
+/* ---- the computer ---- */
+
+void put_processor()
+{
+    char name[49] = {}; int r[4];
+    for (int i = 0; i < 3; i++) { __cpuid(r, 0x80000002 + i); memcpy(name + i * 16, r, 16); }
+    std::string cpu(name); cpu.erase(0, cpu.find_first_not_of(' ')); cpu.erase(cpu.find_last_not_of(' ') + 1);
+    DWORD size = 0; GetLogicalProcessorInformationEx(RelationProcessorCore, NULL, &size);
+    std::vector<char> room(size); unsigned cores = 0, threads = 0; std::map<int, unsigned> kinds;
+    if (size && GetLogicalProcessorInformationEx(RelationProcessorCore, (SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX*)room.data(), &size))
+        for (DWORD o = 0; o < size;) {
+            auto* e = (SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX*)(room.data() + o);
+            cores++; kinds[e->Processor.EfficiencyClass]++;
+            for (WORD g = 0; g < e->Processor.GroupCount; g++) threads += (unsigned)__popcnt64(e->Processor.GroupMask[g].Mask);
+            o += e->Size;
+        }
+    DWORD_PTR mine = 0, all = 0; GetProcessAffinityMask(GetCurrentProcess(), &mine, &all);
+    put("cpu: %s, %u cores, %u threads, usable %u", cpu.c_str(), cores, threads, (unsigned)__popcnt64(mine));
+    if (kinds.size() > 1) for (auto& k : kinds) put(", class %d: %u cores", k.first, k.second);
+    __cpuidex(r, 7, 0);
+    put(", avx2 %s\r\n", r[1] & (1 << 5) ? "yes" : "no");
+}
+
+IDXGIAdapter3* put_graphics()
+{
+    IDXGIFactory4* fac = NULL; IDXGIAdapter3* used = NULL;
+    if (FAILED(CreateDXGIFactory1(IID_PPV_ARGS(&fac)))) { put("gpu: unknown\r\n"); return NULL; }
+    LUID id = {}; bool known = false;
+    if (auto* d = (ID3D12Device*)s_device.load()) { id = d->GetAdapterLuid(); known = true; }
+    IDXGIAdapter1* a = NULL;
+    for (UINT i = 0; fac->EnumAdapters1(i, &a) == S_OK; i++) {
+        DXGI_ADAPTER_DESC1 d; a->GetDesc1(&d);
+        const bool is = known && d.AdapterLuid.LowPart == id.LowPart && d.AdapterLuid.HighPart == id.HighPart;
+        LARGE_INTEGER v = {}; a->CheckInterfaceSupport(__uuidof(IDXGIDevice), &v);
+        char name[256]; WideCharToMultiByte(CP_UTF8, 0, d.Description, -1, name, sizeof name, NULL, NULL);
+        if (is || !(d.Flags & DXGI_ADAPTER_FLAG_SOFTWARE))
+            put("gpu%s: %s, %llu MB, driver %u.%u.%u.%u, vendor %04X device %04X\r\n", is ? " in use" : "", name,
+                (unsigned long long)(d.DedicatedVideoMemory >> 20), HIWORD(v.HighPart), LOWORD(v.HighPart), HIWORD(v.LowPart), LOWORD(v.LowPart), d.VendorId, d.DeviceId);
+        if (is) a->QueryInterface(IID_PPV_ARGS(&used));
+        a->Release();
+    }
+    fac->Release();
+    return used;
+}
+
+/* SSD or hard disk, from the drive of a folder. The folder itself is not logged. */
+const char* drive_kind(const char* dir)
+{
+    char full[MAX_PATH], root[MAX_PATH], vol[64];
+    if (!dir || !*dir || !GetFullPathNameA(dir, sizeof full, full, NULL) || !GetVolumePathNameA(full, root, sizeof root) ||
+        !GetVolumeNameForVolumeMountPointA(root, vol, sizeof vol)) return "unknown";
+    vol[strlen(vol) - 1] = 0;      /* the device, not its root folder */
+    HANDLE h = CreateFileA(vol, 0, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
+    if (h == INVALID_HANDLE_VALUE) return "unknown";
+    STORAGE_PROPERTY_QUERY q = {}; q.PropertyId = StorageDeviceSeekPenaltyProperty; q.QueryType = PropertyStandardQuery;
+    DEVICE_SEEK_PENALTY_DESCRIPTOR d = {}; DWORD n = 0;
+    const BOOL ok = DeviceIoControl(h, IOCTL_STORAGE_QUERY_PROPERTY, &q, sizeof q, &d, sizeof d, &n, NULL);
+    CloseHandle(h);
+    return !ok ? "unknown" : d.IncursSeekPenalty ? "hard disk" : "SSD";
+}
+
+IDXGIAdapter3* put_computer()
+{
+    put("NCAA Football 14 recompilation, performance log 1\r\nbuild: %s, %d toolkit patches\r\n", NCAA_VERSION, NCAA_PATCHES);
+    put_processor();
+    MEMORYSTATUSEX m = { sizeof m }; GlobalMemoryStatusEx(&m);
+    put("memory: %llu MB, %llu MB free at the start\r\n", m.ullTotalPhys >> 20, m.ullAvailPhys >> 20);
+    IDXGIAdapter3* a = put_graphics();
+    OSVERSIONINFOW v = { sizeof v };
+    if (auto f = (LONG(WINAPI*)(OSVERSIONINFOW*))GetProcAddress(GetModuleHandleA("ntdll"), "RtlGetVersion")) f(&v);
+    DEVMODEA dm = {}; dm.dmSize = sizeof dm; EnumDisplaySettingsA(NULL, ENUM_CURRENT_SETTINGS, &dm);
+    SYSTEM_POWER_STATUS ps = {}; GetSystemPowerStatus(&ps);
+    put("windows: %lu.%lu.%lu\r\nscreen: %lux%lu at %lu Hz\r\npower: %s, battery %s\r\n", v.dwMajorVersion, v.dwMinorVersion, v.dwBuildNumber,
+        dm.dmPelsWidth, dm.dmPelsHeight, dm.dmDisplayFrequency, ps.ACLineStatus == 0 ? "on battery" : "plugged in", ps.BatteryFlag & 128 ? "none" : "present");
+    put("game files on: %s, shader cache on: %s\r\n", drive_kind(getenv("NCAA14_DISC")), drive_kind(getenv("RSX_FP_CACHE_DIR")));
+    put("settings:");
+    for (const char* n : { "GCM_SEMA_ACQUIRE", "GCM_FLIP_VSYNC", "GCM_FLIP_AT", "D3D12_VSYNC", "RSX_LIVE_DRAW", "MESH_CACHE", "SHADER_READ_AHEAD",
+                           "AUDIO_HOLD", "NCAA_SPU_IDLE", "PS3_MUTE", "PS3_NO_AUDIO", "PS3_VERBOSE" })
+        if (const char* e = getenv(n)) if (strlen(e) <= 6 && !strpbrk(e, "/\\:")) put(" %s=%s", n, e);
+    put("\r\ntimes in ms per frame. render: graphics thread, with gpuwait and present in it. hold: the game's own frame limit. gpu: graphics card.\r\n\r\n");
+    return a;
+}
+
+/* ---- every 10 seconds ---- */
+
+uint64_t ticks(const FILETIME& f) { return ((uint64_t)f.dwHighDateTime << 32) | f.dwLowDateTime; }
+
+double process_seconds()
+{
+    FILETIME a, b, k, u; GetProcessTimes(GetCurrentProcess(), &a, &b, &k, &u);
+    return (ticks(k) + ticks(u)) * 1e-7;
+}
+
+/* The busiest threads since the last call, by the names the runtime gives them. */
+void put_threads(double at, double secs)
+{
+    static std::map<DWORD, uint64_t> before;
+    std::map<DWORD, uint64_t> now; std::vector<std::pair<double, DWORD>> top;
+    HANDLE h = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
+    if (h == INVALID_HANDLE_VALUE) return;
+    THREADENTRY32 e = { sizeof e };
+    for (BOOL ok = Thread32First(h, &e); ok; ok = Thread32Next(h, &e)) {
+        if (e.th32OwnerProcessID != GetCurrentProcessId()) continue;
+        if (HANDLE t = OpenThread(THREAD_QUERY_LIMITED_INFORMATION, FALSE, e.th32ThreadID)) {
+            FILETIME a, b, k, u;
+            if (GetThreadTimes(t, &a, &b, &k, &u)) {
+                const uint64_t used = ticks(k) + ticks(u); now[e.th32ThreadID] = used;
+                auto old = before.find(e.th32ThreadID);
+                if (old != before.end() && used > old->second) top.push_back({ (used - old->second) * 1e-7 / secs, e.th32ThreadID });
+            }
+            CloseHandle(t);
+        }
+    }
+    CloseHandle(h);
+    const bool first = before.empty();
+    before.swap(now);
+    if (first) return;
+    std::sort(top.rbegin(), top.rend());
+    put("threads at=%.0f count=%zu", at, before.size());
+    for (size_t i = 0; i < top.size() && i < 12 && top[i].first >= 0.02; i++) {
+        char name[64] = "?";
+        if (HANDLE t = OpenThread(THREAD_QUERY_LIMITED_INFORMATION, FALSE, top[i].second)) {
+            PWSTR w = NULL;
+            if (SUCCEEDED(GetThreadDescription(t, &w)) && w) { if (*w) WideCharToMultiByte(CP_UTF8, 0, w, -1, name, sizeof name, NULL, NULL); LocalFree(w); }
+            CloseHandle(t);
+        }
+        name[sizeof name - 1] = 0;
+        for (char* c = name; *c; c++) if (*c == '"' || *c == '/' || *c == '\\') *c = '_';
+        put(" \"%s\"=%.0f%%", name, top[i].first * 100);
+    }
+    put("\r\n");
+}
+
+/* ... and what this log costs: per frame on the graphics thread, and its own thread. */
+void put_system(double at, double secs, IDXGIAdapter3* gpu, double frame_us)
+{
+    static double cpu0 = 0; static unsigned long long gaps0, dry0;
+    const double cpu = process_seconds();
+    unsigned long long gaps, dry; cellAudio_counters(&gaps, &dry);
+    MEMORYSTATUSEX m = { sizeof m }; GlobalMemoryStatusEx(&m);
+    put("system at=%.0f cores_busy=%.1f memory_free=%llu sound_gaps=%llu sound_dry=%llu", at, (cpu - cpu0) / secs, m.ullAvailPhys >> 20, gaps - gaps0, dry - dry0);
+    cpu0 = cpu; gaps0 = gaps; dry0 = dry;
+    struct { ULONG n, max, now, limit, a, b; } pp[256] = {};      /* PROCESSOR_POWER_INFORMATION, which no header has */
+    SYSTEM_INFO si; GetSystemInfo(&si);
+    const DWORD n = std::min<DWORD>(256, si.dwNumberOfProcessors);
+    if (CallNtPowerInformation(ProcessorInformation, NULL, 0, pp, n * sizeof pp[0]) == 0) {
+        unsigned long long now = 0; ULONG lim = 0, mx = 0;
+        for (DWORD i = 0; i < n; i++) { now += pp[i].now; lim = std::max(lim, pp[i].limit); mx = std::max(mx, pp[i].max); }
+        put(" cpu_mhz=%llu cpu_limit=%lu cpu_base=%lu", now / n, lim, mx);
+    }
+    DXGI_QUERY_VIDEO_MEMORY_INFO v = {};
+    if (gpu && SUCCEEDED(gpu->QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &v)))
+        put(" gpu_memory=%llu gpu_budget=%llu", v.CurrentUsage >> 20, v.Budget >> 20);
+    SYSTEM_POWER_STATUS ps = {}; if (GetSystemPowerStatus(&ps) && ps.ACLineStatus == 0) put(" on_battery=1");
+    static uint64_t mine0; FILETIME fa, fb, fk, fu; GetThreadTimes(GetCurrentThread(), &fa, &fb, &fk, &fu);
+    const uint64_t mine = ticks(fk) + ticks(fu);
+    put(" log_us_per_frame=%.2f log_thread_ms=%.1f\r\n", frame_us, (mine - mine0) * 1e-4);
+    mine0 = mine;
+}
+
+DWORD WINAPI writer(LPVOID)
+{
+    SetThreadDescription(GetCurrentThread(), L"perf log");
+    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_LOWEST);
+    while (!s_device.load()) Sleep(200);
+    IDXGIAdapter3* gpu = put_computer();
+    static Sums total[SCENES]; static Page g; unsigned long long slows = 0;
+    LARGE_INTEGER f, a, b; QueryPerformanceFrequency(&f); QueryPerformanceCounter(&a); const LARGE_INTEGER t0 = a; uint64_t c = __rdtsc();
+    process_seconds(); put_threads(0, 1);
+    for (unsigned round = 1;; round++) {
+        Sleep(EVERY_MS);
+        const int old = s_now.load(); s_now.store(old ^ 1);
+        while (s_busy.load() == old) Sleep(1);
+        memcpy(&g, &s_page[old], sizeof g); memset(&s_page[old], 0, sizeof g);
+        QueryPerformanceCounter(&b);
+        const double at = (double)(b.QuadPart - t0.QuadPart) / f.QuadPart, secs = (double)(b.QuadPart - a.QuadPart) / f.QuadPart;
+        a = b;
+        const uint64_t c1 = __rdtsc(); const double us_per_tick = secs * 1e6 / (double)(c1 - c); c = c1;
+        for (int s = 0; s < SCENES; s++) if (g.s[s].frames) { put_sums("frames", at, SCENE[s], g.s[s]); add(total[s], g.s[s]); }
+        for (unsigned i = 0; i < g.slows && slows < 2000; i++, slows++) {
+            const SlowFrame& x = g.slow[i];
+            put("slow at=%.1f scene=%s ms=%.0f render=%.1f gpuwait=%.1f hold=%.1f shaders=%u shader_ms=%.1f draws=%u\r\n",
+                x.at, SCENE[x.scene], x.ms, x.render, x.gpuwait, x.hold, x.compiles, x.compile, x.draws);
+        }
+        put_system(at, secs, gpu, g.frames ? g.cost * us_per_tick / g.frames : 0);
+        if (round % 6 == 0) {
+            put_threads(at, 6 * EVERY_MS / 1000.0);
+            for (int s = 0; s < SCENES; s++) if (total[s].frames) put_sums("total", at, SCENE[s], total[s]);
+        }
+    }
+}
+
+}  /* namespace */
+
+/* crash_report.cpp: one line about a crash, a freeze or a lost graphics device. No paths. */
+extern "C" void ncaa_perf_note(const char* what) { if (s_file != INVALID_HANDLE_VALUE) put("event %s\r\n", what); }
+
+extern "C" void ncaa_perf_start(void)
+{
+    const char* e = getenv("NCAA_PERF_LOG");
+    if (e && e[0] == '0') return;
+    const char* d = getenv("NCAA_PERF_DIR");
+    char dir[MAX_PATH], path[MAX_PATH];
+    if (!GetFullPathNameA(d && *d ? d : "run\\perf", sizeof dir, dir, NULL)) return;
+    for (char* p = dir + 3; *p; p++) if (*p == '\\' || *p == '/') { const char c = *p; *p = 0; CreateDirectoryA(dir, NULL); *p = c; }
+    CreateDirectoryA(dir, NULL);
+    SYSTEMTIME t; GetLocalTime(&t);
+    _snprintf_s(path, sizeof path, _TRUNCATE, "%s\\perf-%04u%02u%02u-%02u%02u%02u.txt", dir, t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond);
+    s_file = CreateFileA(path, GENERIC_WRITE, FILE_SHARE_READ, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (s_file == INVALID_HANDLE_VALUE) return;
+    printf("[perf] performance log: %s\n", path);
+    g_rsx_frame_hook = on_frame;
+    CloseHandle(CreateThread(NULL, 0, writer, NULL, 0, NULL));
+}
+#else
+extern "C" void ncaa_perf_note(const char*) {}
+extern "C" void ncaa_perf_start(void) {}
+#endif

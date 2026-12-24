@@ -7,9 +7,17 @@ Plan, 2026-12-15. Every figure comes from [performance-baseline.md](performance-
 game before any item was built. Built since: **Q1**, **T1-T3** and the GPU half of **M0**, see [Progress](#progress). "Ceiling" is the frame rate if a cost dropped to *zero* and nothing else became the limit.
 It says what an item can be worth at most. It is not a forecast.
 
-## Where we stand
+**Correction, 2026-12-24.** The game asks for 60 FPS in plays by itself, and for 30 in cutscenes. In a
+30 FPS scene it sets a word (its address is at `0x01CB0C08`) to 2 with every frame, its vblank handler counts it down, and
+the graphics chip waits for 0. In plays the word stays 0. (An earlier version of this note named `0x01D08880`. That one
+also changes inside plays, so it is not the switch.) With patches 0001-0067 plays run at 59.9-60.0 FPS on the
+test PC in the full-size stadium, and the game clock and play clock keep real time. The older measurements below saw 30
+because rendering was too slow at 15-19 FPS, or because they were taken in cutscenes. T4 needs no change to the game.
+Still open: the slow frames, and the timing table for movement, kicks and animation.
 
-| | Now | Needed |
+## Where we stood before patches 0052-0067
+
+| | Then | Needed |
 |---|--:|--:|
 | Live play, median | 54.8 ms | 16.67 ms (3.3x) |
 | Stadium-wide camera, median | 73.6 ms | 16.67 ms (4.4x) |
@@ -20,11 +28,7 @@ Three conclusions follow:
 1. **No single fix is enough.** Free vertex expansion would still leave about 40 ms: 25 FPS.
 2. **The graphics thread has to be split.** Even with vertex expansion, descriptor and pipeline preparation and
    the two hash hot spots all at zero, roughly 24 ms remains on one thread.
-3. **The game itself asks for 30 FPS.** In the stadium it waits two vblanks per frame. 60 FPS needs the game's
-   own render and simulation threads to produce twice the frames, and they have not been measured under that load.
-
-So there are two milestones: **stable 30 FPS** (the game's design rate, no change to the game) and
-then **60 FPS** (needs the split, and a change to the game's frame interval).
+3. **The game itself asks for 30 FPS.** Wrong for plays, see the correction above.
 
 ## Progress
 
@@ -181,8 +185,8 @@ patches in `patches/ps3recomp`.
 
 | | |
 |---|---|
-| Measured | `func_00F32B90` sets the interval (0-6). The stadium uses 2 on every frame. Clocks follow real time at 15-19 FPS |
-| Now | Not possible to judge: rendering is too slow |
+| Measured | `func_00F32B90` sets the interval (0-6). The game itself uses 1 in plays and 2 in cutscenes (2026-12-24). Clocks follow real time at 15-19 and at 60 FPS |
+| Now | Plays run at 60 without any change to the game. The proposal below is not needed |
 | Limits | Whether physics, animation, AI and cut scenes are correct above 30 is **unknown**. The clocks being right proves only the clocks |
 | Proposal | First map LoopSimulation: its step length and how many steps it takes per frame. Then a hook that returns interval 1 in gameplay. Off by default |
 | Depends on | T3, a renderer that can hold 60, and G1/G2 so guest threads have the time |

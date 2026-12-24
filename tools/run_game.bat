@@ -24,6 +24,8 @@ rem start from another folder looked like a lost save. A deleted save moves to s
 if not defined PS3_GAMEDATA_ROOT set "PS3_GAMEDATA_ROOT=%ROOT%\gamedata"
 rem Crash, freeze (30 s without a frame) and lost graphics device reports (game/crash_report.cpp).
 if not defined NCAA_REPORT_DIR set "NCAA_REPORT_DIR=%ROOT%\run\reports"
+rem Performance log, one text file per start: run\perf (docs\perf-test.md). Nothing is sent anywhere. NCAA_PERF_LOG=0: off.
+if not defined NCAA_PERF_DIR set "NCAA_PERF_DIR=%ROOT%\run\perf"
 set "PS3_TITLE=BLUS31159"
 rem 1 is for the toolkit's other renderer, which this game never starts. It only sent every graphics command word
 rem down a slow diagnostic path (5% of a heavy frame's graphics time) for the same picture.

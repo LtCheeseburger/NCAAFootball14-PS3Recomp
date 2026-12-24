@@ -1,0 +1,154 @@
+diff --git a/libs/audio/cellAudio.c b/libs/audio/cellAudio.c
+index 9feb013..1311b1b 100644
+--- a/libs/audio/cellAudio.c
++++ b/libs/audio/cellAudio.c
+@@ -147,6 +147,7 @@ static u64            s_audio_start_us = 0;
+ static unsigned long long g_audio_dropped;   /* frames the device had no room for */
+ #ifdef _WIN32
+ static unsigned g_audio_holes[CELL_AUDIO_PORT_MAX];   /* AUDIO_RATE: empty blocks right after a block with sound */
++static unsigned long long g_audio_gaps, g_audio_dry;   /* since the start, for cellAudio_counters */
+ #endif
+ static volatile int  s_mix_thread_running = 0;
+ static thread_t      s_mix_thread;
+@@ -498,12 +499,10 @@ static void audio_mix_one_block(void)
+ #ifdef _WIN32   /* reported by the Windows mix thread's AUDIO_RATE */
+         /* AUDIO_RATE: a block with nothing in it right after one with sound is a hole, the guest's audio engine late
+          * with it (what the mix then plays is a click or a gap, whatever the device does). */
+-        { static int hole_on = -1; static u32 prev_nz[CELL_AUDIO_PORT_MAX];
+-          if (hole_on < 0) hole_on = getenv("AUDIO_RATE") ? 1 : 0;
+-          if (hole_on) { int nz = 0;
+-            for (u32 s2 = 0; s2 < CELL_AUDIO_BLOCK_SAMPLES * nch; s2 += 2) if (src[s2] != 0.0f) { nz = 1; break; }
+-            if (!nz && prev_nz[p]) g_audio_holes[p]++;
+-            prev_nz[p] = nz; } }
++        { static u32 prev_nz[CELL_AUDIO_PORT_MAX]; int nz = 0;
++          for (u32 s2 = 0; s2 < CELL_AUDIO_BLOCK_SAMPLES * nch; s2 += 2) if (src[s2] != 0.0f) { nz = 1; break; }
++          if (!nz && prev_nz[p]) { g_audio_holes[p]++; g_audio_gaps++; }
++          prev_nz[p] = nz; }
+ #endif
+ 
+         for (u32 s = 0; s < CELL_AUDIO_BLOCK_SAMPLES; s++) {
+@@ -675,7 +674,7 @@ static unsigned __stdcall audio_mix_thread_func(void* arg)
+         /* Device queue under half a block: it is about to play silence (an
+          * audible click/stutter). AUDIO_RATE reports how often. */
+         if (room >= 0 && blocks > 64 &&
+-            (UINT32)room + CELL_AUDIO_BLOCK_SAMPLES / 2 >= s_wasapi_buf_frames) g_audio_underruns++;
++            (UINT32)room + CELL_AUDIO_BLOCK_SAMPLES / 2 >= s_wasapi_buf_frames) { g_audio_underruns++; g_audio_dry++; }
+ #endif
+         if (room < 0) {
+             LARGE_INTEGER now; QueryPerformanceCounter(&now);
+@@ -1247,3 +1246,10 @@ s32 cellAudioUnsetPersonalDevice(s32 iPersonalStream)
+     printf("[cellAudio] UnsetPersonalDevice(stream=%d) - stub\n", iPersonalStream);
+     return CELL_OK;
+ }
++
++/* For a host's performance log (libs/video/rsx_frame_stats.h). */
++void cellAudio_counters(unsigned long long* gaps, unsigned long long* dry)
++{
++    *gaps = g_audio_gaps;
++    *dry = g_audio_dry;
++}
+diff --git a/libs/video/rsx_d3d12_backend.c b/libs/video/rsx_d3d12_backend.c
+index 6dad5be..a75b280 100644
+--- a/libs/video/rsx_d3d12_backend.c
++++ b/libs/video/rsx_d3d12_backend.c
+@@ -19,6 +19,7 @@
+ #include <time.h>
+ #include <stdarg.h>
+ #include "ps3emu/log_first.h"
++#include "rsx_frame_stats.h"
+ #include "rsx_d3d12_backend.h"
+ #include "rsx_present_policy.h"
+ #include "rsx_primitives.h"
+@@ -1696,12 +1697,15 @@ static int init_d3d12(u32 width, u32 height)
+ static int s_fl_on = -1;
+ static int fl_on(void) { if (s_fl_on < 0) { const char* e = getenv("FRAME_LOG"); s_fl_on = e && *e; } return s_fl_on; }
+ static u64 fl_tsc(void) { return fl_on() ? __rdtsc() : 0; }
++void (*g_rsx_frame_hook)(const rsx_frame_stats* f);
+ static u64 s_fl_draw, s_fl_vtx;
+ static double s_fl_gpu;             /* ms of finished batches since the last log line */
+-static struct { ID3D12QueryHeap* heap; ID3D12Resource* buf; u64 freq; int state, pending; } s_gt;
++static struct { ID3D12QueryHeap* heap; ID3D12Resource* buf; u64 freq; int state, open, pending; } s_gt;
+ static void gpu_time_begin(void)
+ {
+-    if (!fl_on() || s_gt.state < 0) return;
++    s_gt.open = 0;
++    if (s_gt.state < 0) return;
++    if (!fl_on() && (!g_rsx_frame_hook || (s_d3d.frame_count & 15))) return;     /* a host's log gets one batch in 16 */
+     if (!s_gt.state) {
+         s_gt.state = -1;
+         D3D12_QUERY_HEAP_DESC qd = {0};
+@@ -1721,10 +1725,11 @@ static void gpu_time_begin(void)
+         s_gt.state = 1;
+     }
+     s_d3d.cmd_list->lpVtbl->EndQuery(s_d3d.cmd_list, s_gt.heap, D3D12_QUERY_TYPE_TIMESTAMP, 0);
++    s_gt.open = 1;
+ }
+ static void gpu_time_end(void)
+ {
+-    if (s_gt.state != 1) return;
++    if (!s_gt.open) return;
+     s_d3d.cmd_list->lpVtbl->EndQuery(s_d3d.cmd_list, s_gt.heap, D3D12_QUERY_TYPE_TIMESTAMP, 1);
+     s_d3d.cmd_list->lpVtbl->ResolveQueryData(s_d3d.cmd_list, s_gt.heap, D3D12_QUERY_TYPE_TIMESTAMP, 0, 2, s_gt.buf, 0);
+     s_gt.pending = 1;
+@@ -7954,7 +7959,7 @@ skip_dump_consider: ;
+           if (e && *e && (lf = fopen(e, "w")) != NULL) {
+               setvbuf(lf, NULL, _IOFBF, 1 << 16);
+               fputs("t,flips,draws,batches,render,gpuwait,present,nextwait,compiles,compile_ms,gpu,draw,vtx,hold\n", lf); tsc0 = __rdtsc(); qpc0 = wp2_now; } }
+-      if (lf) {
++      if (lf || g_rsx_frame_hook) {
+           extern unsigned cellGcm_flip_request_count(void);
+           extern double cellGcm_acquire_wait_ms(void);
+           const double wp2 = perf_now();
+@@ -7962,10 +7967,16 @@ skip_dump_consider: ;
+           w[0] += wp2 - s_wt_rf0; w[1] += _wstart; w[2] += _wp1 - _wp0; w[3] += wp2 - _wp1;
+           if (did_present) {
+               const double c = s_sc_vs_t + s_sc_ps_t; const unsigned n = s_sc_vs_n + s_sc_ps_n;
+-              const double tk = (perf_now() - qpc0) * 1e3 / (double)(__rdtsc() - tsc0);   /* ms per tick */
+-              fprintf(lf, "%.3f,%u,%u,%u,%.3f,%.3f,%.3f,%.3f,%u,%.3f,%.3f,%.3f,%.3f,%.3f\n", wp2 * 1e3, cellGcm_flip_request_count(), dr, bt,
++              const double hold = cellGcm_acquire_wait_ms();   /* reading it clears it */
++              if (g_rsx_frame_hook) {
++                  const rsx_frame_stats f = { wp2 * 1e3, w[0] * 1e3, w[1] * 1e3, w[2] * 1e3, w[3] * 1e3, (c - c0) * 1e3,
++                      s_fl_gpu, hold, cellGcm_flip_request_count(), dr, bt, n - n0, s_d3d.device };
++                  g_rsx_frame_hook(&f);
++              }
++              const double tk = lf ? (perf_now() - qpc0) * 1e3 / (double)(__rdtsc() - tsc0) : 0;   /* ms per tick */
++              if (lf) fprintf(lf, "%.3f,%u,%u,%u,%.3f,%.3f,%.3f,%.3f,%u,%.3f,%.3f,%.3f,%.3f,%.3f\n", wp2 * 1e3, cellGcm_flip_request_count(), dr, bt,
+                       w[0] * 1e3, w[1] * 1e3, w[2] * 1e3, w[3] * 1e3, n - n0, (c - c0) * 1e3,
+-                      s_fl_gpu, (double)s_fl_draw * tk, (double)s_fl_vtx * tk, cellGcm_acquire_wait_ms());
++                      s_fl_gpu, (double)s_fl_draw * tk, (double)s_fl_vtx * tk, hold);
+               s_fl_gpu = 0; s_fl_draw = s_fl_vtx = 0;
+               c0 = c; n0 = n; dr = bt = 0; w[0] = w[1] = w[2] = w[3] = 0;
+           } } }
+diff --git a/libs/video/rsx_frame_stats.h b/libs/video/rsx_frame_stats.h
+new file mode 100644
+index 0000000..5053919
+--- /dev/null
++++ b/libs/video/rsx_frame_stats.h
+@@ -0,0 +1,27 @@
++/* One presented frame, for a host that keeps its own performance log. Set
++ * g_rsx_frame_hook before the first frame. It is called on the graphics thread
++ * after each present, so it must return at once: no files, no locks. Every
++ * time except gpu is taken anyway; gpu costs two timestamps in one batch of 16. ms. */
++#ifndef RSX_FRAME_STATS_H
++#define RSX_FRAME_STATS_H
++#ifdef __cplusplus
++extern "C" {
++#endif
++typedef struct {
++    double   t;          /* end of the present */
++    double   render;     /* in render_frame, with the three waits below in it */
++    double   gpuwait;    /* waiting for the GPU before a batch */
++    double   present, nextwait;
++    double   compile;    /* compiling shaders */
++    double   gpu;        /* the GPU's own time for one batch, 0 when it was not measured */
++    double   hold;       /* the game's frame limit holding the queue */
++    unsigned flips, draws, batches, compiles;
++    void*    device;     /* ID3D12Device* */
++} rsx_frame_stats;
++extern void (*g_rsx_frame_hook)(const rsx_frame_stats* f);
++/* cellAudio.c: gaps the title left in its sound, times the device ran dry. */
++extern void cellAudio_counters(unsigned long long* gaps, unsigned long long* dry);
++#ifdef __cplusplus
++}
++#endif
++#endif

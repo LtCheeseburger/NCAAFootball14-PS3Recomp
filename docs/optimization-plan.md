@@ -14,8 +14,8 @@ unproven. The game has never been run on any other PC for this project.
    busy while doing it. Most of those cores are polling for work that is not there.
 2. **Idle polling comes first.** A 4-core PC from 2013 cannot give the game 9 cores. Nor can a modern 6-core comfortably.
 3. **Then the graphics thread:** less work per draw, then split over several threads.
-4. **30 FPS is the game's own rate in plays.** 60 in plays also needs a change to the game's timing, which must be proven
-   not to alter physics. That is a separate gate.
+4. **60 FPS is the game's own rate in plays, 30 in cutscenes** (corrected 2026-12-24, [details](60fps-roadmap.md)). No
+   change to the game's timing is needed. The timing table still has to confirm that everything runs at the right speed.
 5. **Graphics settings can be built alongside.** Most cost GPU time, and current GPUs have plenty. Faster CPU code and
    prettier pictures do not compete for the same resource.
 
@@ -169,6 +169,8 @@ to be moved. Profile-guided builds of the runtime (G3) come right after it, so t
 9 ms for tier B at 60.
 
 ### P5. 60 FPS in plays
+
+*2026-12-24: reached on the test PC without a switch or a change to the game. Only step 3 is left.*
 
 1. Find the simulation's step (U2): does it use measured time or a fixed 1/30 s?
 2. Test an interval of 1 behind a switch (T4).

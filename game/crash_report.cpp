@@ -26,6 +26,7 @@ extern "C" const char* g_hle_inflight[];                /* ppu_hle.cpp, 64 entri
 extern "C" void ppu_report_guest_lrs(void);             /* ppu_loader.cpp */
 extern "C" void ncaa_dump_sync_objects(void);           /* ncaa_debug.c */
 extern "C" void ncaa_dump_watch_words(void);            /* ncaa_debug.c */
+extern "C" void ncaa_perf_note(const char* what);        /* perf_log.cpp */
 extern "C" void (*g_rsx_device_lost_hook)(const char* where, long reason);   /* rsx_d3d12_backend.c, patch 0063 */
 
 extern "C" { volatile long g_ncaa_test_freeze = 0; }      /* read by frame_clock in main.cpp */
@@ -52,6 +53,8 @@ static HANDLE open_report(const char* kind, char base[MAX_PATH])
                 t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond);
     char path[MAX_PATH]; _snprintf_s(path, sizeof path, _TRUNCATE, "%s.txt", base);
     HANDLE f = CreateFileA(path, GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    char note[96]; _snprintf_s(note, sizeof note, _TRUNCATE, "%s after %.1f minutes", kind, (GetTickCount64() - s_start) / 60000.0);
+    ncaa_perf_note(note);     /* also when the report itself cannot be written */
     if (f == INVALID_HANDLE_VALUE) return f;
     put(f, "%s after %.1f minutes, %u frames\r\n", kind, (GetTickCount64() - s_start) / 60000.0, cellGcm_flip_request_count());
     return f;

@@ -37,6 +37,7 @@
  * passthrough to <windows.h>; off Windows the toolkit's shim supplies the same
  * names over pthreads and mmap, so the call sites below are written once. */
 #include "win32_compat.h"
+#include "ps3emu/thread_name.h"
 
 #include <stdint.h>
 #include <stdio.h>
@@ -282,6 +283,7 @@ extern "C" volatile long g_ncaa_test_freeze;   /* game/crash_report.cpp: NCAA_RE
 
 static DWORD WINAPI frame_clock(LPVOID)
 {
+    ps3_thread_name("graphics");
     const char* title = getenv("PS3_TITLE");
     if (!title || !*title) title = "ps3recomp";
 
@@ -540,6 +542,7 @@ static int run_guest(uint32_t entry, uint32_t stack_top) { return ppu_run(entry,
 /* NCAA14 watchdog hooks (see NCAA_WATCHDOG in main). */
 extern "C" void ncaa_sdl_input_start(void);  /* game/sdl_input.cpp */
 extern "C" void ncaa_report_start(void);     /* game/crash_report.cpp */
+extern "C" void ncaa_perf_start(void);       /* game/perf_log.cpp */
 extern "C" void ncaa_dump_sync_objects(void); /* game/ncaa_debug.c */
 extern "C" void ncaa_dump_watch_words(void);  /* game/ncaa_debug.c */
 extern "C" const char* g_hle_inflight[];      /* ppu_hle.cpp, 64 entries */
@@ -564,6 +567,7 @@ int main(int argc, char** argv)
     printf("=== ps3recomp game runner ===\n");
 
     ncaa_report_start();      /* crash, freeze and lost graphics device reports */
+    ncaa_perf_start();        /* the performance log (NCAA_PERF_LOG=0: off) */
     ncaa_sdl_input_start();   /* SDL3 gamepads -> cellPad (game/sdl_input.cpp) */
 
     if (!alloc_guest_vm()) {

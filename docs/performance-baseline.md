@@ -118,7 +118,8 @@ What the game does, read from its code and its memory while it ran:
 - Each frame ends with two GPU commands: wait until a label reaches 0, then set it to the *swap
   interval*. The game's vblank handler (`func_00F3361C`) counts that label down.
 - The interval is set by `func_00F32B90` and stored at `+0x13AC` in the renderer's device object. In the stadium it is
-  **2 on every frame: the game is designed to run gameplay at 30 FPS.** The menus run at about 60.
+  2 on every frame. *Correction, 2026-12-24: that holds for cutscenes. In plays the game sets 1, so it is designed to
+  play at 60 FPS ([details](60fps-roadmap.md)).* The menus run at about 60.
 - **Our runtime skipped the wait** (until [patch 0054](#after-patch-0054-the-games-30-fps-limit)). `GCM_SEMA_ACQUIRE` is off by default in `cellGcmSys.c`. Forcing the interval to
   1 or to 8 in memory changed nothing at 18 FPS. Nothing will hold gameplay to 30 once rendering is faster.
 - The vblank tick is every 16 ms (62.5 Hz), not 59.94 Hz, from a clock with ~15.6 ms resolution. Menus ran
@@ -219,3 +220,15 @@ How often a stadium frame arrives in under 30 ms, by weight of the scene. The pl
   run without any wait had also shown a 16.7 s gap, so the wait is not the proven cause.
 - Not tested: ten boots, a full game, and more than 90 s of tick counting.
 - Evidence: `build/evidence-2026-12-15/perf/lim1-*`, `lim2-*`, `lim3-*` (git-ignored).
+
+## A full game, 2026-12-24
+
+Patches 0001-0067, 1280x720, computer against computer, LSU at Alabama, a whole game from the opening scenes to the final
+whistle: 38.1 minutes and 106,573 frames, no crash. The disc's graphics archive is the one of December 18.
+
+| | Frames | Average | Slowest 1% | Over 38 ms | Over 100 ms | Worst |
+|---|--:|--:|--:|--:|--:|--:|
+| 60 FPS scenes (plays) | 77,413 | 59.8 FPS | 42.2 FPS | 5 | 2 | 596 ms |
+| 30 FPS scenes (cutscenes) | 29,160 | 29.4 FPS | 13.0 FPS | 1,453 | 52 | 383 ms |
+
+The two kinds are told apart by the median of the 31 frames around each one. The most draws in a frame were 2,931.

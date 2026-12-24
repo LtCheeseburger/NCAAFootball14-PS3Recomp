@@ -185,6 +185,7 @@ add_executable(${PROJECT_NAME}
     stubs.cpp
     spu_idle.c          # idle SPU job workers sleep (hooked in by tools/spu_hotfix.py)
     crash_report.cpp    # crash, freeze and lost graphics device reports (run/reports)
+    perf_log.cpp        # performance log for other hardware (run/perf, docs/perf-test.md)
     ncaa_debug.c        # NCAA14 watchdog helpers (separate TU: header clash with ppu_recomp.h)
     ${PS3RECOMP_SCAFFOLD}
     ${HLE_NID_TABLE}
@@ -215,6 +216,13 @@ endif()
 if(WIN32 AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/app.rc")
     target_sources(${PROJECT_NAME} PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/app.rc")
 endif()
+
+# Named in the performance log, so that logs of different builds are not mixed up.
+set(NCAA_VERSION "PerfTest-Dev")
+file(GLOB NCAA_PATCH_FILES CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/../patches/ps3recomp/*.patch")
+list(LENGTH NCAA_PATCH_FILES NCAA_PATCH_COUNT)
+set_property(SOURCE perf_log.cpp APPEND PROPERTY COMPILE_DEFINITIONS
+             NCAA_VERSION="${NCAA_VERSION}" NCAA_PATCHES=${NCAA_PATCH_COUNT})
 
 option(NCAA_TRACE_CALLS "Compile optional PPU indirect dispatch tracing (patch 0056)" OFF)
 if(NCAA_TRACE_CALLS)
@@ -360,8 +368,8 @@ endif()
 # ---------------------------------------------------------------------------
 if(WIN32)
     add_executable(rsx_replay EXCLUDE_FROM_ALL
-        rsx_replay.c "${PS3RECOMP_DIR}/runtime/host/host_stubs.c")
-    target_include_directories(rsx_replay PRIVATE "${PS3RECOMP_DIR}/include" "${PS3RECOMP_DIR}/runtime/ppu")
+        rsx_replay.c perf_log.cpp "${PS3RECOMP_DIR}/runtime/host/host_stubs.c")
+    target_include_directories(rsx_replay PRIVATE "${PS3RECOMP_DIR}/include" "${PS3RECOMP_DIR}/runtime/ppu" "${PS3RECOMP_DIR}/libs/video")
     target_compile_definitions(rsx_replay PRIVATE _CRT_SECURE_NO_WARNINGS)
     target_link_libraries(rsx_replay PRIVATE ps3recomp_runtime dbghelp winmm ws2_32 bcrypt user32 gdi32)
     set_target_properties(rsx_replay PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/replay")

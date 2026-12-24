@@ -36,6 +36,7 @@ extern u32  cellGcm_control_guest_addr(void);
 extern int  cellGcmSetDisplayBuffer(u32 id, u32 offset, u32 pitch, u32 w, u32 h);
 extern int  cellGcmSetFlipCommand(u32 id);
 extern int  cellGcm_take_flip_pending(void);
+extern void ncaa_perf_start(void);          /* perf_log.cpp */
 extern void cellGcm_rsx_process_fifo(void);
 extern int  rsx_d3d12_backend_init(u32 w, u32 h, const char* title);
 extern void rsx_d3d12_backend_present(void);
@@ -409,6 +410,7 @@ int main(int argc, char** argv)
     for (u32 i = 0; i < n; i++) load(&caps[i], paths[i]);
 
     SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);     /* as the game's graphics thread */
+    if (getenv("NCAA_PERF_DIR")) ncaa_perf_start();     /* to measure what the performance log costs */
     if (rsx_d3d12_backend_init(1280, 720, "rsx_replay")) die("no D3D12 device", NULL);
     for (u32 i = 0; i < loads; i++) CreateThread(NULL, 0, busy, NULL, 0, NULL);
 
