@@ -46,7 +46,7 @@ If something goes wrong
 
 Expect crashes on hardware we have not seen. Saves and Dynasty are untested.
 
-This project is not affiliated with EA, the NCAA, Sony or College Football
-Revamped, whose logo the launcher shows. The source code is at
+This project is not affiliated with EA, the NCAA or Sony. The logo in the
+launcher belongs to the College Football Revamped team. The source code is at
 https://github.com/LtCheeseburger/NCAAFootball14-PS3Recomp (MIT licence).
 The licences of the other software in this package are in the licenses folder.

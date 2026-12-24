@@ -120,4 +120,4 @@ MIT, see [LICENSE](LICENSE). Covers this repository's code only.
 
 NCAA Football 14 is a trademark of its respective owners. This project is not affiliated with
 or endorsed by EA, the NCAA, or Sony. It distributes no copyrighted game code or assets.
-The launcher shows the College Football Revamped logo, which belongs to its makers; this project is not part of theirs.
+The launcher shows the College Football Revamped logo, which belongs to the College Football Revamped team.
