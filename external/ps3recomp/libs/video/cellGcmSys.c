@@ -1126,6 +1126,36 @@ double cellGcm_acquire_wait_ms(void)
     s_acq_ns = 0;
     return ms;
 }
+/* GCM_FLIP_VSYNC=1: a VSYNC flip is not executed before a vblank has passed
+ * since the one before it, as on the console, where the RSX stalls at a flip
+ * until the previous one has been shown. Without it a title that relies on the
+ * display for its rate runs at whatever its own limiter allows: NCAA Football 14
+ * sets that 8% high, so its menus rendered at 65 FPS beside a 60 Hz update.
+ * A frame that took longer than a vblank is not held at all. The wait is
+ * bounded, for a host that does not tick vblanks. Off by default. */
+#define GCM_FLIP_VSYNC_MAX_MS 100ull
+static int s_flip_hold_pass = 0;      /* this drain stopped at a flip */
+static int s_flip_vsync_seen;         /* a flip has been executed */
+static u32 s_flip_vsync_at;           /* ...at this vblank count */
+static unsigned long long s_flip_hold_t0;
+static s64 s_flip_hold_ns0;
+static int gcm_flip_vsync_hold(void)
+{
+    extern unsigned long long ps3_ms_now(void);
+    static int on = -1;
+    if (on < 0) { const char* e = getenv("GCM_FLIP_VSYNC"); on = e && atoi(e) != 0; }
+    if (!on) return 0;
+    if (s_flip_mode == CELL_GCM_DISPLAY_VSYNC && s_flip_vsync_seen && s_vblank_count == s_flip_vsync_at) {
+        const unsigned long long now = ps3_ms_now();
+        if (!s_flip_hold_t0) { s_flip_hold_t0 = now ? now : 1; s_flip_hold_ns0 = (s64)get_timestamp_ns(); }
+        if (now - s_flip_hold_t0 < GCM_FLIP_VSYNC_MAX_MS) return 1;
+    }
+    if (s_flip_hold_t0) s_acq_ns += (s64)get_timestamp_ns() - s_flip_hold_ns0;   /* the frame limit, like an acquire */
+    s_flip_hold_t0 = 0;
+    s_flip_vsync_seen = 1;
+    s_flip_vsync_at = s_vblank_count;
+    return 0;
+}
 static int s_park_pass = 0;           /* this drain stopped on a self-JUMP park */
 static u32 s_kick_park_off, s_kick_park_w;   /* last park (offset+1) and its word */
 static int s_report_hold_pass = 0;    /* this drain stopped on a held GET_REPORT */
@@ -2857,6 +2887,7 @@ static void gcm_rsx_process_fifo_unlocked(void)
              * on would mix the next frame's head into the batch (wave: every
              * frame split across 4 presents, layout flashing/zooming). */
             extern s32 cellGcmSetFlipCommand(u32 bufferId);
+            if (gcm_flip_vsync_hold()) { s_flip_hold_pass = 1; why = "flip-vsync"; break; }
             s_fifo_getoff += 4;
             gcm_fifo_flip_resets_state(&s_state);
             if (s_ophist_flip) gcm_ophist_dump(w, s_fifo_getoff);   /* GCM_OP_HIST_FLIP: one histogram per frame */
@@ -3430,9 +3461,9 @@ static void gcm_rsx_process_fifo_unlocked(void)
      * for good that way in about one New Marais run in five ("stuck-get" at a
      * self-jump with no "jump-park" before it). */
     { static u32 last = 0xFFFFFFFFu; static int stuck = 0;
-      if (s_sema_blocked_pass || s_park_pass || s_report_hold_pass) {
+      if (s_sema_blocked_pass || s_park_pass || s_report_hold_pass || s_flip_hold_pass) {
           stuck = 0; last = s_fifo_getoff;
-          s_sema_blocked_pass = 0; s_park_pass = 0; s_report_hold_pass = 0; }
+          s_sema_blocked_pass = 0; s_park_pass = 0; s_report_hold_pass = 0; s_flip_hold_pass = 0; }
       else if (s_fifo_getoff == last && s_fifo_getoff != put) {
           if (++stuck >= 8) { gcm_fifo_dump_around(s_fifo_getoff);
                              gcm_fifo_resync_why("stuck-get", &s_fifo_getoff, put); stuck = 0; }
