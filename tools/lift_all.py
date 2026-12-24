@@ -10,10 +10,10 @@ Writes:
   <out>/spu_all/                 lifted SPU kernel, jobs and PIC plugins + registration
 
 Applies patches/ps3recomp first: patch 0018 changes the SPU lifter's output.
-The PPU lift needs a lot of RAM and takes a long time; ppu_hotfix.py runs later,
-in build_game.bat.
+The PPU lift takes about a minute and writes 0.6 GB; ppu_hotfix.py runs later, in
+build_game.bat.
 """
-import argparse, os, shutil, subprocess, sys, time
+import argparse, json, os, shutil, struct, subprocess, sys, time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
@@ -23,6 +23,8 @@ ap = argparse.ArgumentParser()
 ap.add_argument('--elf', default=os.path.join(ROOT, 'inputs', 'EBOOT.ELF'))
 ap.add_argument('--out', default=os.path.join(ROOT, 'build', 'gen'))
 ap.add_argument('--analysis', default=os.path.join(ROOT, 'build', 'analysis'))
+ap.add_argument('--jobs', type=int, default=8, help='lifter processes (each holds a copy of the code)')
+ap.add_argument('--whole-segment', action='store_true', help='also lift the read-only data after the code, as before')
 ap.add_argument('--skip-ppu', action='store_true')
 ap.add_argument('--skip-spu', action='store_true')
 a = ap.parse_args()
@@ -38,6 +40,32 @@ def run(*cmd):
     print(f'[lift]   done in {time.time() - t0:.0f}s', flush=True)
 
 
+def code_end(elf):
+    """End of the last executable section. The code segment goes on with read-only data
+    (text, tables, SPU programs), which lifted as code was 88% of the generated C++."""
+    with open(elf, 'rb') as f:
+        d = f.read()
+    off, = struct.unpack_from('>Q', d, 0x28)
+    size, count = struct.unpack_from('>HH', d, 0x3A)
+    ends = [addr + n for flags, addr, n in
+            (struct.unpack_from('>Q', d, off + i * size + 8) + struct.unpack_from('>Q', d, off + i * size + 16)
+             + struct.unpack_from('>Q', d, off + i * size + 32) for i in range(count)) if flags & 4]
+    return max(ends) if ends else None
+
+
+def clip_functions(path, end):
+    """The loader ends the last function at the end of the segment. End it with the code."""
+    with open(path) as f:
+        funcs = json.load(f)
+    kept = [dict(e, end=hex(min(int(e['end'], 0), end))) for e in funcs if int(e['start'], 0) < end]
+    print(f'[lift] code ends at {end:08X}: {len(kept)} of {len(funcs)} functions kept, '
+          f"{sum(int(e['end'], 0) > end for e in funcs)} shortened", flush=True)
+    out = path.replace('.json', '.clipped.json')
+    with open(out, 'w') as f:
+        json.dump(kept, f)
+    return out
+
+
 py = sys.executable
 run(py, '-I', os.path.join(HERE, 'apply_patches.py'))
 
@@ -47,8 +75,15 @@ if not a.skip_ppu:
     ppu_out = os.path.join(a.out, 'ppu_v102')
     if os.path.isdir(ppu_out):
         shutil.rmtree(ppu_out)            # stale chunks would be globbed into the build
-    run(py, os.path.join(UP, 'ppu_lifter.py'), a.elf, '-o', ppu_out,
-        '--functions', os.path.join(eboot, 'EBOOT.functions.json'),
+    functions = os.path.join(eboot, 'EBOOT.functions.json')
+    end = None if a.whole_segment else code_end(a.elf)
+    if end:
+        # No --code-end: the lifter takes both ends of the code from this list. The option sets only
+        # the upper one, and branches in stray data then became functions below the first real one.
+        functions = clip_functions(functions, end)
+    # 64 files of about 10 MB. A compiler's memory grows with the file: 45 MB files needed 14 GB each.
+    run(py, os.path.join(UP, 'ppu_lifter.py'), a.elf, '-o', ppu_out, '--jobs', a.jobs, '--chunks', 64,
+        '--functions', functions,
         '--hle-stubs', os.path.join(eboot, 'EBOOT.imports.json'))
 
 if not a.skip_spu:

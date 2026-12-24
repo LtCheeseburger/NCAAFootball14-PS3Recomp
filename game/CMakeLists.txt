@@ -339,7 +339,13 @@ endif()
 #     default; a PPC fmadd is spelt as one where the lifter means one.
 #   - /bigobj on MSVC. A single lifted file routinely passes the 65,536-section
 #     limit of the default object format.
-if(MSVC)
+#   - line numbers and function names only as debug information. The rest
+#     doubles the compiler's memory and the object files, and says nothing:
+#     the generated code keeps the guest's state in ctx.
+if(MSVC AND CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+    set_source_files_properties(${RECOMP_SOURCES} PROPERTIES
+        COMPILE_OPTIONS "/w;/bigobj;-gline-tables-only")
+elseif(MSVC)
     set_source_files_properties(${RECOMP_SOURCES} PROPERTIES
         COMPILE_OPTIONS "/w;/bigobj")
 else()

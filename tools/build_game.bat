@@ -6,7 +6,7 @@ set "PATH=%VSI%\Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin;%VSI%\Com
 set "ROOT=%~dp0.."
 if not defined NCAA_GEN set "NCAA_GEN=%ROOT%\build\gen\ppu_v102"
 if not defined NCAA_BUILD set "NCAA_BUILD=%ROOT%\build\game"
-rem The lifted PPU TUs need ~4-5 GB each to compile: 24 jobs OOMs at 32 GB.
+rem A job takes about 1 GB and up to 4 for a short time. 5 jobs: 24 minutes on a Ryzen 9 9900X.
 if not defined NCAA_JOBS set "NCAA_JOBS=6"
 python -I "%ROOT%\tools\apply_patches.py" || exit /b 3
 python -I "%ROOT%\tools\ppu_hotfix.py" "%NCAA_GEN%" || exit /b 4

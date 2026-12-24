@@ -76,8 +76,8 @@ git -C external/ps3recomp checkout --detach de4f090328ea08bef6b2f15caec0b85e343a
    $env:NCAA14_DISC = "D:\path\to\BLUS31159"          # disc folder (contains PS3_GAME)
    $env:NCAA14_GAME = "D:\path\to\dev_hdd0\game\BLUS31159"  # installed v1.02 update
    ```
-3. Lift the PPU/SPU code into `build\gen\`: `tools\lift_all.bat` (needs only `inputs\EBOOT.ELF`; the PPU lift is long and RAM-heavy). Details: [docs/ps3recomp-notes.md](docs/ps3recomp-notes.md), [docs/spu-modules.md](docs/spu-modules.md).
-4. Set `$env:NCAA_JOBS = "3"` to limit LLVM memory use, then build with `tools\build_game.bat` (applies `patches/ps3recomp/*` to the submodule, applies hotfixes to the generated code, builds `ncaa14.exe`).
+3. Lift the PPU/SPU code into `build\gen\`: `tools\lift_all.bat` (needs only `inputs\EBOOT.ELF`; the PPU lift takes about a minute and writes 0.6 GB of C++). Details: [docs/ps3recomp-notes.md](docs/ps3recomp-notes.md), [docs/spu-modules.md](docs/spu-modules.md).
+4. Build with `tools\build_game.bat`. A full build takes 24 minutes with 5 jobs on a Ryzen 9 9900X. A job takes about 1 GB of memory, up to 4 for a short time: `check_setup.py` suggests how many to use (`$env:NCAA_JOBS = "3"`). The script applies `patches/ps3recomp/*` to the submodule and the hotfixes to the generated code, then builds `ncaa14.exe`.
 5. Test (no game files needed): `python -I tools\run_tests.py`
 6. Run: `tools\run_game.bat`. Writable state (saves, cache) goes to the git-ignored `run\`.
 
