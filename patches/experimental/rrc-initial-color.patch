@@ -1,0 +1,85 @@
+--- a/libs/video/rsx_rrc.c
++++ b/libs/video/rsx_rrc.c
+@@ -165,14 +165,9 @@
+     }
+ }
+ 
+-/* Attach a copy of guest memory to the last recorded command. */
+-static void attach_block_tex(u32 offset, u32 location, u32 size, const tex_desc_t* tex)
+-{
+-    if (!s_ncmd || !size || size > (64u << 20)) return;
+-    if (in_rendered_rt(offset, location, size)) return;
+-    u8* buf = malloc(size);
+-    if (!buf || !read_guest(offset, location, size, buf)) { free(buf); return; }
+-    if (tex && location == 0) fill_from_targets(offset, size, tex, buf);
++/* Consumes buf, including when the capture already has identical data. */
++static void attach_bytes(u32 offset, u32 location, u32 size, u8* buf)
++{
+     const u64 h = fnv64(buf, size);
+     u64 data_id = 0;
+     for (u32 i = s_ndata; i-- > 0;)
+@@ -191,6 +186,46 @@
+     GROW(s_mem, s_nmem, s_capmem);
+     s_mem[s_nmem++] = blk_id; c->nmem++;
+     c->tile = s_tile_id; c->disp = s_disp_id;
++}
++
++/* Attach a copy of guest memory to the last recorded command. */
++static void attach_block_tex(u32 offset, u32 location, u32 size, const tex_desc_t* tex)
++{
++    if (!s_ncmd || !size || size > (64u << 20)) return;
++    if (in_rendered_rt(offset, location, size)) return;
++    u8* buf = malloc(size);
++    if (!buf || !read_guest(offset, location, size, buf)) { free(buf); return; }
++    if (tex && location == 0) fill_from_targets(offset, size, tex, buf);
++    attach_bytes(offset, location, size, buf);
++}
++
++/* Capture-only option. A draw may update only some tiles of a persistent
++ * colour target. Save initial bytes before marking it rendered, since later
++ * sampler capture must not replace this frame's writes. */
++static u32 initial_bytes;
++static void capture_initial_color(const rsx_state* st, u32 i)
++{
++    static int enabled = -1;
++    if (enabled < 0) {
++        const char* e = getenv("RSX_RRC_INITIAL_COLOR");
++        enabled = e && e[0] == '1';
++    }
++    if (!enabled || !s_ncmd || i > 1 || (st->surface_format & 31u) != 8u) return;
++    if (REG(i ? 0x018C : 0x0194) != 0xFEED0000u) return;
++    const u32 w = st->surface_clip_w, h = st->surface_clip_h;
++    const u32 pitch = st->surface_color_pitch[i], off = st->surface_color_offset[i];
++    if (!w || !h || st->surface_clip_x || st->surface_clip_y || pitch != w * 4u) return;
++    if ((u64)pitch * h > (32u << 20) - initial_bytes) return;
++    const u32 size = pitch * h;
++    if (in_rendered_rt(off, 0, size)) return;
++    u8* buf = malloc(size);
++    if (!buf) return;
++    if (!rsx_d3d12_rrc_rt_bytes(off, 0x85u, w, h, pitch, buf, size)) {
++        free(buf);
++        return;
++    }
++    initial_bytes += size;
++    attach_bytes(off, 0, size, buf);
+ }
+ 
+ static void attach_block(u32 offset, u32 location, u32 size) { attach_block_tex(offset, location, size, NULL); }
+@@ -299,7 +334,7 @@
+     const u32 h = st->surface_clip_y + st->surface_clip_h;
+     u32 cand[5][2]; u32 n = 0;
+     for (u32 i = 0; i < 4; i++)
+-        if ((m >> i) & 1u) { cand[n][0] = st->surface_color_offset[i]; cand[n][1] = st->surface_color_pitch[i] * h; n++; }
++        if ((m >> i) & 1u) { capture_initial_color(st, i); cand[n][0] = st->surface_color_offset[i]; cand[n][1] = st->surface_color_pitch[i] * h; n++; }
+     if (st->surface_zeta_pitch) { cand[n][0] = st->surface_zeta_offset; cand[n][1] = st->surface_zeta_pitch * h; n++; }
+     for (u32 c = 0; c < n; c++) {
+         if (!cand[c][1]) continue;
+@@ -371,7 +406,7 @@
+     if (!rsx_rrc_enabled() || s_active) return;
+     s_ncmd = s_nmem = s_nblk = 0;
+     for (u32 i = 0; i < s_ndata; i++) free(s_data[i].p);
+-    s_ndata = 0; s_indexer = 0x1234; s_pending_args = 0; s_nrt = 0; s_nranges = 0; s_rt_fills = 0;
++    s_ndata = 0; s_indexer = 0x1234; s_pending_args = 0; s_nrt = 0; initial_bytes = 0; s_nranges = 0; s_rt_fills = 0;
+     for (u32 i = 0; i < s_nfill; i++) free(s_fill[i].p);
+     s_nfill = 0;
+     memcpy(s_regs0, s_regs, sizeof s_regs);

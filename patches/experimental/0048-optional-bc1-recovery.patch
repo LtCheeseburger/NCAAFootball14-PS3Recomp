@@ -1,0 +1,88 @@
+--- a/libs/video/rsx_d3d12_backend.c
++++ b/libs/video/rsx_d3d12_backend.c
+@@ -3717,6 +3717,56 @@
+ /* Checksum every batch: once per flip skipped mid-frame writes to dynamic
+  * textures (NCAA 14 adds glyphs to its font atlas during a frame, and text lost
+  * letters). TEX_CSUM_EPOCH=1 checks once per guest flip. */
++/* Diagnostic recovery of a contiguous damaged band in an opaque BC1 mip.
++ * Only touch the upload, never guest bytes. A candidate must be surrounded by
++ * consistent rows and disagree with BOTH neighbours, which must agree with
++ * each other. Use the coarser block's palette and replicate its indices. */
++static int bc1_light(const u8* p)
++{
++    int sum = 0;
++    for (int i = 0; i < 4; i += 2) {
++        unsigned c = p[i] | (p[i+1] << 8);
++        sum += (c >> 11) + ((c >> 5) & 63) + (c & 31);
++    }
++    return sum;
++}
++
++static int bc1_recover_band(u8* dst, u32 stride, const u8* fine, const u8* mid,
++                            const u8* coarse, u32 cols, u32 rows)
++{
++    if (cols < 16 || rows < 32 || ((cols | rows) & 1) || stride < cols * 8) return 0;
++    u32 first = rows, end = 0, bad = 0;
++    for (u32 y = 0; y < rows; y++) {
++        int a = 0, b = 0, c = 0;
++        for (u32 x = 0; x < cols; x++) {
++            const u8* f = fine + (y * 4 * cols + 2*x) * 8;
++            a += bc1_light(f) + bc1_light(f+8) + bc1_light(f+16*cols) + bc1_light(f+16*cols+8);
++            b += bc1_light(mid + (y * cols + x) * 8);
++            c += bc1_light(coarse + ((y/2)*(cols/2) + x/2) * 8);
++        }
++        a /= 4;
++        if (abs(a-c) < 16*(int)cols && a-b > 32*(int)cols && c-b > 32*(int)cols) {
++            if (first == rows) first = y;
++            end = y+1;
++            bad++;
++        }
++    }
++    if (bad < 8 || !first || end >= rows || bad*10 < (end-first)*9 ||
++        (end-first)*4 > rows*3) return 0;
++    first &= ~1u;
++    end = (end+1u) & ~1u;
++    for (u32 y = first; y < end; y++) for (u32 x = 0; x < cols; x++) {
++        const u8* s = coarse + ((y/2)*(cols/2) + x/2) * 8;
++        u8* d = dst + y*stride + x*8;
++        memcpy(d,s,4);
++        for (u32 j = 0; j < 4; j++) {
++            u32 v = s[4 + (y%2)*2 + j/2] >> ((x%2)*4);
++            d[4+j] = (u8)(((v & 3)*5) | (((v >> 2) & 3)*80));
++        }
++    }
++    return (int)(end-first);
++}
++
+ static int tex_csum_every(void) { static int v = -1; if (v < 0) v = getenv("TEX_CSUM_EPOCH") ? 0 : 1; return v; }
+ static u32 tex_csum(const u8* base, u32 nbytes)
+ {
+@@ -4381,6 +4431,28 @@
+                                vm_base + off + f * face_stride + levels[l].offset,
+                                levels[l].w, levels[l].h, &levels[l].tl,
+                                rsx_texture_argb_is_rgba());
++        }
++    }
++    /* Optional capture workaround. Use packed, even BC1 levels only. */
++    if (!cube && !vol && tl.fmt == RSX_TEXFMT_BC1 && mips >= 3) {
++        static int recover = -1;
++        if (recover < 0) {
++            const char* e = getenv("RSX_BC1_RECOVER");
++            recover = e && *e == '1';
++        }
++        if (recover) for (u32 l = 1; l+1 < mips; l++) {
++            const u32 mw = levels[l].w, mh = levels[l].h;
++            if ((mw|mh)&7u || levels[l-1].w != 2*mw || levels[l-1].h != 2*mh ||
++                levels[l-1].tl.row_bytes != mw*4 || levels[l].tl.row_bytes != mw*2 ||
++                levels[l+1].tl.row_bytes != mw) continue;
++            const u8* base = vm_base + off;
++            const int repaired = bc1_recover_band(_map0 + footprints[l].Offset,
++                footprints[l].Footprint.RowPitch, base + levels[l-1].offset,
++                base + levels[l].offset, base + levels[l+1].offset, mw/4, mh/4);
++            static int logs;
++            if (repaired && PS3_LOG_FIRST(logs, 24))
++                fprintf(stderr, "[BC1] %08X mip %u %ux%u recovered %d block rows%c",
++                        off, l, mw, mh, repaired, 10);
+         }
+     }
+     if (up_res != s_d3d.tex_ring) t->up->lpVtbl->Unmap(t->up, 0, NULL);

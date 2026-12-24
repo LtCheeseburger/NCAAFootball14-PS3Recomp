@@ -1,0 +1,122 @@
+diff --git a/runtime/syscalls/sys_timer.c b/runtime/syscalls/sys_timer.c
+index 4c702188..1ea458dd 100644
+--- a/runtime/syscalls/sys_timer.c
++++ b/runtime/syscalls/sys_timer.c
+@@ -129,6 +129,48 @@ static void write_be64(uint32_t addr, uint64_t val)
+     *p = val;
+ }
+ 
++#ifdef _WIN32
++/* PS3_USLEEP_SPIN_US=<n>: a thread that has been in back-to-back sub-millisecond
++ * sleeps for n microseconds sleeps for real from then on. Unset: never.
++ *
++ * Sub-millisecond sleeps are timed by spinning, since a Windows timer rounds
++ * them up to ~0.5 ms. A guest loop that polls with usleep(50) then holds a
++ * whole core for as long as it waits. A wait that ends soon stays exact here;
++ * one that does not gives the core back, and is noticed up to ~0.5 ms late.
++ * Sleeps count as back to back while the guest does less than
++ * USLEEP_GAP_US of work between them. Returns 1 if it slept. */
++#define USLEEP_GAP_US 100
++#ifndef CREATE_WAITABLE_TIMER_HIGH_RESOLUTION
++#define CREATE_WAITABLE_TIMER_HIGH_RESOLUTION 0x00000002
++#endif
++static int usleep_long_poll(uint64_t usec)
++{
++    static int64_t spin_us = -1;
++    static _Thread_local int64_t t_first, t_last;   /* this run of sleeps: start, latest end */
++    static _Thread_local HANDLE t_timer;             /* closed with the process */
++    if (spin_us < 0) { const char* e = getenv("PS3_USLEEP_SPIN_US"); spin_us = e && *e ? strtoll(e, 0, 10) : 0;
++                       if (spin_us < 0) spin_us = 0; }
++    if (!spin_us) return 0;
++    ensure_qpc_init();
++    const int64_t f = s_qpc_freq.QuadPart;
++    LARGE_INTEGER now; QueryPerformanceCounter(&now);
++    if (!t_last || now.QuadPart - t_last > USLEEP_GAP_US * f / 1000000) t_first = now.QuadPart;
++    int slept = 0;
++    if (now.QuadPart - t_first >= spin_us * f / 1000000) {
++        if (!t_timer) t_timer = CreateWaitableTimerExW(NULL, NULL, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
++        LARGE_INTEGER due; due.QuadPart = -(LONGLONG)(usec * 10);
++        if (t_timer && SetWaitableTimer(t_timer, &due, 0, NULL, NULL, FALSE)) {
++            WaitForSingleObject(t_timer, 100);
++            slept = 1;
++        }
++    }
++    /* The spin that follows when this returns 0 ends about `usec` from now. */
++    QueryPerformanceCounter(&now);
++    t_last = now.QuadPart + (slept ? 0 : (int64_t)usec * f / 1000000);
++    return slept;
++}
++#endif
++
+ /* ---------------------------------------------------------------------------
+  * sys_timer_usleep
+  *
+@@ -272,6 +314,8 @@ int64_t sys_timer_usleep(ppu_context* ctx)
+         } else {
+             Sleep((DWORD)(usec / 1000));
+         }
++    } else if (usec > 0 && usleep_long_poll(usec)) {
++        /* slept for real: see usleep_long_poll */
+     } else if (usec > 0) {
+         /* Sub-millisecond sleep. Sleep()/waitable timers round up to the
+          * ~0.5-1 ms scheduler quantum, far too coarse for a guest that relies
+diff --git a/runtime/syscalls/tests/test_usleep_long_poll.c b/runtime/syscalls/tests/test_usleep_long_poll.c
+new file mode 100644
+index 00000000..d8d621f4
+--- /dev/null
++++ b/runtime/syscalls/tests/test_usleep_long_poll.c
+@@ -0,0 +1,54 @@
++/* PS3_USLEEP_SPIN_US (sys_timer.c): a long poll with usleep(50) gives its core
++ * back, while short waits and lone sleeps stay exact. Windows only.
++ *
++ * gcc -std=gnu17 -O2 -I include -I runtime/syscalls
++ *   runtime/syscalls/tests/test_usleep_long_poll.c -ffunction-sections
++ *   -fdata-sections -Wl,--gc-sections -lwinmm -o test_usleep_long_poll.exe
++ * Argument "off" checks the default. The setting is read once per process. */
++#include "../sys_timer.c"
++#include <stdio.h>
++#include <mmsystem.h>
++uint8_t* vm_base;
++sys_event_queue_info g_sys_event_queues[SYS_EVENT_QUEUE_MAX];
++void ppu_log_host_chain(const char* why) { (void)why; }
++void ppu_thread_note_block(uint64_t id) { (void)id; }
++unsigned long long ps3_qpc_us(void) { return 1; }
++static double now_us(void) { LARGE_INTEGER t, f; QueryPerformanceCounter(&t); QueryPerformanceFrequency(&f); return t.QuadPart * 1e6 / f.QuadPart; }
++static double cpu_us(void)
++{
++    FILETIME c, e, k, u; GetThreadTimes(GetCurrentThread(), &c, &e, &k, &u);
++    return (((ULONGLONG)k.dwHighDateTime << 32 | k.dwLowDateTime) + ((ULONGLONG)u.dwHighDateTime << 32 | u.dwLowDateTime)) / 10.0;
++}
++static void work_us(double us) { double t = now_us(); while (now_us() - t < us) {} }
++static int fails;
++static void check(int ok, const char* what) { printf("[%s] %s\n", ok ? "PASS" : "FAIL", what); fails += !ok; }
++int main(int argc, char** argv)
++{
++    const int off = argc > 1 && !strcmp(argv[1], "off");
++    _putenv_s("PS3_USLEEP_SPIN_US", off ? "" : "200");
++    timeBeginPeriod(1);
++    static ppu_context c; c.gpr[3] = 50;
++    /* The first 60 calls each print a line, which takes longer than the sleep. */
++    for (int i = 0; i < 61; i++) { c.gpr[3] = 1; sys_timer_usleep(&c); }
++    work_us(500);
++
++    /* Waits that end within the limit: 3 sleeps, then real work. */
++    double worst = 0, t;
++    int late = 0;
++    for (int i = 0; i < 200; i++) {
++        t = now_us(); for (int k = 0; k < 3; k++) { c.gpr[3] = 50; sys_timer_usleep(&c); }
++        t = now_us() - t; if (t > worst) worst = t; late += t > 250; work_us(300);
++    }
++    printf("       short waits of 150 us: worst %.0f us, %d of 200 over 250 us\n", worst, late);
++    check(late <= 10, "short waits stay exact");
++
++    /* One long poll of two seconds. */
++    t = now_us(); double cpu = cpu_us(); int n = 0;
++    while (now_us() - t < 2e6) { c.gpr[3] = 50; sys_timer_usleep(&c); n++; }
++    const double load = (cpu_us() - cpu) / (now_us() - t);
++    printf("       long poll: %d sleeps, %.0f us each, %.0f%% of a core\n", n, 2e6 / n, load * 100);
++    if (off) check(load > 0.5, "default: a long poll holds its core");
++    else { check(load < 0.2, "a long poll gives its core back"); check(2e6 / n < 1200, "and still looks about every half millisecond"); }
++    puts(fails ? "FAILED" : "PASS");
++    return fails != 0;
++}

@@ -122,7 +122,7 @@ What the game does, read from its code and its memory while it ran:
 - **Our runtime skipped the wait** (until [patch 0054](#after-patch-0054-the-games-30-fps-limit)). `GCM_SEMA_ACQUIRE` is off by default in `cellGcmSys.c`. Forcing the interval to
   1 or to 8 in memory changed nothing at 18 FPS. Nothing will hold gameplay to 30 once rendering is faster.
 - The vblank tick is every 16 ms (62.5 Hz), not 59.94 Hz, from a clock with ~15.6 ms resolution. Menus ran
-  at 64.7-65.2; that small difference is unexplained.
+  at 64.7-65.2; that was the game's own 65 FPS limiter, see [frame pacing](frame-pacing.md).
 - Vblank ticks and FIFO work share a thread, and pending ticks are one bit. If a pass takes 70 ms, the
   ticks it delayed reach the game as one.
 

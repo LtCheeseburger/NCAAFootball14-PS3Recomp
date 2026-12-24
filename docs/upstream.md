@@ -164,3 +164,26 @@ callbacks) and `vtx` (converting indexed vertices). Nothing runs when the log is
 
 `FRAME_LOG` gains `hold`, the time spent in such waits. Test: `libs/video/tests/test_gcm_vblank_wait.c` fails
 5 of 6 checks on the old code. NCAA 14 turns the wait on in `run_game.bat`. Upstream candidate: yes.
+
+## Long FIFO parks are logged (patch 0057)
+`cellGcmSys.c`. `GCM_PARK_LOG=<ms>` prints each park that stood at least that long, and whether the title
+released it or the grace ran out. Off by default. Debugging aid.
+
+## VSYNC flips wait for the vblank (patch 0058)
+`cellGcmSys.c`, `GCM_FLIP_VSYNC=1`. The RSX holds a VSYNC flip until the previous one has been shown. The walker
+executed flips at once, so a title whose own limiter sits above the display rate ran at the limiter's rate: NCAA 14's
+menus ran at 65 FPS. A flip now waits until a vblank has passed since the last one, for 100 ms at most. HSYNC flips
+never wait. The time is counted in `hold`. Off by default, on in `run_game.bat`. Test: `test_gcm_flip_vsync.c`.
+Upstream candidate: yes, as an option.
+
+## Recycling a title's own ring can be turned off (patch 0059)
+`cellGcmSys.c`, `GCM_TITLE_RECYCLE=0`. The drain rewinds a title's command buffer when `current` is past `end`,
+for titles whose buffer-full callback does nothing (Virtua Fighter 5). It reads `begin`, `end` and `current` while the
+guest rewrites them. For a title that switches segments itself, the old `end` beside the new `current` looks like an
+overrun, and the rewind drops commands. Test: `test_gcm_title_recycle.c` shows both behaviours. Turned off in
+`run_game.bat`. Upstream candidate: the switch, or better a check that the overrun persists.
+
+## Long polls with short sleeps can really sleep (patch 0060)
+`sys_timer.c`, `PS3_USLEEP_SPIN_US=<n>`. Sleeps under 1 ms are timed by spinning. With this set, a thread that has been in
+back-to-back short sleeps for n microseconds uses a high-resolution timer instead, about 0.5 ms each. Off by default. NCAA 14 in the stadium
+with 200: 0.9 core less, frame times unchanged. Test: `test_usleep_long_poll.c`. Windows only. Upstream candidate: yes, as an option.

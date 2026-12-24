@@ -1,0 +1,109 @@
+diff --git a/libs/video/rsx_vertex_fetch.c b/libs/video/rsx_vertex_fetch.c
+--- a/libs/video/rsx_vertex_fetch.c
++++ b/libs/video/rsx_vertex_fetch.c
+@@ -251,9 +251,48 @@
+     return _mm_castsi128_ps(_mm_or_si128(sign, _mm_andnot_si128(zero, f)));
+ }
+ 
++/* Dispatch on the complete kind once. Constant widths keep exact-size loads
++ * and the missing-w fixup out of the dynamic dispatch path. */
++static inline __attribute__((always_inline)) void fp_unpack(float* o, const u8* p, u32 format, u32 n)
++{
++    const __m128 one = _mm_set1_ps(1.0f);
++    __m128 v;
++    switch (format) {
++    case RSX_FP_F:
++        v = _mm_castsi128_ps(_mm_shuffle_epi8(fp_load32(p, n),
++            _mm_setr_epi8(3, 2, 1, 0, 7, 6, 5, 4, 11, 10, 9, 8, 15, 14, 13, 12)));
++        break;
++    case RSX_FP_SF:
++        v = fp_half(fp_be16_high(fp_load16(p, n)));
++        break;
++    case RSX_FP_UB:
++        v = _mm_div_ps(_mm_cvtepi32_ps(_mm_cvtepu8_epi32(fp_load8(p, n))), _mm_set1_ps(255.0f));
++        break;
++    case RSX_FP_UB256:
++        v = _mm_cvtepi32_ps(_mm_cvtepu8_epi32(fp_load8(p, n)));
++        break;
++    case RSX_FP_S1:
++        v = _mm_div_ps(_mm_cvtepi32_ps(_mm_srai_epi32(fp_be16_high(fp_load16(p, n)), 16)),
++                       _mm_set1_ps(32767.0f));
++        break;
++    case RSX_FP_S32K:
++        v = _mm_cvtepi32_ps(_mm_srai_epi32(fp_be16_high(fp_load16(p, n)), 16));
++        break;
++    default: {           /* RSX_FP_CMP: signed 11, 11, 10 bits */
++        u32 w; memcpy(&w, p, 4);
++        w = (w >> 24) | ((w >> 8) & 0xFF00u) | ((w << 8) & 0xFF0000u) | (w << 24);
++        const __m128i c = _mm_setr_epi32((s32)(w << 21) >> 21, (s32)(w << 10) >> 21, (s32)w >> 22, 0);
++        v = _mm_div_ps(_mm_cvtepi32_ps(c), _mm_setr_ps(1023.0f, 1023.0f, 511.0f, 1.0f));
++        _mm_storeu_ps(o, _mm_blend_ps(v, one, 8));
++        return;
++    }
++    }
++    /* Missing y and z are already +0; a missing w is 1. */
++    _mm_storeu_ps(o, n < 4 ? _mm_blend_ps(v, one, 8) : v);
++}
++
+ void rsx_fetch_plan_vertex(rsx_fetch_plan* plan, u32 vi, float (*out)[4])
+ {
+-    const __m128 one = _mm_set1_ps(1.0f);
+     for (u32 k = 0; k < plan->count; k++) {
+         rsx_fetch_plan_attr* a = &plan->a[k];
+         float* o = out[a->index];
+@@ -275,40 +314,21 @@
+             ea = a->page_ea + (off & 0xFFFFFu);
+         }
+         const u8* p = vm_base + ea;
+-        const u32 n = (a->kind & 3u) + 1u;
+-        __m128 v;
+-        switch (a->kind & ~3u) {
+-        case RSX_FP_F:
+-            v = _mm_castsi128_ps(_mm_shuffle_epi8(fp_load32(p, n),
+-                _mm_setr_epi8(3, 2, 1, 0, 7, 6, 5, 4, 11, 10, 9, 8, 15, 14, 13, 12)));
+-            break;
+-        case RSX_FP_SF:
+-            v = fp_half(fp_be16_high(fp_load16(p, n)));
+-            break;
+-        case RSX_FP_UB:
+-            v = _mm_div_ps(_mm_cvtepi32_ps(_mm_cvtepu8_epi32(fp_load8(p, n))), _mm_set1_ps(255.0f));
+-            break;
+-        case RSX_FP_UB256:
+-            v = _mm_cvtepi32_ps(_mm_cvtepu8_epi32(fp_load8(p, n)));
+-            break;
+-        case RSX_FP_S1:
+-            v = _mm_div_ps(_mm_cvtepi32_ps(_mm_srai_epi32(fp_be16_high(fp_load16(p, n)), 16)),
+-                           _mm_set1_ps(32767.0f));
+-            break;
+-        case RSX_FP_S32K:
+-            v = _mm_cvtepi32_ps(_mm_srai_epi32(fp_be16_high(fp_load16(p, n)), 16));
+-            break;
+-        default: {           /* RSX_FP_CMP: signed 11, 11, 10 bits */
+-            u32 w; memcpy(&w, p, 4);
+-            w = (w >> 24) | ((w >> 8) & 0xFF00u) | ((w << 8) & 0xFF0000u) | (w << 24);
+-            const __m128i c = _mm_setr_epi32((s32)(w << 21) >> 21, (s32)(w << 10) >> 21, (s32)w >> 22, 0);
+-            v = _mm_div_ps(_mm_cvtepi32_ps(c), _mm_setr_ps(1023.0f, 1023.0f, 511.0f, 1.0f));
+-            _mm_storeu_ps(o, _mm_blend_ps(v, one, 8));
+-            continue;
+-        }
+-        }
+-        /* Missing y and z are already +0; a missing w is 1. */
+-        _mm_storeu_ps(o, n < 4 ? _mm_blend_ps(v, one, 8) : v);
++#define UNPACK_WIDTHS(fmt) \
++        case fmt:     fp_unpack(o, p, fmt, 1); break; \
++        case fmt + 1: fp_unpack(o, p, fmt, 2); break; \
++        case fmt + 2: fp_unpack(o, p, fmt, 3); break; \
++        case fmt + 3: fp_unpack(o, p, fmt, 4); break
++        switch (a->kind) {
++        UNPACK_WIDTHS(RSX_FP_F);
++        UNPACK_WIDTHS(RSX_FP_SF);
++        UNPACK_WIDTHS(RSX_FP_UB);
++        UNPACK_WIDTHS(RSX_FP_UB256);
++        UNPACK_WIDTHS(RSX_FP_S1);
++        UNPACK_WIDTHS(RSX_FP_S32K);
++        default: fp_unpack(o, p, RSX_FP_CMP, 4); break;
++        }
++#undef UNPACK_WIDTHS
+     }
+ }
+ 

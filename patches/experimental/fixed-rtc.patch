@@ -1,0 +1,37 @@
+--- a/libs/system/cellRtc.c
++++ b/libs/system/cellRtc.c
+@@ -31,8 +31,16 @@
+  * -----------------------------------------------------------------------*/
+ 
+ /* Get current Unix time in microseconds */
++/* Optional fixed civil clock for repeatable captures. Do not freeze the
++ * monotonic timebase or LV2 waits. Accept UTC Unix seconds in 2000..2099. */
+ static u64 get_host_time_usec(void)
+ {
++    const char* epoch = getenv("PS3_RTC_FIXED_UTC");
++    if (epoch && *epoch && strspn(epoch, "0123456789") == strlen(epoch)) {
++        const unsigned long long sec = strtoull(epoch, NULL, 10);
++        if (sec >= 946684800ULL && sec < 4102444800ULL)
++            return (u64)sec * USEC_PER_SEC;
++    }
+ #ifdef _WIN32
+     struct _timeb tb;
+     _ftime_s(&tb);
+@@ -356,7 +364,7 @@
+         return CELL_EINVAL;
+ 
+     /* Get local-to-UTC offset using the C runtime */
+-    time_t now = time(NULL);
++    time_t now = (time_t)(get_host_time_usec() / USEC_PER_SEC);
+     struct tm local_tm, utc_tm;
+ #ifdef _WIN32
+     localtime_s(&local_tm, &now);
+@@ -379,7 +387,7 @@
+     if (!pUtc || !pLocalTime)
+         return CELL_EINVAL;
+ 
+-    time_t now = time(NULL);
++    time_t now = (time_t)(get_host_time_usec() / USEC_PER_SEC);
+     struct tm local_tm, utc_tm;
+ #ifdef _WIN32
+     localtime_s(&local_tm, &now);

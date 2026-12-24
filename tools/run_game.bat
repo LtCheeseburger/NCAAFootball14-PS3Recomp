@@ -1,4 +1,5 @@
 @echo off
+setlocal
 rem Run ncaa14.exe. Disc is read from the RPCS3 disc folder (read-only use);
 rem all writable state (/dev_hdd0: saves, cache) goes to the local, git-ignored run\dev_hdd0.
 set "ROOT=%~dp0.."
@@ -50,6 +51,12 @@ rem vblanks in gameplay, so 30 FPS. Honour it, but for 250 ms at most (its longe
 rem interval is 100 ms). GCM_SEMA_ACQUIRE=0 removes the frame limit.
 if not defined GCM_SEMA_ACQUIRE set "GCM_SEMA_ACQUIRE=1"
 if not defined GCM_SEMA_ACQUIRE_MS set "GCM_SEMA_ACQUIRE_MS=250"
+rem Menus ask for VSYNC flips (60 Hz). The game's own limiter is set to 65, so without
+rem this they rendered at 65 FPS beside a 60 Hz update. GCM_FLIP_VSYNC=0 removes the hold.
+if not defined GCM_FLIP_VSYNC set "GCM_FLIP_VSYNC=1"
+rem The game moves its command buffer through ring segments itself. The runtime could see
+rem a switch half done, take it for an overrun and rewind the ring: the game then froze.
+if not defined GCM_TITLE_RECYCLE set "GCM_TITLE_RECYCLE=0"
 rem F12 in the game window captures one whole frame, every GPU batch (manifest, render
 rem targets, textures, shaders) to build\rsxcap\frame_NNN\frame_KK (patch 0024). Numbering
 rem continues past existing folders. RSX_CAP_KEY_AT=<frame> triggers it from a script; RSX_CAP_KEY_EVERY=<n> repeats it.
@@ -58,7 +65,13 @@ if not exist "%RSX_CAP_DIR%" mkdir "%RSX_CAP_DIR%"
 if not defined RSX_CAP_TEX set "RSX_CAP_TEX=1"
 if not defined RSX_CAP_HLSL set "RSX_CAP_HLSL=1"
 set "PS3_MAIN_STACK_LV2=1"
-if not defined PS3_STDIO_UNBUFFERED set "PS3_STDIO_UNBUFFERED=1"
+rem Keep redirected runs quiet too. NCAA_DEBUG_LOG=1 restores live diagnostics.
+if not defined PS3_VERBOSE set "PS3_VERBOSE=0"
+if not defined PS3_STDIO_UNBUFFERED set "PS3_STDIO_UNBUFFERED=0"
+if "%NCAA_DEBUG_LOG%"=="1" (
+    set "PS3_VERBOSE=1"
+    set "PS3_STDIO_UNBUFFERED=1"
+)
 rem EA's position-independent SPU modules (audio/animation plugins) are not lifted
 rem relocatably yet; interpret them when the job kernel branches into them.
 set "SPU_INTERP_UNLIFTED=1"

@@ -1,0 +1,62 @@
+diff --git a/libs/video/cellGcmSys.c b/libs/video/cellGcmSys.c
+index dc82a542..31702723 100644
+--- a/libs/video/cellGcmSys.c
++++ b/libs/video/cellGcmSys.c
+@@ -1133,6 +1133,27 @@ static int s_report_hold_pass = 0;    /* this drain stopped on a held GET_REPORT
+  * since when it has stood with that put: the jump-park grace in the walker. */
+ static u32 park_off, park_put;
+ static unsigned long long park_since;
++/* GCM_PARK_LOG=<ms>: report every park that stood at least that long once the
++ * walker leaves it, and whether the title released it or the grace ran out.
++ * The time is counted from the first pass that found `put` elsewhere, across
++ * later moves of `put` (park_since restarts at each). Off by default. */
++static u32 park_log_off, park_log_put;
++static unsigned long long park_log_since;
++static long gcm_park_log_ms(void)
++{
++    static long ms = -1;
++    if (ms < 0) { const char* e = getenv("GCM_PARK_LOG"); ms = e && *e ? atol(e) : 0; }
++    return ms;
++}
++static void gcm_park_log_end(const char* how, u32 word, u32 put)
++{
++    extern unsigned long long ps3_ms_now(void);
++    const unsigned long long held = ps3_ms_now() - park_log_since;
++    if (park_log_off && held >= (unsigned long long)gcm_park_log_ms())
++        fprintf(stderr, "[park] io=0x%08X held %llu ms, %s (word 0x%08X, put 0x%08X -> 0x%08X, flips %u)\n",
++                park_log_off, held, how, word, park_log_put, put, s_flip_request_count);
++    park_log_off = 0;
++}
+ /* Backlog past which the drain stops honouring one-flip-per-tick and
+  * catches up instead. Sized well above a frame's command list so a
+  * title that keeps up never sees this path. */
+@@ -2823,8 +2844,10 @@ static void gcm_rsx_process_fifo_unlocked(void)
+          * commands the title was about to link in. */
+         u32 jump_tgt = 0;
+         const int is_jump = gcm_fifo_jump_target(w, &jump_tgt);
+-        if (park_off && (s_fifo_getoff != park_off || !is_jump || jump_tgt != park_off))
++        if (park_off && (s_fifo_getoff != park_off || !is_jump || jump_tgt != park_off)) {
++            if (park_log_off) gcm_park_log_end("released by the title", w, put);
+             park_off = 0;
++        }
+ 
+         if ((w & 0xFFFF0000u) == 0xFEAD0000u) {
+             /* lv1 driver flip: statically-linked libgcm cellGcmSetFlip writes
+@@ -2931,6 +2954,9 @@ static void gcm_rsx_process_fifo_unlocked(void)
+                       extern unsigned long long ps3_ms_now(void);
+                       const unsigned long long now = ps3_ms_now();
+                       if (park_off != s_fifo_getoff || park_put != put) {
++                          if (gcm_park_log_ms() && park_log_off != s_fifo_getoff) {
++                              park_log_off = s_fifo_getoff; park_log_put = put; park_log_since = now;
++                          }
+                           park_off = s_fifo_getoff; park_put = put; park_since = now;
+                       } else if (now - park_since >= gcm_park_grace_ms() &&
+                                  /* Read the park again before giving up on it.
+@@ -2941,6 +2967,7 @@ static void gcm_rsx_process_fifo_unlocked(void)
+                                   * commands it just wrote. */
+                                  vm_read32(gcm_io2ea(s_fifo_getoff)) == w) {
+                           park_off = 0;
++                          if (park_log_off) gcm_park_log_end("abandoned after the grace", w, put);
+                           gcm_fifo_dump_around(s_fifo_getoff);
+                           gcm_fifo_resync_why("jump-park", &s_fifo_getoff, put);
+                       }

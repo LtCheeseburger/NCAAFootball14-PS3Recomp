@@ -1,0 +1,47 @@
+diff --git a/runtime/ppu/ppu_loader.cpp b/runtime/ppu/ppu_loader.cpp
+--- a/runtime/ppu/ppu_loader.cpp
++++ b/runtime/ppu/ppu_loader.cpp
+@@ -2713,8 +2713,43 @@
+     ps3_indirect_call(ctx);
+ }
+ 
++
++#ifdef NCAA_TRACE_CALLS
++/* Diagnostic build only. A retained LR can belong to an earlier call.
++ * Record dispatch requests, never assume the target returned or even ran. */
++#include <set>
++#include <array>
++static void trace_indirect_request(ppu_context* ctx)
++{
++    static FILE* const output = []() -> FILE* {
++        const char* path = getenv("NCAA_CALL_TRACE");
++        if (!path || !*path) return nullptr;
++        FILE* file = fopen(path, "wb");
++        if (!file) { fprintf(stderr, "[call-trace] cannot open output\n"); return nullptr; }
++        fputs("tid,lr,target,toc,explicit_target\n", file);
++        fflush(file);
++        return file;
++    }();
++    if (!output) return;
++    using Key = std::array<uint32_t, 5>;
++    static thread_local std::set<Key> seen;
++    Key k = {(uint32_t)ctx->thread_id, (uint32_t)ctx->lr,
++             g_icall_target_set ? g_icall_target : (uint32_t)ctx->ctr,
++             (uint32_t)ctx->gpr[2], (uint32_t)g_icall_target_set};
++    static thread_local Key last{};
++    if (k == last && !seen.empty()) return;
++    last = k;
++    if (!seen.insert(k).second) return;
++    fprintf(output,"%u,%08X,%08X,%08X,%u\n",k[0],k[1],k[2],k[3],k[4]);
++    if ((seen.size() & 255) == 1) fflush(output);
++}
++#endif
++
+ extern "C" void ps3_indirect_call(ppu_context* ctx)
+ {
++#ifdef NCAA_TRACE_CALLS
++    trace_indirect_request(ctx);
++#endif
+     static int on = -1;
+     if (on < 0) on = getenv("PPU_CSCHECK") ? 1 : 0;
+     { static int hg = -1; if (hg < 0) hg = getenv("PS3_ICALL_GATE") ? 1 : 0;
