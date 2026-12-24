@@ -12,7 +12,7 @@ set "PS3_VFS_ROOT=%NCAA14_DISC%"
 rem First start: check every input and name the bad file. It passes once, then stays out of the way.
 rem Run python -I tools\check_setup.py yourself at any time. NCAA_SKIP_CHECK=1 starts regardless.
 if not defined NCAA_SKIP_CHECK if not exist "%ROOT%\run\setup.json" python -I "%ROOT%\tools\check_setup.py" --run 1>&2 || exit /b 1
-if defined NCAA14_GAME if not exist "%ROOT%\run\dev_hdd0\game\BLUS31159\USRDIR" python "%ROOT%\tools\make_hdd0_view.py"
+if defined NCAA14_GAME if not exist "%ROOT%\run\dev_hdd0\game\BLUS31159\USRDIR" (echo First start: preparing the update folder. This can take a few minutes. 1>&2 & python -I "%ROOT%\tools\make_hdd0_view.py" 1>&2 || exit /b 1)
 echo [run_game] PS3_VFS_ROOT=%PS3_VFS_ROOT% 1>&2
 set "PS3_HDD0_ROOT=%ROOT%\run\dev_hdd0"
 rem /dev_hdd1 (the game's cache partition: xml/, tempxml/, Replays/) MUST be local too.

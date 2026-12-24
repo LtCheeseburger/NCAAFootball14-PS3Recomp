@@ -5,6 +5,8 @@ loads e.g. DLC/qkl_patch.ast from there), but the game also creates files there
 (hdcache, saves). So: real local directories, one symlink per existing file. A file the
 game creates lands in the local directory; nothing is ever written into the RPCS3 folder.
 Files that exist locally already (written by earlier runs) are kept.
+Windows allows symlinks only in Developer Mode or to an administrator. Without them the large files are copied.
+A first view is built beside its final place and moved there when complete, so a stopped one is not taken for a whole one.
 
 Usage: python tools/make_hdd0_view.py [src_game_dir] [dst_game_dir]
 """
@@ -13,11 +15,13 @@ import os, shutil, sys
 SRC = sys.argv[1] if len(sys.argv) > 1 else os.environ['NCAA14_GAME']
 DST = sys.argv[2] if len(sys.argv) > 2 else os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'run', 'dev_hdd0', 'game', 'BLUS31159')
 SKIP = set()
+DST = os.path.normpath(DST)
+WORK = DST if os.path.isdir(DST) else DST + '.part'
 linked = kept = copied = 0
 for root, dirs, files in os.walk(SRC):
     dirs[:] = [d for d in dirs if d not in SKIP]
     rel = os.path.relpath(root, SRC)
-    out = os.path.normpath(os.path.join(DST, rel))
+    out = os.path.normpath(os.path.join(WORK, rel))
     os.makedirs(out, exist_ok=True)
     for f in files:
         d = os.path.join(out, f)
@@ -31,5 +35,11 @@ for root, dirs, files in os.walk(SRC):
         if os.path.getsize(s) < (1 << 20):
             shutil.copyfile(s, d); copied += 1
         else:
-            os.symlink(s, d); linked += 1
-print(f'{SRC} -> {DST}: {linked} large files linked, {copied} small files copied, {kept} already present')
+            try:
+                os.symlink(s, d); linked += 1
+            except OSError:         # no right to make links (WinError 1314), or a drive without them
+                print(f'copying {f}, {os.path.getsize(s) >> 20} MB ...', flush=True)
+                shutil.copyfile(s, d); copied += 1
+if WORK != DST:
+    os.rename(WORK, DST)
+print(f'{SRC} -> {DST}: {linked} large files linked, {copied} files copied, {kept} already present')
