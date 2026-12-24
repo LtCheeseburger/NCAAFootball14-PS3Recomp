@@ -184,6 +184,7 @@ add_executable(${PROJECT_NAME}
     main.cpp
     stubs.cpp
     spu_idle.c          # idle SPU job workers sleep (hooked in by tools/spu_hotfix.py)
+    crash_report.cpp    # crash, freeze and lost graphics device reports (run/reports)
     ncaa_debug.c        # NCAA14 watchdog helpers (separate TU: header clash with ppu_recomp.h)
     ${PS3RECOMP_SCAFFOLD}
     ${HLE_NID_TABLE}

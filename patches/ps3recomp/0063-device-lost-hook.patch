@@ -1,0 +1,54 @@
+diff --git a/libs/video/rsx_d3d12_backend.c b/libs/video/rsx_d3d12_backend.c
+index 16d0ded..8a24e81 100644
+--- a/libs/video/rsx_d3d12_backend.c
++++ b/libs/video/rsx_d3d12_backend.c
+@@ -1680,6 +1680,21 @@ static void gpu_time_read(void)     /* after a wait_for_gpu */
+     s_gt.buf->lpVtbl->Unmap(s_gt.buf, 0, &none);
+ }
+ 
++/* A host can set this to be told once when the graphics device is lost: every
++ * D3D12 call fails from then on and the picture stops, while the game runs on. */
++void (*g_rsx_device_lost_hook)(const char* where, long reason);
++
++static void device_lost_check(const char* where)
++{
++    static int told;
++    if (told) return;
++    const HRESULT rr = s_d3d.device->lpVtbl->GetDeviceRemovedReason(s_d3d.device);
++    if (rr == S_OK) return;
++    told = 1;
++    fprintf(stderr, "[D3D12] graphics device lost in %s, reason 0x%08lX\n", where, (unsigned long)rr);
++    if (g_rsx_device_lost_hook) g_rsx_device_lost_hook(where, (long)rr);
++}
++
+ static void wait_for_gpu(void)
+ {
+     u32 fi = s_d3d.frame_index;
+@@ -1708,8 +1723,10 @@ static void wait_for_gpu(void)
+                    (unsigned long long)s_d3d.fence->lpVtbl->GetCompletedValue(s_d3d.fence),
+                    (long)rr);
+             fflush(stdout);
+-            if (rr != 0 /* S_OK: device still alive, keep waiting a bit */)
++            if (rr != 0 /* S_OK: device still alive, keep waiting a bit */) {
++                device_lost_check("wait_for_gpu");
+                 break;
++            }
+         }
+     }
+ }
+@@ -1766,6 +1783,7 @@ static void move_to_next_frame(void)
+                    (unsigned long long)s_d3d.fence_values[s_d3d.frame_index],
+                    (unsigned long long)s_d3d.fence->lpVtbl->GetCompletedValue(s_d3d.fence),
+                    (long)rr);
++            device_lost_check("move_to_next_frame");
+         }
+     }
+ 
+@@ -7770,6 +7788,7 @@ skip_dump_consider: ;
+             hr = s_d3d.swap_chain->lpVtbl->Present(s_d3d.swap_chain, 0,
+                                               s_d3d.tearing ? DXGI_PRESENT_ALLOW_TEARING : 0);
+         did_present = SUCCEEDED(hr);
++        if (!did_present) device_lost_check("Present");
+     }
+     { static unsigned long long rf = 0, pr = 0; rf++; pr += did_present;
+       if (rf % 200 == 0) fprintf(stderr, "[PRESENTS] render_frames=%llu presented=%llu last_draws=%u%c",

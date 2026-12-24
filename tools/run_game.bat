@@ -9,6 +9,9 @@ rem installed v1.02 update folder; it is mirrored into run\dev_hdd0 so nothing i
 if not defined NCAA_ELF set "NCAA_ELF=%ROOT%\inputs\EBOOT.ELF"
 if not defined NCAA14_DISC (echo Set NCAA14_DISC to your BLUS31159 disc folder & exit /b 1)
 set "PS3_VFS_ROOT=%NCAA14_DISC%"
+rem First start: check every input and name the bad file. It passes once, then stays out of the way.
+rem Run python -I tools\check_setup.py yourself at any time. NCAA_SKIP_CHECK=1 starts regardless.
+if not defined NCAA_SKIP_CHECK if not exist "%ROOT%\run\setup.json" python -I "%ROOT%\tools\check_setup.py" --run 1>&2 || exit /b 1
 if defined NCAA14_GAME if not exist "%ROOT%\run\dev_hdd0\game\BLUS31159\USRDIR" python "%ROOT%\tools\make_hdd0_view.py"
 echo [run_game] PS3_VFS_ROOT=%PS3_VFS_ROOT% 1>&2
 set "PS3_HDD0_ROOT=%ROOT%\run\dev_hdd0"
@@ -16,8 +19,15 @@ rem /dev_hdd1 (the game's cache partition: xml/, tempxml/, Replays/) MUST be loc
 rem Unset, the runtime resolved it under PS3_VFS_ROOT -- i.e. inside the RPCS3 disc folder.
 set "PS3_HDD1_ROOT=%ROOT%\run\dev_hdd1"
 if not exist "%PS3_HDD1_ROOT%" mkdir "%PS3_HDD1_ROOT%"
+rem Saves. Unset, they went to gamedata\ under whatever folder the game was started from, so a
+rem start from another folder looked like a lost save. A deleted save moves to savedata_deleted there.
+if not defined PS3_GAMEDATA_ROOT set "PS3_GAMEDATA_ROOT=%ROOT%\gamedata"
+rem Crash, freeze (30 s without a frame) and lost graphics device reports (game/crash_report.cpp).
+if not defined NCAA_REPORT_DIR set "NCAA_REPORT_DIR=%ROOT%\run\reports"
 set "PS3_TITLE=BLUS31159"
-set "RSX_LIVE_DRAW=1"
+rem 1 is for the toolkit's other renderer, which this game never starts. It only sent every graphics command word
+rem down a slow diagnostic path (5% of a heavy frame's graphics time) for the same picture.
+if not defined RSX_LIVE_DRAW set "RSX_LIVE_DRAW=0"
 rem Compiled guest pixel shaders are cached here (local, git-ignored; built from the
 rem game's own shaders, so never commit or share it). The in-game material set took
 rem minutes of D3DCompile per run without it.

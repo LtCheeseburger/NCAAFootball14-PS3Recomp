@@ -278,6 +278,8 @@ static DWORD WINAPI vblank_clock(LPVOID)
     return 0;
 }
 
+extern "C" volatile long g_ncaa_test_freeze;   /* game/crash_report.cpp: NCAA_REPORT_TEST=freeze */
+
 static DWORD WINAPI frame_clock(LPVOID)
 {
     const char* title = getenv("PS3_TITLE");
@@ -309,6 +311,7 @@ static DWORD WINAPI frame_clock(LPVOID)
     const int drain_spin = !(getenv("NCAA_DRAIN_SPIN") && atoi(getenv("NCAA_DRAIN_SPIN")) == 0);
     auto clk_ms = [&](LARGE_INTEGER a) { LARGE_INTEGER b; QueryPerformanceCounter(&b); return (double)(b.QuadPart - a.QuadPart) * 1000.0 / (double)clk_f.QuadPart; };
     for (;;) {
+        while (g_ncaa_test_freeze) Sleep(100);
         if (clk_dbg) {
             if (clk_n) { double it = clk_ms(clk_it); if (it > clk_max) clk_max = it; }
             QueryPerformanceCounter(&clk_it); clk_n++;
@@ -536,6 +539,7 @@ static int run_guest(uint32_t entry, uint32_t stack_top) { return ppu_run(entry,
 
 /* NCAA14 watchdog hooks (see NCAA_WATCHDOG in main). */
 extern "C" void ncaa_sdl_input_start(void);  /* game/sdl_input.cpp */
+extern "C" void ncaa_report_start(void);     /* game/crash_report.cpp */
 extern "C" void ncaa_dump_sync_objects(void); /* game/ncaa_debug.c */
 extern "C" void ncaa_dump_watch_words(void);  /* game/ncaa_debug.c */
 extern "C" const char* g_hle_inflight[];      /* ppu_hle.cpp, 64 entries */
@@ -559,6 +563,7 @@ int main(int argc, char** argv)
 
     printf("=== ps3recomp game runner ===\n");
 
+    ncaa_report_start();      /* crash, freeze and lost graphics device reports */
     ncaa_sdl_input_start();   /* SDL3 gamepads -> cellPad (game/sdl_input.cpp) */
 
     if (!alloc_guest_vm()) {
