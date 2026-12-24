@@ -841,6 +841,52 @@ static void read_param_sfo(const char* save_path, CellSaveDataSystemFileParam* p
     }
 }
 
+/* The saves a List or Fixed callback is given: each with the listParam from its
+ * PARAM.SFO, in the order the title's CellSaveDataSetList asks for. Titles keep
+ * the kind of save in listParam. Returns the full count; copies up to max. */
+typedef struct { CellSaveDataDirList dir; s64 mtime; char subTitle[CELL_SAVEDATA_SYSP_SUBTITLE_SIZE]; } save_entry;
+static u32 s_sort_type, s_sort_order;   /* one savedata operation at a time */
+
+static int save_entry_cmp(const void* a, const void* b)
+{
+    const save_entry *x = (const save_entry*)a, *y = (const save_entry*)b;
+    int c = s_sort_type == CELL_SAVEDATA_SORTTYPE_SUBTITLE
+          ? strncmp(x->subTitle, y->subTitle, sizeof x->subTitle)
+          : (x->mtime > y->mtime) - (x->mtime < y->mtime);
+    if (s_sort_order == CELL_SAVEDATA_SORTORDER_DESCENT) c = -c;
+    return c ? c : strncmp(x->dir.dirName, y->dir.dirName, sizeof x->dir.dirName);
+}
+
+static u32 list_saves(u32 setList_ea, CellSaveDataDirList* out, u32 max)
+{
+    const u32 cap = CELL_SAVEDATA_DIRLIST_MAX;
+    u32 prefix = vm_read32(setList_ea + 8);
+    CellSaveDataDirList* names = (CellSaveDataDirList*)calloc(cap, sizeof(*names));
+    save_entry* all = (save_entry*)calloc(cap, sizeof(*all));
+    u32 found = 0, count = 0;
+    if (names && all) found = enumerate_save_dirs(prefix ? (const char*)vm_base + prefix : "", names, cap);
+    if (found > cap) found = cap;
+    for (u32 i = 0; i < found; i++) {
+        char path[1024], sfo[1040];
+        CellSaveDataSystemFileParam param;
+        HOST_STAT_T st;
+        build_save_path(path, sizeof(path), names[i].dirName);
+        snprintf(sfo, sizeof(sfo), "%s/PARAM.SFO", path);
+        if (HOST_STAT(sfo, &st) != 0) continue;     /* not a save: see dir_has_save */
+        read_param_sfo(path, &param);
+        save_entry* e = &all[count++];
+        e->dir = names[i];
+        memcpy(e->dir.listParam, param.listParam, sizeof(e->dir.listParam));
+        memcpy(e->subTitle, param.subTitle, sizeof(e->subTitle));
+        e->mtime = (s64)st.st_mtime;
+    }
+    s_sort_type = vm_read32(setList_ea); s_sort_order = vm_read32(setList_ea + 4);
+    if (count) qsort(all, count, sizeof(*all), save_entry_cmp);
+    for (u32 i = 0; i < count && i < max; i++) out[i] = all[i].dir;
+    free(names); free(all);
+    return count;
+}
+
 /* Core save/load implementation shared by List/Fixed/Auto variants */
 /* Saves in flight, for a host-side quit (cellSysutil.c ps3_host_quit): it
  * waits for this to reach 0 so it never cuts a save file short. */
@@ -1029,10 +1075,7 @@ s32 cellSaveDataListSave2(u32 version, CellSaveDataSetList* setList,
     if (dir_max == 0) dir_max = CELL_SAVEDATA_DIRLIST_MAX;
     CellSaveDataDirList* dirList = (CellSaveDataDirList*)calloc(dir_max, sizeof(CellSaveDataDirList));
 
-    u32 dirCount = enumerate_save_dirs(
-        savedata_host_str((const char*)(uintptr_t)vm_read32((u32)(uintptr_t)setList + 8)) ?
-            savedata_host_str((const char*)(uintptr_t)vm_read32((u32)(uintptr_t)setList + 8)) : "",
-        dirList, dir_max);
+    u32 dirCount = list_saves((u32)(uintptr_t)setList, dirList, dir_max);
 
     /* Call list callback */
     CellSaveDataCBResult cbResult;
@@ -1056,6 +1099,13 @@ s32 cellSaveDataListSave2(u32 version, CellSaveDataSetList* setList,
     if (cbResult.result < 0) {
         free(dirList);
         return CELL_SAVEDATA_ERROR_CBRESULT;
+    }
+    /* OK_LAST: the title only wanted the list. Going on would load or save a
+     * directory it did not ask for, or report NODATA for an empty list. */
+    if (cbResult.result == CELL_SAVEDATA_CBRESULT_OK_LAST ||
+        cbResult.result == CELL_SAVEDATA_CBRESULT_OK_LAST_NOCONFIRM) {
+        free(dirList);
+        return CELL_OK;
     }
     if (!selectedDir[0] && dirCount > 0)
         strncpy(selectedDir, dirList[0].dirName, sizeof selectedDir - 1);
@@ -1090,10 +1140,7 @@ s32 cellSaveDataListLoad2(u32 version, CellSaveDataSetList* setList,
     if (dir_max == 0) dir_max = CELL_SAVEDATA_DIRLIST_MAX;
     CellSaveDataDirList* dirList = (CellSaveDataDirList*)calloc(dir_max, sizeof(CellSaveDataDirList));
 
-    u32 dirCount = enumerate_save_dirs(
-        savedata_host_str((const char*)(uintptr_t)vm_read32((u32)(uintptr_t)setList + 8)) ?
-            savedata_host_str((const char*)(uintptr_t)vm_read32((u32)(uintptr_t)setList + 8)) : "",
-        dirList, dir_max);
+    u32 dirCount = list_saves((u32)(uintptr_t)setList, dirList, dir_max);
 
     CellSaveDataCBResult cbResult;
     memset(&cbResult, 0, sizeof(cbResult));
@@ -1116,6 +1163,13 @@ s32 cellSaveDataListLoad2(u32 version, CellSaveDataSetList* setList,
     if (cbResult.result < 0) {
         free(dirList);
         return CELL_SAVEDATA_ERROR_CBRESULT;
+    }
+    /* OK_LAST: the title only wanted the list. Going on would load or save a
+     * directory it did not ask for, or report NODATA for an empty list. */
+    if (cbResult.result == CELL_SAVEDATA_CBRESULT_OK_LAST ||
+        cbResult.result == CELL_SAVEDATA_CBRESULT_OK_LAST_NOCONFIRM) {
+        free(dirList);
+        return CELL_OK;
     }
     if (!selectedDir[0] && dirCount > 0)
         strncpy(selectedDir, dirList[0].dirName, sizeof selectedDir - 1);
@@ -1163,7 +1217,7 @@ static s32 savedata_fixed_pick(CellSaveDataSetList* setList, CellSaveDataSetBuf*
     CellSaveDataDirList* dirs = dir_max ? calloc(dir_max, sizeof(*dirs)) : NULL;
     if (dir_max && !dirs) return CELL_SAVEDATA_ERROR_INTERNAL;
     u32 prefix = vm_read32((u32)(uintptr_t)setList + 8);
-    u32 count = enumerate_save_dirs(prefix ? (char*)vm_base + prefix : "", dirs, dir_max);
+    u32 count = list_saves((u32)(uintptr_t)setList, dirs, dir_max);
     u32 listed = count < dir_max ? count : dir_max;
     scratch_reset();
     u32 cb = scratch_alloc(SAVEDATA_CBRESULT_SIZE);
