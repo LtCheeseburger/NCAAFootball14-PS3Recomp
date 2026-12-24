@@ -99,6 +99,25 @@ void rsx_fetch_plan_prepare(rsx_fetch_plan* plan, const rsx_state* st, u32 mask)
  * slots are left alone. Never reads `out`, which may be write-combined. */
 void rsx_fetch_plan_vertex(rsx_fetch_plan* plan, u32 vi, float (*out)[4]);
 
+/* The guest bytes behind a plan: vertex v reads `bytes` bytes at ea + e * stride of every range, where the element
+ * e is v, v / divide or v % modulo. Interleaved attributes share one range. key[] identifies the layout, its
+ * addresses and its constant attributes. Returns the number of ranges, or -1 when an array is not a plain VRAM one
+ * (main memory, inline, odd types). */
+typedef struct rsx_fetch_range { u32 ea, stride, bytes, divide, modulo; } rsx_fetch_range;
+/* The elements vertices lo..hi read: the first one, and how many follow it. */
+static inline u32 rsx_fetch_range_first(const rsx_fetch_range* r, u32 lo, u32 hi, u32* more)
+{
+    if (r->divide) { *more = hi / r->divide - lo / r->divide; return lo / r->divide; }
+    if (r->modulo) {
+        const u32 a = lo % r->modulo, b = hi % r->modulo;
+        if (hi - lo >= r->modulo || b < a) { *more = r->modulo - 1u; return 0; }
+        *more = b - a; return a;
+    }
+    *more = hi - lo; return lo;
+}
+int rsx_fetch_plan_ranges(const rsx_fetch_plan* plan, u64 key[2], rsx_fetch_range out[16]);
+u64 rsx_bytes_hash(const u8* p, u64 n, u64 seed);
+
 #ifdef __cplusplus
 }
 #endif

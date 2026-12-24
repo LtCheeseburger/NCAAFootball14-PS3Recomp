@@ -1,6 +1,9 @@
 /*
  * ps3recomp - RSX guest vertex fetch (see rsx_vertex_fetch.h)
  */
+#if defined(_MSC_VER)
+#include <intrin.h>
+#endif
 #include "rsx_vertex_fetch.h"
 #include "rsx_vertex_formats.h"
 
@@ -332,6 +335,33 @@ void rsx_fetch_plan_vertex(rsx_fetch_plan* plan, u32 vi, float (*out)[4])
     }
 }
 
+int rsx_fetch_plan_ranges(const rsx_fetch_plan* plan, u64 key[2], rsx_fetch_range out[16])
+{
+    static const u8 comp[8] = { 0, 2, 4, 2, 1, 2, 0, 1 };
+    u32 desc[16 * 6]; u32 nd = 0; int n = 0;
+    for (u32 k = 0; k < plan->count; k++) {
+        const rsx_fetch_plan_attr* a = &plan->a[k];
+        desc[nd++] = (u32)a->index << 8 | a->kind;
+        if (a->kind == RSX_FP_CONST) { memcpy(&desc[nd], a->value, 16); nd += 4; continue; }
+        if (a->kind == RSX_FP_SLOW || a->main || !a->stride) return -1;
+        desc[nd++] = a->base; desc[nd++] = a->stride; desc[nd++] = a->divide; desc[nd++] = a->modulo;
+        const rsx_vertex_attrib* v = &plan->st->vertex_attribs[a->index];
+        const u32 bytes = v->type == 6 ? 4u : comp[v->type & 7u] * ((v->size == 0 || v->size > 4) ? 4u : v->size);
+        int r = 0;
+        for (; r < n; r++) {                                  /* the same interleaved array? */
+            if (out[r].stride != a->stride || out[r].divide != a->divide || out[r].modulo != a->modulo) continue;
+            const u32 lo = a->base < out[r].ea ? a->base : out[r].ea;
+            const u32 e0 = out[r].ea + out[r].bytes, e1 = a->base + bytes, hi = e0 > e1 ? e0 : e1;
+            if (hi - lo <= a->stride) { out[r].ea = lo; out[r].bytes = hi - lo; break; }
+        }
+        if (r == n) { out[n].ea = a->base; out[n].stride = a->stride; out[n].bytes = bytes;
+                      out[n].divide = a->divide; out[n].modulo = a->modulo; n++; }
+    }
+    key[0] = rsx_bytes_hash((const u8*)desc, nd * 4u, 0x2D358DCCAA6C78A5ull);
+    key[1] = rsx_bytes_hash((const u8*)desc, nd * 4u, 0x8BB84B93962EACC9ull);
+    return n;
+}
+
 #else  /* no SSE4.1: the same interface over rsx_fetch_attrib */
 
 void rsx_fetch_plan_prepare(rsx_fetch_plan* plan, const rsx_state* st, u32 mask)
@@ -345,4 +375,35 @@ void rsx_fetch_plan_vertex(rsx_fetch_plan* plan, u32 vi, float (*out)[4])
     for (u32 k = 0; k < plan->count; k++)
         rsx_fetch_attrib(plan->st, plan->a[k].index, vi, out[plan->a[k].index]);
 }
+int rsx_fetch_plan_ranges(const rsx_fetch_plan* plan, u64 key[2], rsx_fetch_range out[16])
+{
+    (void)plan; (void)key; (void)out;
+    return -1;
+}
 #endif
+
+/* 64-bit hash of n bytes, 64 at a time in four lanes (wyhash's mixing step). */
+static inline u64 mix64(u64 a, u64 b)
+{
+#if defined(_MSC_VER) && defined(_M_X64)
+    u64 hi; const u64 lo = _umul128(a, b, &hi); return lo ^ hi;
+#else
+    const unsigned __int128 m = (unsigned __int128)a * b; return (u64)m ^ (u64)(m >> 64);
+#endif
+}
+static inline u64 rd64(const u8* p) { u64 v; memcpy(&v, p, 8); return v; }
+u64 rsx_bytes_hash(const u8* p, u64 n, u64 seed)
+{
+    const u64 s0 = 0x2D358DCCAA6C78A5ull, s1 = 0x8BB84B93962EACC9ull, s2 = 0x4B33A62ED433D4A3ull, s3 = 0x4D5A2DA51DE1AA47ull;
+    const u64 len = n;
+    u64 a = seed ^ s0, b = seed ^ s1, c = seed ^ s2, d = seed ^ s3;
+    for (; n >= 64; n -= 64, p += 64) {
+        a = mix64(rd64(p)      ^ s0, rd64(p + 8)  ^ a);
+        b = mix64(rd64(p + 16) ^ s1, rd64(p + 24) ^ b);
+        c = mix64(rd64(p + 32) ^ s2, rd64(p + 40) ^ c);
+        d = mix64(rd64(p + 48) ^ s3, rd64(p + 56) ^ d);
+    }
+    for (; n >= 16; n -= 16, p += 16) a = mix64(rd64(p) ^ s1, rd64(p + 8) ^ a);
+    if (n) { u8 t[16] = { 0 }; memcpy(t, p, (size_t)n); b = mix64(rd64(t) ^ s2, rd64(t + 8) ^ b); }
+    return mix64(a ^ mix64(b ^ s0, c ^ s1), d ^ len ^ s3);
+}

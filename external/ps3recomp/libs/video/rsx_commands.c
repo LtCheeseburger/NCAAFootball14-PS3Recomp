@@ -422,8 +422,33 @@ static inline void rsx_vp_const_word(rsx_state* state, u32 reg_offset, u32 data)
  * the constant window (a constant run may open with the load slot) are
  * handled here in one call. Returns 0, having done nothing, for any other run
  * and while RSX_TRACE is on. */
+/* A draw's DRAW_INDEX_ARRAY words carry at most 256 indices each. Consecutive ones are handed to the backend as one
+ * call, when any other method follows (END at the latest). Lists stay whole: the limit is a multiple of 3 and 4.
+ * DRAW_ARRAYS words of quads are treated the same. */
+#define INDEX_RUN_MAX 98304u
+static u32 s_run_first, s_run_count, s_run_method;
+static void index_run_end(rsx_state* state);
+static void index_run_add(rsx_state* state, u32 method, u32 first, u32 count)
+{
+    if (s_run_count && (first != s_run_first + s_run_count || s_run_count + count > INDEX_RUN_MAX)) index_run_end(state);
+    if (!s_run_count) { s_run_first = first; s_run_method = method; }
+    s_run_count += count;
+}
+static void index_run_end(rsx_state* state)
+{
+    const u32 first = s_run_first, count = s_run_count;
+    s_run_count = 0;
+    ps3_ms("rsx:draw_indexed");
+    if (!count || !s_backend) return;
+    if (s_run_method == NV4097_DRAW_ARRAYS) {
+        if (s_backend->draw_arrays) s_backend->draw_arrays(s_backend->userdata, state->primitive_type, first, count);
+    } else if (s_backend->draw_indexed)
+        s_backend->draw_indexed(s_backend->userdata, state->primitive_type, first, count);
+}
+
 int rsx_process_vp_run(rsx_state* state, u32 method, const u8* src, u32 count)
 {
+    if (s_run_count) index_run_end(state);
     static int tr = -1;
     if (tr < 0) tr = getenv("RSX_TRACE") ? 1 : 0;
     if (tr || !count) return 0;
@@ -456,6 +481,7 @@ int rsx_process_vp_run(rsx_state* state, u32 method, const u8* src, u32 count)
 
 int rsx_process_method(rsx_state* state, u32 method, u32 data)
 {
+    if (s_run_count && method != s_run_method) index_run_end(state);
     /* RSX_TRACE=<N>: trace the first N methods (bare "1" keeps the old 250).
      * The fixed 250 was spent entirely on boot-time setup, so the methods around
      * the first real draw -- exactly the ones worth seeing -- were never traced. */
@@ -993,6 +1019,7 @@ int rsx_process_method(rsx_state* state, u32 method, u32 data)
                 }
             }
         }
+        if (state->primitive_type == RSX_PRIMITIVE_QUADS) { index_run_add(state, method, first, count); return 0; }
         ps3_ms("rsx:draw_arrays");
         if (s_backend && s_backend->draw_arrays)
             s_backend->draw_arrays(s_backend->userdata, state->primitive_type, first, count);
@@ -1023,10 +1050,7 @@ int rsx_process_method(rsx_state* state, u32 method, u32 data)
         u32 first = data & 0xFFFFFF;
         u32 count = ((data >> 24) & 0xFF) + 1;
         { static int _d=0; if (PS3_LOG_FIRST(_d, 8)) fprintf(stderr, "[RSX] DRAW_INDEX_ARRAY prim=%u first=%u count=%u idxoff=0x%X dma=0x%X\n", state->primitive_type, first, count, state->index_array_offset, state->index_array_dma); }
-        ps3_ms("rsx:draw_indexed");
-        if (s_backend && s_backend->draw_indexed)
-            s_backend->draw_indexed(s_backend->userdata, state->primitive_type,
-                                    first, count);
+        index_run_add(state, method, first, count);
         return 0;
     }
 
