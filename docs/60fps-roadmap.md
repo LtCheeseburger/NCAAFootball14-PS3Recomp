@@ -32,11 +32,26 @@ then **60 FPS** (needs the split, and a change to the game's frame interval).
 |---|---|---|
 | M0 Measurement | GPU half done (patch 0053) | Live plays use about 10 ms of GPU time per frame, with the card at part of its full clock. Guest thread time is still unmeasured, and so is the cost of the log |
 | Q1 Vertex conversion | Done (patch 0052) | Indexed conversion 25-27 ms to 11-12 ms per frame. Same scene, switched back and forth: 18.2 to 24.8 FPS at the line of scrimmage, 13.6 to 18.2 in the pause menu |
-
+| Q2 Program lookup | Done (patch 0064) | A recorded frame of 2,510 draws: 73 to 61 ms, same picture |
+| M1 Vertex cache | Done (patch 0065) | The same frame: 61 to 30 ms, same picture. In the game the draw stage went from 15-17 ms to 1-2 ms per frame, and a frame is no longer split in the middle |
 | T1-T3 Frame timing | Built (patch 0054, `game/main.cpp`, `run_game.bat`). Long tests still open | Vblank 59.9400 Hz over 90 s. Light stadium scenes sit at 33.4 ms per frame. No wait expired in an 11-minute run. [Figures](performance-baseline.md#after-patch-0054-the-games-30-fps-limit) |
 
-**Q2 should come next.** The limit does not make heavy scenes faster: shots of 2,000 draws or more still take
-41-56 ms and almost never reach the wait.
+**The slow frames were mostly not slow work.** With Q2 and M1 in, the graphics thread idles 20-25 ms of a 33 ms frame,
+yet every 150 frames or so one still took 67 ms. The game's flip had found no room at the end of a command-ring segment
+and fired early, so two frames were drawn as one (patch 0066). The first 3,000 stadium frames, same route and PC:
+
+| Build | Average FPS | Slowest 1% | Frames over 38 ms |
+|---|---:|---:|---:|
+| Patches 0001-0063 | 29.64 | 12.9 | 52 |
+| + 0064, 0065 | 29.80 | 13.8 | 34 |
+| + 0066 | 29.94 | 23.2 | 9 |
+
+These three runs are comparable with each other but not with the figures of 18-20 December. The disc folder's
+`qkl_fe2ig.ast` was changed on 20 December at 23:37 and now shows a small high-school stadium: at most 1,600-2,900 draws
+per frame, against 5,400-5,700 in the longer runs before. The full-size stadium still has to be measured with these patches.
+
+What is left is first use: scene changes that load textures and create pipelines, and one 155 ms wait for the game's own
+threads.
 
 ## Order of work and dependencies
 

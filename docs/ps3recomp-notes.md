@@ -15,7 +15,7 @@ Pinned: `external/ps3recomp` @ `de4f090328ea08bef6b2f15caec0b85e343a7ece` (2026-
 1. `tools/ppu_loader.py EBOOT.elf` → image manifest, **OPD function table** (authoritative function list from `.opd`; section names are stripped, so it's found as the section holding `e_entry`), TOC, imports from `proc_prx_param` (PT `0x60000002`).
 2. `ppu_lifter.py --functions … --hle-stubs imports.json` → `ppu_recomp.{c,h}`. Without `--hle-stubs` the first import call crashes.
 3. Build from `templates/project` and link the runtime + generated NID table.
-4. Runtime env knobs used by real ports: `PS3_VFS_ROOT=<disc tree>`, `RSX_LIVE_DRAW=1`, `PS3_MAIN_STACK_LV2=1`, `PAD_SCRIPT` for headless input. See docs/DIAGNOSTICS.md and CELLFS_VFS_ROOT.md.
+4. Runtime env knobs used by real ports: `PS3_VFS_ROOT=<disc tree>`, `PS3_MAIN_STACK_LV2=1`, `PAD_SCRIPT` for headless input. See docs/DIAGNOSTICS.md and CELLFS_VFS_ROOT.md.
 5. Retail EBOOTs are `ET_EXEC` (fixed address, no relocs). Our ELF entry/OPD at `0x1BD0E48` fits that.
 
 ## Module status relevant to us (docs/MODULE_STATUS.md)

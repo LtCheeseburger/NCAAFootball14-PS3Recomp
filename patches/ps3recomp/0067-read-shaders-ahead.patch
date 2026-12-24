@@ -1,0 +1,75 @@
+diff --git a/libs/video/rsx_d3d12_backend.c b/libs/video/rsx_d3d12_backend.c
+index 319eec3..6dad5be 100644
+--- a/libs/video/rsx_d3d12_backend.c
++++ b/libs/video/rsx_d3d12_backend.c
+@@ -694,11 +694,70 @@ static int fp_hlsl_simplify(const char* in, char* out, size_t cap)
+ /* RSX_FP_CACHE_DIR=<dir>: compiled guest pixel shaders on disk, keyed by the
+  * 64-bit FNV and length of the generated HLSL (and the rewrite version), so a
+  * later run skips D3DCompile entirely. */
++/* <dir>/used.txt names the shaders earlier runs needed. A thread reads those
++ * files once at the start, so that Windows has them in memory: the first use of
++ * one waited for the disk in the middle of a frame, 13 of them for 49 ms when
++ * NCAA 14 cut to a new scene. The list is only a hint. It is bounded, and a
++ * name in it whose file is gone is skipped. SHADER_READ_AHEAD=0 turns it off. */
++enum { SHADER_USED_N = 16384 };   /* power of two; holds half that many names */
++static u64 s_used[SHADER_USED_N]; static u32 s_used_n;
++static int shader_used_add(u64 key)
++{
++    if (!key) key = 1;
++    u32 i = (u32)(key ^ (key >> 32)) & (SHADER_USED_N - 1);
++    for (; s_used[i]; i = (i + 1) & (SHADER_USED_N - 1)) if (s_used[i] == key) return 0;
++    if (s_used_n >= SHADER_USED_N / 2) return 0;
++    s_used[i] = key; s_used_n++;
++    return 1;
++}
++static DWORD WINAPI shader_read_ahead(LPVOID arg)
++{
++    const char* dir = (const char*)arg;
++    char pth[700], line[128]; static char buf[1 << 16];
++    unsigned n = 0; double t = 0; LARGE_INTEGER f, a, b;
++    QueryPerformanceFrequency(&f); QueryPerformanceCounter(&a);
++    snprintf(pth, sizeof pth, "%s/used.txt", dir);
++    FILE* l = fopen(pth, "r"); if (!l) return 0;
++    while (fgets(line, sizeof line, l)) {
++        line[strcspn(line, "\r\n")] = 0;
++        if (!line[0] || strpbrk(line, "/\\:")) continue;
++        snprintf(pth, sizeof pth, "%s/%s", dir, line);
++        FILE* c = fopen(pth, "rb"); if (!c) continue;
++        while (fread(buf, 1, sizeof buf, c) == sizeof buf) {}
++        fclose(c); n++;
++    }
++    fclose(l); QueryPerformanceCounter(&b); t = (double)(b.QuadPart - a.QuadPart) / (double)f.QuadPart;
++    fprintf(stderr, "[SHADERSTAT] read %u shaders ahead in %.1f s\n", n, t);
++    return 0;
++}
++static FILE* shader_used_open(const char* dir)
++{
++    const char* e = getenv("SHADER_READ_AHEAD");
++    if (e && e[0] == '0') return NULL;
++    char pth[600], line[128]; snprintf(pth, sizeof pth, "%s/used.txt", dir);
++    FILE* f = fopen(pth, "r");
++    if (f) {
++        while (fgets(line, sizeof line, f)) {
++            unsigned long long h; if (sscanf(line, "%*3[a-z0-9]_%llX_", &h) == 1) shader_used_add(h); }
++        fclose(f);
++        HANDLE t = CreateThread(NULL, 0, shader_read_ahead, (LPVOID)dir, 0, NULL);
++        if (t) { SetThreadPriority(t, THREAD_PRIORITY_BELOW_NORMAL); CloseHandle(t); }
++    }
++    return fopen(pth, "a");
++}
++/* The graphics thread needed this one, from the disk or compiled. */
++static void shader_used(const char* dir, const char* kind, u64 h, size_t len)
++{
++    static FILE* f; static int init = 0;
++    if (!init) { init = 1; f = shader_used_open(dir); }
++    if (f && shader_used_add(h)) { fprintf(f, "%s_%016llX_%zu.cso\n", kind, (unsigned long long)h, len); fflush(f); }
++}
+ static ID3DBlob* fp_disk_load_k(const char* kind, u64 h, size_t len)
+ {
+     static const char* dir = (const char*)1;
+     if (dir == (const char*)1) dir = getenv("RSX_FP_CACHE_DIR");
+     if (!dir || !*dir) return NULL;
++    shader_used(dir, kind, h, len);
+     char pth[600]; snprintf(pth, sizeof pth, "%s/%s_%016llX_%zu.cso", dir, kind, (unsigned long long)h, len);
+     FILE* f = fopen(pth, "rb"); if (!f) return NULL;
+     fseek(f, 0, SEEK_END); long n = ftell(f); fseek(f, 0, SEEK_SET);

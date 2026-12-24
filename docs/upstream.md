@@ -225,3 +225,9 @@ the title's reserve. There it fell back to flipping at call time, before the fra
 of its own and was drawn together with the next one. NCAA 14 ends a ring segment on a flip about every 150 frames, and
 each time one frame stayed up for 67 ms. The flip's place in the stream is now kept and it fires when the walker gets
 there. `GCM_FLIP_AT=0` restores the old behaviour. Test: cases 9 to 11 of `test_gcm_flip_stream.c`. Upstream candidate: yes.
+
+## Shaders are read before they are needed (patch 0067)
+
+`<RSX_FP_CACHE_DIR>/used.txt` lists the compiled shaders earlier runs used, at most 8,192. A low-priority thread reads those files
+once at the start, so their first use does not wait for the disk in the middle of a frame. Files that are gone are skipped.
+`SHADER_READ_AHEAD=0` turns it off. The effect on slow frames has not been measured yet.
