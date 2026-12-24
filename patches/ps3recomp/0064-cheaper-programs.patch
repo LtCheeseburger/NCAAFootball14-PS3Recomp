@@ -1,0 +1,165 @@
+diff --git a/libs/video/rsx_commands.c b/libs/video/rsx_commands.c
+index 2dd4067..d56cd53 100644
+--- a/libs/video/rsx_commands.c
++++ b/libs/video/rsx_commands.c
+@@ -901,7 +901,8 @@ int rsx_process_method(rsx_state* state, u32 method, u32 data)
+             stride += sz;
+         }
+         const u32 nverts = stride ? s_inline_n / stride : 0;
+-        { static int _n = 0; if (PS3_LOG_FIRST(_n, 12) || getenv("INLINE_DBG"))
++        { static int _n = 0, _all = -1; if (_all < 0) _all = getenv("INLINE_DBG") ? 1 : 0;
++          if (PS3_LOG_FIRST(_n, 12) || _all)
+             fprintf(stderr, "[RSX] INLINE_ARRAY prim=%u bytes=%u stride=%u -> %u verts (fp=0x%X surf=0x%X)\n",
+                     state->primitive_type, s_inline_n, stride, nverts, state->shader_program,
+                     state->surface_color_offset[0]); }
+diff --git a/libs/video/rsx_d3d12_backend.c b/libs/video/rsx_d3d12_backend.c
+index 8a24e81..16d71de 100644
+--- a/libs/video/rsx_d3d12_backend.c
++++ b/libs/video/rsx_d3d12_backend.c
+@@ -751,7 +751,7 @@ static int env_on(const char* name, int* cache)
+     return *cache;
+ }
+ static int s_env_noalphatest = -1, s_env_vp_nofixproj = -1, s_env_vp_fixproj = -1,
+-           s_env_vp_attrs = -1, s_env_vtx_dump = -1, s_env_movie_bind = -1;
++           s_env_vp_attrs = -1, s_env_vtx_dump = -1, s_env_movie_bind = -1, s_env_blenddbg = -1;
+ /* The switches whose VALUE is read, not just their presence, need the string
+  * back rather than a flag. The cache starts at (char*)1, which getenv never
+  * returns, so a switch that is genuinely unset is still only looked up once. */
+@@ -2444,10 +2444,25 @@ static int vs_hlsl_gpu_fetch(char* hlsl, size_t cap)
+     return strstr(hlsl, "input.a") == NULL;
+ }
+ 
++/* Vertex programs seen, by a 64-bit hash taken eight bytes at a time: finds a program's slot in vp_vs without
++ * the byte-by-byte hash and the walk over every slot. Emptied when a slot is evicted, because that moves them. */
++#define VP_FIND_N 4096u
++static struct { u64 h; u32 len; int slot; } s_vp_find[VP_FIND_N];     /* slot + 1; 0 = empty */
++static u64 vp_hash_fast(const u8* p, u32 n)
++{
++    u64 h = 0x9E3779B97F4A7C15ull ^ n, w;
++    for (u32 i = 0; i + 8 <= n; i += 8) { memcpy(&w, p + i, 8); h = (h ^ w) * 0xD6E8FEB86659FD93ull; h ^= h >> 32; }
++    return h;
++}
++
+ static int vp_get_vs(const rsx_state* st)
+ {
+     extern int rsx_vp_decompile(const uint8_t*, u32, char*, u32);
+     if (!st || st->vp_ucode_bytes < 16) return -1;
++    /* The last draw's program, unless a word of the store or the start has changed since (vp_dirty). */
++    static const rsx_state* s_last; static int s_last_slot = -1;
++    if (st == s_last && !st->vp_dirty && s_last_slot >= 0) return s_last_slot;
++    s_last = st; s_last_slot = -1; ((rsx_state*)st)->vp_dirty = 0;
+     /* Start at the instruction SET_TRANSFORM_PROGRAM_START selects, not at 0.
+      * The microcode store holds every resident program -- this title keeps its
+      * scene, fluid, caustics and droplet programs in it at once -- so
+@@ -2467,10 +2482,17 @@ static int vp_get_vs(const rsx_state* st)
+     { extern u32 rsx_vp_program_size_instrs(const u8*, u32);
+       const u32 instrs = rsx_vp_program_size_instrs(vuc, vlen);
+       if (instrs) vlen = instrs * 16u; }
++    const u64 fast = vp_hash_fast(vuc, vlen);
++    const u32 fi = (u32)(fast >> 40) & (VP_FIND_N - 1);
++    if (s_vp_find[fi].slot && s_vp_find[fi].h == fast && s_vp_find[fi].len == vlen)
++        return s_last_slot = s_vp_find[fi].slot - 1;
+     u32 hash = vp_hash_ucode(vuc, vlen);
+     if (s_vs_gpu) hash ^= 0x6A09E667u;   /* GPU-fetch variant of the same program */
+     for (int i = 0; i < s_d3d.vp_vs_n; i++)
+-        if (s_d3d.vp_vs[i].hash == hash) return i;
++        if (s_d3d.vp_vs[i].hash == hash) {
++            s_vp_find[fi].h = fast; s_vp_find[fi].len = vlen; s_vp_find[fi].slot = i + 1;
++            return s_last_slot = i;
++        }
+     /* programs whose compile failed: do not retry on every draw */
+     static u32 s_vsfail[256]; static unsigned s_vsfail_n;
+     for (unsigned q = 0; q < s_vsfail_n && q < 256u; q++) if (s_vsfail[q] == hash) return -1;
+@@ -2621,6 +2643,7 @@ static int vp_get_vs(const rsx_state* st)
+     else {  /* evict slot 0 */
+         if (s_d3d.vp_vs[0].vs) s_d3d.vp_vs[0].vs->lpVtbl->Release(s_d3d.vp_vs[0].vs);
+         memmove(&s_d3d.vp_vs[0], &s_d3d.vp_vs[1], sizeof(VPVSEntry)*(VP_VS_CACHE-1));
++        memset(s_vp_find, 0, sizeof s_vp_find);
+         slot = VP_VS_CACHE - 1;
+     }
+     s_d3d.vp_vs[slot].hash = hash;
+@@ -3006,6 +3029,35 @@ static int fp_apply_dynamic_alpha_test(char* hlsl, u32 out_size)
+     return 1;
+ }
+ 
++/* What a scan of a fragment program finds, kept by its address and checked against its bytes. A draw needed five
++ * scans of its program (size, hash, sampled units, gamma units, expanded units); one memcmp replaces them while the
++ * program and its inline constants stay as they are. */
++#define FP_SCAN_N 2048u
++typedef struct { u8* code; u32 cap, off, size, hash, tex, gamma, expand; } FPScan;
++static FPScan s_fp_scan[FP_SCAN_N];
++static const FPScan* fp_scan(u32 off, const u8* p)
++{
++    FPScan* e = &s_fp_scan[((off >> 4) * 2654435761u) >> 21];
++    if (e->size && e->off == off && !memcmp(e->code, p, e->size)) return e;
++    const u32 size = rsx_fp_program_size(p, FP_MAX_BYTES);
++    e->size = 0;
++    if (!size) return NULL;                                   /* no end: the caller scans as before */
++    if (size > e->cap) {
++        u8* n = (u8*)realloc(e->code, size);
++        if (!n) return NULL;
++        e->code = n; e->cap = size;
++    }
++    memcpy(e->code, p, size);                                 /* scan the copy: the guest may be writing p */
++    if (rsx_fp_program_size(e->code, size) != size) return NULL;
++    static const u8 every[16] = { 255,255,255,255,255,255,255,255,255,255,255,255,255,255,255,255 };
++    e->hash = rsx_fp_code_hash(e->code, size);
++    e->tex = rsx_fp_texture_units(e->code, size);
++    e->gamma = rsx_fp_texture_gamma_units(e->code, size, every);
++    e->expand = rsx_fp_texture_expand_units(e->code, size, every);
++    e->off = off; e->size = size;
++    return e;
++}
++
+ static ID3D12PipelineState* vp_get_fp_pso(int vs_idx, u32 fp_addr, u32 blend, int nrt,
+                                           DXGI_FORMAT rtfmt, u32 ctrl, u32 cmask, u32 cull,
+                                           u32 cube_mask, u32 unnorm_mask, const u32 unnorm_dim[16][3], u64 zs, const D3D12DrawRecord* dr)
+@@ -3044,13 +3096,15 @@ static ID3D12PipelineState* vp_get_fp_pso(int vs_idx, u32 fp_addr, u32 blend, in
+      * constant buffer the compiled shader is invariant under constant changes,
+      * so hashing them made the pipeline key move every draw. */
+     u32 uhash;
+-    {
++    static int consts_inline = -1;
++    if (consts_inline < 0) { const char* e = getenv("FP_CONSTBUF");
++                             consts_inline = (e && e[0] == '0') ? 1 : 0; }
++    const FPScan* const scan = consts_inline ? NULL : fp_scan(off, fpu);
++    if (scan) uhash = scan->hash;
++    else {
+         u32 usz = rsx_fp_program_size(fpu, FP_MAX_BYTES);
+         if (usz == 0) usz = 64;
+         s_perf_pso_hashbytes += (int)usz;
+-        static int consts_inline = -1;
+-        if (consts_inline < 0) { const char* e = getenv("FP_CONSTBUF");
+-                                 consts_inline = (e && e[0] == '0') ? 1 : 0; }
+         if (consts_inline) {
+             uhash = 2166136261u;
+             const u8* up = fpu;
+@@ -3078,8 +3132,8 @@ static ID3D12PipelineState* vp_get_fp_pso(int vs_idx, u32 fp_addr, u32 blend, in
+         /* Only sampled units affect code, so stale state on unused units must
+          * not multiply otherwise identical pipelines. BX2/sign precedence is
+          * owned by the shared NV40 decoder. */
+-        const u32 gu = rsx_fp_texture_gamma_units(fpu, FP_MAX_BYTES, gamma);
+-        const u32 eu = rsx_fp_texture_expand_units(fpu, FP_MAX_BYTES, expand);
++        const u32 gu = scan ? scan->gamma : rsx_fp_texture_gamma_units(fpu, FP_MAX_BYTES, gamma);
++        const u32 eu = scan ? scan->expand : rsx_fp_texture_expand_units(fpu, FP_MAX_BYTES, expand);
+         for (int i = 0; i < 16; i++) { if (!(gu & (1u << i))) gamma[i] = 0; if (!(eu & (1u << i))) expand[i] = 0; }
+     }
+     /* The guest's float depth view aliases a GPU depth attachment. Its
+@@ -3088,7 +3142,7 @@ static ID3D12PipelineState* vp_get_fp_pso(int vs_idx, u32 fp_addr, u32 blend, in
+     rsx_fp_shadow_desc shadow[16] = {0};
+     if (dr) for (int u = 0; u < 16; ++u) {
+         if (!dr->tex[u].set || (dr->tex[u].fmt & 0x9Fu) != 0x93u ||
+-            !(rsx_fp_texture_units(fpu, FP_MAX_BYTES) & (1u << u))) continue;
++            !((scan ? scan->tex : rsx_fp_texture_units(fpu, FP_MAX_BYTES)) & (1u << u))) continue;
+         rsx_fp_shadow_desc_from_texture(&shadow[u], dr->tex[u].fmt & ~1u,
+             2, dr->tex[u].cube, dr->tex[u].mips, dr->tex[u].filter,
+             dr->tex[u].addr, dr->tex[u].ctrl0);
+@@ -9501,7 +9555,7 @@ static void d3d12_draw_arrays_impl(void* ud, u32 primitive, u32 first, u32 count
+                 dr->is_clear = 0;
+                 dr->blend = s_d3d.current_rsx_state ? s_d3d.current_rsx_state->blend_enable : 1;
+                 dr->blend_key = rsx_blend_key(s_d3d.current_rsx_state, dr->blend);
+-                if (getenv("BLENDDBG")) { static u32 seen[32]; static int ns=0;
++                if (env_on("BLENDDBG", &s_env_blenddbg)) { static u32 seen[32]; static int ns=0;
+                     u32 k = (dr->blend ? 0x80000000u : 0u) | dr->blend_key;
+                     int f=0; for (int i=0;i<ns;i++) if (seen[i]==k) f=1;
+                     if (!f && ns<32) { seen[ns++]=k;

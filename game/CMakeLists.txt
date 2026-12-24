@@ -355,6 +355,19 @@ else()
 endif()
 
 # ---------------------------------------------------------------------------
+# rsx_replay: plays recorded frames through the renderer, without the game.
+# Not part of a normal build; tools/replay_bench.py builds and runs it.
+# ---------------------------------------------------------------------------
+if(WIN32)
+    add_executable(rsx_replay EXCLUDE_FROM_ALL
+        rsx_replay.c "${PS3RECOMP_DIR}/runtime/host/host_stubs.c")
+    target_include_directories(rsx_replay PRIVATE "${PS3RECOMP_DIR}/include" "${PS3RECOMP_DIR}/runtime/ppu")
+    target_compile_definitions(rsx_replay PRIVATE _CRT_SECURE_NO_WARNINGS)
+    target_link_libraries(rsx_replay PRIVATE ps3recomp_runtime dbghelp winmm ws2_32 bcrypt user32 gdi32)
+    set_target_properties(rsx_replay PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/replay")
+endif()
+
+# ---------------------------------------------------------------------------
 # Install
 # ---------------------------------------------------------------------------
 install(TARGETS ${PROJECT_NAME} RUNTIME DESTINATION bin)
