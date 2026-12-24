@@ -31,17 +31,17 @@ Size is relative effort: S, M, L, XL.
 
 | # | Item | Why | Done when | Size | State |
 |--:|---|---|---|:-:|---|
-| N1 | **Save the work** | Patches 0055-0060, the idle-worker fix, the launcher and the newest documents exist only as uncommitted files on one PC | Committed, pushed, and a fresh clone builds from it | S | To do |
-| N2 | **Shorter build** | 87.6% of the generated C++ is data decoded as code. The build takes 45-60 minutes and runs out of memory with many jobs. Every other item pays this cost | The lift stops at 016D9F00, the remaining functions match the current ones, and the game still reaches gameplay | M | Idea, untested |
-| N3 | **A full game without a crash** | It is the minimum promise. An older build had a render-thread crash after about 10 minutes that was never explained | Three full games and one 2-hour run with no crash, freeze or lost graphics device, one of the games on original disc data. A hang writes a report | M | Ten boots passed |
+| N1 | **Save the work** | Patches 0055-0060, the idle-worker fix, the launcher and the newest documents exist only as uncommitted files on one PC | Committed, pushed, and a fresh clone builds from it | S | Done 2026-12-24: pushed, and a fresh clone lifts, builds (20 minutes with 8 jobs) and reaches live plays |
+| N2 | **Shorter build** | 87.6% of the generated C++ is data decoded as code. The build takes 45-60 minutes and runs out of memory with many jobs. Every other item pays this cost | The lift stops at 016D9F00, the remaining functions match the current ones, and the game still reaches gameplay | M | Done 2026-12-24: a new lift takes 54 s and a full build 24 minutes. Plays run on it |
+| N3 | **A full game without a crash** | It is the minimum promise. An older build had a render-thread crash after about 10 minutes that was never explained | Three full games and one 2-hour run with no crash, freeze or lost graphics device, one of the games on original disc data. A hang writes a report | M | One of three: a full game on 2026-12-24, then an hour on its end menu, no crash or freeze. Crashes, freezes and a lost graphics device write reports |
 | N4 | **Saves that survive** | A season is worthless without them. Load and save calls exist in the toolkit; the delete call is missing | Save, quit, reload and delete work for settings, rosters and Dynasty | M | Untested |
-| N5 | **Stable 30 FPS** | It is the game's own rate in plays, and heavy shots miss it | Every scene at 30, slowest 1% at 27 or better, on the test PC | L | Limit works, heavy shots miss |
+| N5 | **Stable 30 FPS** | It is the game's own rate in cutscenes; plays run at 60 by the game's own choice | Every scene at 30, slowest 1% at 27 or better, on the test PC | L | Close. Plays 60, cutscenes 30. Scene cuts still stall, mostly outside the renderer: over a full game the slowest 1% of cutscene frames is 13 FPS |
 | N6 | **Correct game speed** | Clocks are right. Running, kicking, animation and AI timing are unproven | The [timing table](60fps-roadmap.md#does-more-fps-change-the-game) measured at 30 and compared with console footage or an emulator | M | Clocks only |
 | N7 | **Dynasty** | The long-term mode, and the reason saves and stability matter | Create, play a game, simulate a full season, recruit, start year two | L | Untested |
-| N8 | **Complete audio** | Commentary and crowd carry the presentation | One full game with commentary, crowd, band and music, and no gaps | M | Short samples only |
+| N8 | **Complete audio** | Commentary and crowd carry the presentation | One full game with commentary, crowd, band and music, and no gaps | M | A defect is known: in plays the sound drops out for 27 ms at a time, at worst a third of it. Patch 0068 removes about two thirds of the gaps |
 | N9 | **Finish the picture** | Crowd, exposure and night games differ from the reference; weather is unknown | Day, night, rain and snow captures reviewed, each difference fixed or explained | L | Partly done |
-| N10 | **Ordinary PCs** | Only one very fast PC has ever run it | Stable 30 on a real 6-core PC | M | Simulated on fewer cores |
-| N11 | **Setup that checks itself** | Wrong or outdated game files looked like renderer bugs before | A first-run check names the bad file. One other person builds it from the README alone | S | To do |
+| N10 | **Ordinary PCs** | Only one very fast PC has ever run it | Stable 30 on a real 6-core PC | M | Simulated on fewer cores. The game now writes a [performance log](perf-test.md) that testers can send |
+| N11 | **Setup that checks itself** | Wrong or outdated game files looked like renderer bugs before | A first-run check names the bad file. One other person builds it from the README alone | S | `check_setup.py` names the bad file. Another person's build is open |
 
 How N5 gets there, in order. The heavy shots spend about 48 ms: 11 converting vertices, 12 on other per-draw work, 15 preparing
 and recording, 10 reading commands.
@@ -57,7 +57,7 @@ If that falls short of 30 in heavy shots, W1 becomes a need.
 | # | Item | What the player gets | Needs first | Size |
 |--:|---|---|---|:-:|
 | W1 | **Graphics on several cores** (A2, A3) | The speed for 60 FPS and for older PCs. The largest and riskiest engineering item | N5 | XL |
-| W2 | **60 FPS in plays** (U2, T4) | Smoother play. Ships only if the timing table matches at 30 and 60 | N6, W1 | L |
+| W2 | **60 FPS in plays** (U2, T4) | Reached on the test PC on 2026-12-24 without changing the game, which asks for 60 itself. Left: the timing table (N6) and slower PCs (W1) | N6 | M |
 | W3 | **Settings and window modes** (B1, R1, U1) | Borderless, any window size, VSync, frame limiter, a settings file | N1 | M |
 | W4 | **16x anisotropic filtering** | A sharp field into the distance. Best result for the effort | W3 | S |
 | W5 | **1080p to 4K rendering** (R2-R4) | The largest visible improvement. The GPU already has room | W3 | L |

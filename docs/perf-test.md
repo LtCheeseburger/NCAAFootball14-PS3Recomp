@@ -8,10 +8,12 @@ Intel graphics and processors with 4 to 8 cores help the most.
 
 1. Build and start the game as the [README](../README.md#setup) says. The log is on by default.
 2. Close other heavy programs. Plug a laptop in.
-3. Choose Play Now, pick two teams and play at least one quarter. About 10 minutes is ideal.
-   A full game is better still.
-4. Quit. Open `run\perf` and take the newest `perf-<date>-<time>.txt`.
-5. Open a [performance log issue](https://github.com/LtCheeseburger/NCAAFootball14-PS3Recomp/issues/new?template=performance-log.yml)
+3. **Warm up first.** Start a Play Now game, play a few downs and quit. The first match on a new copy
+   compiles its shaders and stops for seconds at a time. Later ones do not.
+4. Start the game again. Choose Play Now, pick two teams and play at least one quarter. About
+   10 minutes is ideal. A full game is better still.
+5. Quit. Open `run\perf` and take the newest `perf-<date>-<time>.txt`.
+6. Open a [performance log issue](https://github.com/LtCheeseburger/NCAAFootball14-PS3Recomp/issues/new?template=performance-log.yml)
    and drag the file into it. Say which teams and stadium, and anything you noticed.
 
 If the game crashes or freezes, send the log anyway: it is written every 10 seconds, so it is

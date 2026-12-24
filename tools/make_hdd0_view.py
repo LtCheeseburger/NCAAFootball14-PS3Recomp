@@ -15,6 +15,8 @@ import os, shutil, sys
 SRC = sys.argv[1] if len(sys.argv) > 1 else os.environ['NCAA14_GAME']
 DST = sys.argv[2] if len(sys.argv) > 2 else os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'run', 'dev_hdd0', 'game', 'BLUS31159')
 SKIP = set()
+if not os.path.isdir(SRC):
+    sys.exit(f'There is no folder {SRC}. Set NCAA14_GAME to the installed update folder, dev_hdd0\\game\\BLUS31159.')
 DST = os.path.normpath(DST)
 WORK = DST if os.path.isdir(DST) else DST + '.part'
 linked = kept = copied = 0
