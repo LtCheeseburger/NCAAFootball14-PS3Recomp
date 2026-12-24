@@ -1,0 +1,266 @@
+diff --git a/libs/system/cellSaveData.c b/libs/system/cellSaveData.c
+index 1fb1b12..181c0d7 100644
+--- a/libs/system/cellSaveData.c
++++ b/libs/system/cellSaveData.c
+@@ -1145,11 +1145,14 @@ static void savedata_reject_log(const char* fn, const char* why, int rc)
+ #define SAVEDATA_REJECT(rc, why) \
+     do { savedata_reject_log(__func__, (why), (rc)); return (rc); } while (0)
+ 
+-static s32 savedata_fixed(int is_save, CellSaveDataSetList* setList,
+-                         CellSaveDataSetBuf* setBuf, CellSaveDataFixedCallback funcFixed,
+-                         CellSaveDataStatCallback funcStat, CellSaveDataFileCallback funcFile,
+-                         void* userdata)
++/* The fixed callback: hands the title the list of saves and takes back the
++ * directory it picked. CELL_OK with an empty `directory` means that the title
++ * ended the operation there. *userdata is updated as the callback left it. */
++static s32 savedata_fixed_pick(CellSaveDataSetList* setList, CellSaveDataSetBuf* setBuf,
++                               CellSaveDataFixedCallback funcFixed, u32* userdata,
++                               char directory[CELL_SAVEDATA_DIRNAME_SIZE])
+ {
++    directory[0] = 0;
+     if (!setList || !setBuf || !funcFixed)
+         SAVEDATA_REJECT(CELL_SAVEDATA_ERROR_PARAM, "setList/setBuf/funcFixed is NULL");
+     if (!g_ps3_guest_caller)
+@@ -1170,11 +1173,12 @@ static s32 savedata_fixed(int is_save, CellSaveDataSetList* setList,
+     if (!cb || !get || !set || (listed && !list)) {
+         free(dirs); return CELL_SAVEDATA_ERROR_INTERNAL;
+     }
+-    marshal_cbresult_init(cb, CELL_SAVEDATA_CBRESULT_OK_NEXT, (u32)(uintptr_t)userdata);
++    marshal_cbresult_init(cb, CELL_SAVEDATA_CBRESULT_OK_NEXT, *userdata);
+     vm_write32(get, count); vm_write32(get + 4, listed); vm_write32(get + 8, list);
+     if (listed) memcpy(vm_base + list, dirs, listed * 48);
+     free(dirs);
+     g_ps3_guest_caller((u32)(uintptr_t)funcFixed, cb, get, set, 0, 0, 0, 0, 0);
++    *userdata = vm_read32(cb + 16);
+     s32 result = marshal_cbresult_read_result(cb);
+     if (result == CELL_SAVEDATA_CBRESULT_OK_LAST ||
+         result == CELL_SAVEDATA_CBRESULT_OK_LAST_NOCONFIRM) return CELL_OK;
+@@ -1196,8 +1200,6 @@ static s32 savedata_fixed(int is_save, CellSaveDataSetList* setList,
+                prefix ? (const char*)(vm_base + prefix) : "", s_save_root);
+         SAVEDATA_REJECT(CELL_SAVEDATA_ERROR_CBRESULT, w);
+     }
+-    if (!funcStat)
+-        SAVEDATA_REJECT(CELL_SAVEDATA_ERROR_PARAM, "funcStat is NULL");
+     u32 selected = vm_read32(set);
+     if (!selected || vm_read32(set + 8) > 1)
+         SAVEDATA_REJECT(CELL_SAVEDATA_ERROR_PARAM, "funcFixed set no dirName, or an out-of-range option");
+@@ -1207,12 +1209,99 @@ static s32 savedata_fixed(int is_save, CellSaveDataSetList* setList,
+         strchr(name, '\\') || strcmp(name, ".") == 0 || strcmp(name, "..") == 0)
+         SAVEDATA_REJECT(CELL_SAVEDATA_ERROR_PARAM, "funcFixed set an unusable dirName");
+     /* The selected string may be inside callback scratch, reused by funcStat. */
+-    char directory[CELL_SAVEDATA_DIRNAME_SIZE];
+     memcpy(directory, name, len + 1);
+     printf("[cellSaveData] %s: proceeding with dir='%s' (%u listed)\n",
+            __func__, directory, listed);
++    return CELL_OK;
++}
++
++static s32 savedata_fixed(int is_save, CellSaveDataSetList* setList,
++                         CellSaveDataSetBuf* setBuf, CellSaveDataFixedCallback funcFixed,
++                         CellSaveDataStatCallback funcStat, CellSaveDataFileCallback funcFile,
++                         void* userdata)
++{
++    char directory[CELL_SAVEDATA_DIRNAME_SIZE];
++    u32 user = (u32)(uintptr_t)userdata;
++    s32 rc = savedata_fixed_pick(setList, setBuf, funcFixed, &user, directory);
++    if (rc != CELL_OK || !directory[0]) return rc;
++    if (!funcStat)
++        SAVEDATA_REJECT(CELL_SAVEDATA_ERROR_PARAM, "funcStat is NULL");
+     return savedata_execute(directory, is_save, setBuf, funcStat, funcFile,
+-                            (void*)(uintptr_t)vm_read32(cb + 16));
++                            (void*)(uintptr_t)user);
++}
++
++/* Take a save out of the save folder. It goes to savedata_deleted beside it
++ * rather than being erased: the PS3 asks the player before it deletes, there is
++ * no such dialog here, and this way a save deleted by mistake can be put back. */
++static s32 savedata_remove(const char* dirName)
++{
++    char from[1024], trash[1040], to[1100];
++    build_save_path(from, sizeof(from), dirName);
++    if (!dir_has_save(from)) return CELL_SAVEDATA_ERROR_NODATA;
++    snprintf(trash, sizeof(trash), "%s_deleted", s_save_root);
++    ensure_dirs(trash);
++    for (unsigned n = 0; n < 100; n++) {   /* several deletes of one name in a second */
++        snprintf(to, sizeof(to), "%s/%s.%lld-%u", trash, dirName, (long long)time(NULL), n);
++        if (dir_exists(to)) continue;
++        if (rename(from, to) == 0) {
++            printf("[cellSaveData] deleted '%s', kept as '%s'\n", dirName, to);
++            return CELL_OK;
++        }
++        break;
++    }
++    printf("[cellSaveData] cannot delete '%s'\n", from);
++    return CELL_SAVEDATA_ERROR_ACCESS_ERROR;
++}
++
++static s32 savedata_size_kb(const char* dirName)
++{
++    static const u32 max = 256;
++    char path[1024];
++    build_save_path(path, sizeof(path), dirName);
++    CellSaveDataFileStat* files = (CellSaveDataFileStat*)calloc(max, sizeof(*files));
++    if (!files) return 0;
++    u32 n = enumerate_save_files(path, files, max);
++    u64 kb = 0;
++    for (u32 i = 0; i < n && i < max; i++) kb += (files[i].st_size + 1023) / 1024;
++    free(files);
++    return (s32)kb;
++}
++
++s32 cellSaveDataFixedDelete(CellSaveDataSetList* setList, CellSaveDataSetBuf* setBuf,
++                            CellSaveDataFixedCallback funcFixed,
++                            CellSaveDataDoneCallback funcDone,
++                            u32 container, void* userdata)
++{
++    (void)container;
++    char directory[CELL_SAVEDATA_DIRNAME_SIZE];
++    u32 user = (u32)(uintptr_t)userdata;
++    printf("[cellSaveData] FixedDelete\n");
++    __atomic_add_fetch(&s_savedata_busy, 1, __ATOMIC_ACQ_REL);
++    s32 rc = savedata_fixed_pick(setList, setBuf, funcFixed, &user, directory);
++    if (rc == CELL_OK && directory[0]) {
++        s32 size = savedata_size_kb(directory);
++        rc = savedata_remove(directory);
++        /* A save that is not there is reported to the title, not as a failed call. */
++        s32 exc = rc;
++        if (rc == CELL_SAVEDATA_ERROR_NODATA) rc = CELL_OK;
++        if (funcDone) {
++            scratch_reset();
++            u32 cb = scratch_alloc(SAVEDATA_CBRESULT_SIZE);
++            u32 get = scratch_alloc(108); /* excResult, dirName[32], sizeKB, hddFreeSizeKB, reserved[64] */
++            if (cb && get) {
++                marshal_cbresult_init(cb, CELL_SAVEDATA_CBRESULT_OK_NEXT, user);
++                vm_write32(get, (u32)exc);
++                memcpy(vm_base + get + 4, directory, strlen(directory) + 1);
++                vm_write32(get + 36, (u32)size);
++                vm_write32(get + 40, 1024 * 1024);   /* as funcStat is told */
++                g_ps3_guest_caller((u32)(uintptr_t)funcDone, cb, get, 0, 0, 0, 0, 0, 0);
++                if (rc == CELL_OK && marshal_cbresult_read_result(cb) < 0)
++                    rc = CELL_SAVEDATA_ERROR_CBRESULT;
++            } else rc = CELL_SAVEDATA_ERROR_INTERNAL;
++        }
++    }
++    __atomic_sub_fetch(&s_savedata_busy, 1, __ATOMIC_ACQ_REL);
++    return rc;
+ }
+ 
+ s32 cellSaveDataFixedSave2(u32 version, CellSaveDataSetList* setList,
+diff --git a/libs/system/cellSaveData.h b/libs/system/cellSaveData.h
+index 07f0039..c6b5c5c 100644
+--- a/libs/system/cellSaveData.h
++++ b/libs/system/cellSaveData.h
+@@ -214,6 +214,7 @@ typedef struct CellSaveDataFileSet {
+ typedef struct CellSaveDataDoneGet {
+     s32  excResult;
+     char dirName[CELL_SAVEDATA_DIRNAME_SIZE];
++    s32  sizeKB;
+     s32  hddFreeSizeKB;
+     char reserved[64];
+ } CellSaveDataDoneGet;
+@@ -308,6 +309,11 @@ s32 cellSaveDataFixedLoad2(u32 version, CellSaveDataSetList* setList,
+                             CellSaveDataFileCallback funcFile,
+                             u32 container, void* userdata);
+ 
++s32 cellSaveDataFixedDelete(CellSaveDataSetList* setList, CellSaveDataSetBuf* setBuf,
++                            CellSaveDataFixedCallback funcFixed,
++                            CellSaveDataDoneCallback funcDone,
++                            u32 container, void* userdata);
++
+ s32 cellSaveDataListAutoLoad(u32 version, u32 errDialog,
+                             CellSaveDataSetList* setList, CellSaveDataSetBuf* setBuf,
+                             CellSaveDataFixedCallback funcFixed,
+diff --git a/libs/system/tests/test_savedata_fixed_delete.c b/libs/system/tests/test_savedata_fixed_delete.c
+new file mode 100644
+index 0000000..19871ca
+--- /dev/null
++++ b/libs/system/tests/test_savedata_fixed_delete.c
+@@ -0,0 +1,88 @@
++/* cellSaveDataFixedDelete: the picked save leaves the list, is kept in
++ * savedata_deleted, and the done callback gets the PS3 structure.
++ *
++ * gcc -std=gnu17 -I include libs/system/tests/test_savedata_fixed_delete.c
++ *   -ffunction-sections -Wl,--gc-sections -o test_savedata_fixed_delete
++ * Run it in an empty folder: it leaves "dt" and "dt_deleted" there. */
++#include "../cellSaveData.c"
++#undef NDEBUG
++#include <assert.h>
++uint8_t* vm_base;
++uint32_t ppu_vm_size;
++int g_resv_store_active;
++uint32_t g_ww_lo, g_ww_hi;
++void ppu_resv_break_store(uint64_t ea) { (void)ea; }
++void ps3_ww_report_inline(uint32_t a, uint64_t v, int w) { (void)a; (void)v; (void)w; }
++int spu_coh_is_reserved(uint32_t a) { (void)a; return 0; }
++void spu_coh_notify_write(uint32_t a) { (void)a; }
++void spu_lockline_lock(void) {}
++void spu_lockline_unlock(void) {}
++ps3_guest_caller_fn g_ps3_guest_caller;
++void ps3_hle_register_ctx(uint32_t n, const char* s, void (*f)(ppu_context*)) { (void)n; (void)s; (void)f; }
++
++enum { SETLIST = 0x100, SETBUF = 0x200, PREFIX = 0x300, NAME = 0x340, FIXED_CB = 0x800, DONE_CB = 0x900 };
++static unsigned fixed_calls, done_calls, listed;
++static s32 fixed_result, done_result, exc_result, size_kb;
++static char done_name[32];
++
++static void guest_callback(u32 opd, u64 cb, u64 get, u64 set, u64 a, u64 b, u64 c, u64 d, u64 e)
++{
++    (void)a; (void)b; (void)c; (void)d; (void)e;
++    assert(vm_read32(cb) == 0 && vm_read32(cb + 16) == 0xCAFE);
++    if (opd == FIXED_CB) {
++        fixed_calls++; listed = vm_read32(get + 4);
++        vm_write32(set, NAME);
++        vm_write32(cb, (u32)fixed_result);
++    } else {
++        assert(opd == DONE_CB && !set); done_calls++;
++        exc_result = (s32)vm_read32(get); size_kb = (s32)vm_read32(get + 36);
++        memcpy(done_name, vm_base + get + 4, 32);
++        for (u32 i = 44; i < 108; i++) assert(vm_base[get + i] == 0);
++        vm_write32(cb, (u32)done_result);
++    }
++}
++static void put(const char* path, size_t size)
++{
++    FILE* f = fopen(path, "wb"); assert(f);
++    for (size_t i = 0; i < size; i++) fputc(i ? 'x' : 0, f);
++    fclose(f);
++}
++static s32 del(const char* name)
++{
++    strcpy((char*)vm_base + NAME, name);
++    fixed_calls = done_calls = 0; exc_result = 1;
++    return cellSaveDataFixedDelete((void*)SETLIST, (void*)SETBUF, (void*)FIXED_CB, (void*)DONE_CB, ~0u, (void*)0xCAFE);
++}
++int main(void)
++{
++    strcpy(s_save_root, "dt");
++    ensure_dirs("dt/TEST00001"); ensure_dirs("dt/TEST00002"); ensure_dirs("dt/OTHER");
++    put("dt/TEST00001/PARAM.SFO", 8); put("dt/TEST00001/DATA", 1500);
++    put("dt/TEST00002/PARAM.SFO", 8); put("dt/OTHER/PARAM.SFO", 8);
++    vm_base = calloc(1, 0x200000); assert(vm_base);
++    assert(cellSaveData_set_scratch_region(0x100000, 0x20000) == CELL_OK);
++    strcpy((char*)vm_base + PREFIX, "TEST");
++    vm_write32(SETLIST + 8, PREFIX); vm_write32(SETBUF, 16);
++    g_ps3_guest_caller = guest_callback;
++
++    fixed_result = 1;                                     /* the title stops: nothing is deleted */
++    assert(del("TEST00001") == CELL_OK && fixed_calls == 1 && done_calls == 0 && listed == 2);
++    assert(dir_has_save("dt/TEST00001"));
++    fixed_result = -4;
++    assert(del("TEST00001") == CELL_SAVEDATA_ERROR_CBRESULT && dir_has_save("dt/TEST00001"));
++    fixed_result = 0;
++    assert(del("../OTHER") == CELL_SAVEDATA_ERROR_PARAM && del("..") == CELL_SAVEDATA_ERROR_PARAM);
++    assert(dir_has_save("dt/OTHER"));
++
++    assert(del("TEST00001") == CELL_OK && done_calls == 1 && exc_result == CELL_OK && size_kb == 2);
++    assert(!strcmp(done_name, "TEST00001") && !dir_exists("dt/TEST00001"));
++    assert(dir_has_save("dt/TEST00002") && dir_has_save("dt/OTHER"));
++    WIN32_FIND_DATAA fd; HANDLE h = FindFirstFileA("dt_deleted\\TEST00001.*", &fd);
++    assert(h != INVALID_HANDLE_VALUE); FindClose(h);      /* the save can still be put back */
++
++    assert(del("TEST00001") == CELL_OK && done_calls == 1 && exc_result == CELL_SAVEDATA_ERROR_NODATA && listed == 1);
++    done_result = -2;
++    assert(del("TEST00002") == CELL_SAVEDATA_ERROR_CBRESULT && !dir_exists("dt/TEST00002"));
++    assert(ps3_savedata_busy() == 0);
++    puts("Fixed delete checks passed");
++}

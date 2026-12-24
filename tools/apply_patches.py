@@ -49,9 +49,11 @@ def tree_state():
 
 
 series = hashlib.sha256()
-for p in PATCHES:
+prefixes = {series.hexdigest(): 0}   # hash of the first n patches -> n
+for n, p in enumerate(PATCHES, 1):
     with open(p, 'rb') as fh:
         series.update(os.path.basename(p).encode() + b'\0' + fh.read())
+    prefixes[series.hexdigest()] = n
 series = series.hexdigest()
 
 want = None
@@ -63,17 +65,22 @@ if want == [series, tree_state()]:
     sys.exit(0)
 
 
-def apply_series():
-    for p in PATCHES:
+def apply_series(patches=PATCHES):
+    for p in patches:
         r = git('apply', p)
         if r.returncode:
             return os.path.basename(p), r.stderr
     return None, None
 
 
+# Patches were only added at the end, and the tree is as the earlier ones left it: apply the new
+# ones. A reset would touch every patched header, and all lifted chunks would compile again.
+done = prefixes.get(want[0]) if want and len(want) == 2 and want[1] == tree_state() else None
+if done and apply_series(PATCHES[done:])[0] is None:
+    print(f'[patches] added {len(PATCHES) - done} patches to the {done} already applied')
 # No stamp yet (first run after this change): if every patch is already in the
 # tree, adopt it without touching files, so nothing is rebuilt needlessly.
-if want is None and all(git('apply', '--reverse', '--check', p).returncode == 0 for p in PATCHES):
+elif want is None and all(git('apply', '--reverse', '--check', p).returncode == 0 for p in PATCHES):
     print(f'[patches] already applied ({len(PATCHES)} patches)')
 else:
     dirty = git('diff', 'HEAD', '--binary').stdout
