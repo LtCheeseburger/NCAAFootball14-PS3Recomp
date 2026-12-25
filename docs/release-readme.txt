@@ -44,8 +44,14 @@ If something goes wrong
     never the .dmp file: that one holds game memory.
   - Do not send anyone game.dll or EBOOT.ELF. They contain the game.
 
-Saves are in the gamedata folder. The last 10 versions of each are kept, and
-"Older saves" in the launcher puts one back, deleted ones included.
+Saves are in your user folder, under
+Saved Games\NCAA Football 14 Recompiled. A new release, or a deleted one,
+keeps them. "Saves" in the launcher puts an older version back, deleted ones
+included, and brings saves in from RPCS3.
+
+If you played an older PerfTest-Dev release: this one makes the game again,
+once. Your saves are in the old release's gamedata folder. Press "Saves" and
+bring them in from there, before you delete the old release.
 
 Expect crashes on hardware we have not seen. Full games and a Dynasty season
 work on our PC. Road to Glory is untested.

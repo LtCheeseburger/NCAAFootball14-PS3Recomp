@@ -14,12 +14,12 @@ built on [ps3recomp](https://github.com/sp00nznet/ps3recomp) with a D3D12 backen
 
 ## Status
 
-**December 24, 2026 · [PerfTest-Dev](https://github.com/LtCheeseburger/NCAAFootball14-PS3Recomp/releases/tag/PerfTest-Dev) · Windows x64 · Patch 0071**
+**December 25, 2026 · [PerfTest-Dev](https://github.com/LtCheeseburger/NCAAFootball14-PS3Recomp/releases/tag/PerfTest-Dev) · Windows x64 · Patch 0077**
 
 > **Have a different PC? [Send a performance log](docs/perf-test.md).** The game writes one small text
 > file per run. It shows us what holds the frame rate back on your processor and graphics card.
 
-**Full games and a Dynasty season work on the test PC.** Three computer-controlled games finished
+**Full games and a Dynasty season work on the test PC.** Four computer-controlled games finished
 without a crash, two of them in one 2-hour run, with the official v1.02 executable and CFBR data. A
 Dynasty went through a whole season into its second year, and settings, rosters and Dynasties reload
 after a restart. That is one PC: expect crashes and freezes elsewhere. Road to Glory and the other
@@ -32,10 +32,10 @@ from your own copy: [how that works](docs/setup-program.md).
 | Area | Latest evidence |
 |---|---|
 | Boot and menus | Official v1.02 gets past the intro. Menus run at 60 FPS. |
-| Performance | One full game on a Ryzen 9 9900X and RTX 4070 at 1280x720: plays average 59.8 FPS (slowest 1%: 42), cutscenes 29.4 (slowest 1%: 13, stalls at scene cuts). Play stutters for about 0.8 s each time it resumes after a cutscene; the play figure leaves that out. **No other PC has been measured.** |
-| Saves | The last 10 versions of each save are kept. **Saves** in the launcher puts one back, deleted ones included (newer than the PerfTest-Dev release). |
+| Performance | One full game on a Ryzen 9 9900X and RTX 4070 at 1280x720: plays average 59.8 FPS (slowest 1%: 45), cutscenes 29.9 (slowest 1%: 20, short stalls at scene cuts). **No other PC has been measured.** |
+| Saves | The last 10 versions of each save are kept. **Saves** in the launcher puts one back, deleted ones included. |
 | Gameplay | The game and play clocks keep real time. Kicks, movement and animation speed are not compared with a console yet. |
-| Sound | Sound plays, but still drops out for 27 ms at a time during plays. Patch 0068 removes about two thirds of these gaps. |
+| Sound | No gaps in a full game on the test PC, once it has loaded. Slower PCs are not measured. |
 | Field, players, score bar | Patches 0047 to 0050 fixed the turf, pink shoulders, torn sleeves and the score bar. |
 | Stadium | Glare, haze and night lighting still need comparison against an independent reference. Crowd and exposure differ slightly from the RPCS3 replay. |
 | Crashes and freezes | Each writes a report to `run\reports`. Its `.dmp` file holds game memory: do not post it. |

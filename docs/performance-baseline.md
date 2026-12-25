@@ -232,3 +232,32 @@ whistle: 38.1 minutes and 106,573 frames, no crash. The disc's graphics archive 
 | 30 FPS scenes (cutscenes) | 29,160 | 29.4 FPS | 13.0 FPS | 1,453 | 52 | 383 ms |
 
 The two kinds are told apart by the median of the 31 frames around each one. The most draws in a frame were 2,931.
+
+## A full game, 2026-12-25
+
+Patches 0001-0077, 1280x720, computer against computer, Tennessee at Alabama, from the opening scenes to the final
+whistle: 46.4 minutes and 138,610 frames, no crash. The program is the one of the release,
+with a `game.dll` that the release's own setup made. Same counting as above, but other teams and another course of the game.
+
+| | Frames | Average | Slowest 1% | Over 38 ms | Over 100 ms | Worst |
+|---|--:|--:|--:|--:|--:|--:|
+| 60 FPS scenes (plays) | 110,769 | 59.8 FPS | 45.1 FPS | 14 | 1 | 115 ms |
+| 30 FPS scenes (cutscenes) | 27,841 | 29.9 FPS | 19.6 FPS | 300 | 9 | 135 ms |
+
+Another game the same day, stopped after 43 minutes of play, gave 46.6 and 19.5 FPS for the slowest 1%.
+
+- **Sound:** no block came late after loading.
+- **Processor:** 4.8 cores busy on average, against 5.9 the day before.
+
+### What changed
+
+Computer against computer, 440 to 480 s each, frames after flip 6,000. One run each unless noted, so small differences mean nothing.
+
+| Build | Over 50 ms | Over 100 ms | Worst | Slowest 1% |
+|---|--:|--:|--:|--:|
+| No reflection rebuilds after cutscenes, native SPU maths | 28 | 13 | 321 ms | 19.8 FPS |
+| and one lookout per job queue, vector maths with FMA (three runs) | 23, 31, 9 | 4, 6, 1 | 141, 202, 108 ms | 23.4, 22.0, 25.7 FPS |
+| and waiting threads give their core back after 3 ms (three runs) | 8, 13, 5 | 1, 1, 1 | 103, 132, 102 ms | 26.3, 25.2, 26.9 FPS |
+
+A profile of the stalls that are left shows no single cause. About a quarter of the time is threads waiting for each other, the rest is ordinary
+game code.
