@@ -259,4 +259,12 @@ those two names nothing changes. Upstream candidate: yes.
 written to `<save root>_new/<name>` and takes the old one's place when it is complete; an error the title reports halfway
 leaves the old save alone. The save it replaces moves to `<save root>_backup/<name>.<time>-<n>`, and
 `PS3_SAVEDATA_BACKUPS=<count>` says how many of those stay (unset: none). `tools/run_game.bat` sets 10, and the launcher's
-**Older saves** puts one back. Test: `test_savedata_staged.c`. Upstream candidate: yes.
+The launcher's **Saves** screen puts one back. Test: `test_savedata_staged.c`. Upstream candidate: yes.
+
+## Copies back to memory are read ahead (patch 0072)
+
+`rsx_d3d12_backend.c`. A title that copies a rendered surface to main memory level by level made us wait for the graphics
+card once per level. The first copy now fetches the surface's whole mip chain in one wait, and the later levels are
+served from it unless something was drawn over them. `RSX_GUEST_READ_AHEAD=0` turns it off, `RSX_GUEST_READ_DBG=1` logs
+every copy. Four of five waits are gone, but NCAA 14's reflection rebuild did not get shorter from this alone. Upstream
+candidate: yes.

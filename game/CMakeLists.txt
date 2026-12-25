@@ -196,6 +196,7 @@ add_executable(${PROJECT_NAME}
     spu_idle.c          # idle SPU job workers sleep (hooked in by tools/spu_hotfix.py)
     crash_report.cpp    # crash, freeze and lost graphics device reports (run/reports)
     perf_log.cpp        # performance log for other hardware (run/perf, docs/perf-test.md)
+    reflections.cpp     # no reflection rebuilds that would draw the same picture again
     ncaa_debug.c        # NCAA14 watchdog helpers (separate TU: header clash with ppu_recomp.h)
     ${PS3RECOMP_SCAFFOLD}
     ${HLE_NID_TABLE}

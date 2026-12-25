@@ -249,6 +249,8 @@ int ncaa_vt_guard(void* vctx, uint32_t site)
  * drift. After a long stall the missed ticks are dropped. */
 static volatile LONG g_vblanks = 0;
 
+extern "C" void ncaa_reflections_tick(void);   /* game/reflections.cpp */
+
 static DWORD WINAPI vblank_clock(LPVOID)
 {
     SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL);
@@ -274,6 +276,7 @@ static DWORD WINAPI vblank_clock(LPVOID)
             Sleep(1);
         }
         if (now.QuadPart - deadline(n) > f.QuadPart / 4) { t0 = now; n = 0; }   /* far behind: start over */
+        ncaa_reflections_tick();
         cellGcmTickVBlank();
         InterlockedIncrement(&g_vblanks);
     }

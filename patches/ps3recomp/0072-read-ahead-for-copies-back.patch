@@ -1,0 +1,217 @@
+diff --git a/libs/video/rsx_d3d12_backend.c b/libs/video/rsx_d3d12_backend.c
+index 451fe72a..d79a7784 100644
+--- a/libs/video/rsx_d3d12_backend.c
++++ b/libs/video/rsx_d3d12_backend.c
+@@ -10318,12 +10318,110 @@ static void d3d12_flush_if_full(u32 count)
+     s_d3d.vp_ib_offset = 0;
+ }
+ /* NV3089 local-to-main transfers feed EA's SPU texture encoder. Host-rendered
+- * pixels must reach guest RAM before the FIFO publishes its completion label. */
++ * pixels must reach guest RAM before the FIFO publishes its completion label.
++ *
++ * A title reads a mip chain back one level at a time and waits for each: NCAA 14
++ * renders its stadium reflections anew after every cutscene, one cube face per
++ * frame, and read 5 to 7 levels of it back every frame. Each read made a buffer
++ * and waited for the GPU twice. Now the read that has to flush pending draws (the
++ * leader) also copies every rectangle that followed it the last time, so the
++ * whole chain costs one wait. A copy made ahead is used only while its target has
++ * not been written since. RSX_GUEST_READ_AHEAD=0 copies one rectangle at a time;
++ * RSX_GUEST_READ_DBG=1 logs every read. */
++#define GR_MAX 32
++typedef struct { u32 raw, pitch, w, h; } GRKey;
++typedef struct { GRKey k; ID3D12Resource* res; u64 seq; u64 at; u32 row; } GRCopy;
++typedef struct { GRKey k[GR_MAX]; u32 n, asked; } GRChain;   /* k[0] is the leader; asked: bit per k */
++static struct {
++    ID3D12CommandAllocator* alloc; ID3D12GraphicsCommandList* list;
++    ID3D12Resource* buf; u64 size; const u8* map;
++    GRCopy copy[GR_MAX]; u32 n;
++    GRChain chain[8]; u32 next, flip; GRChain* cur;
++} s_gr;
++
++static int gr_same(const GRKey* a, const GRKey* b) { return memcmp(a, b, sizeof *a) == 0; }
++
++/* Copies every listed rectangle in one submission and waits for it. */
++static int gr_fetch(const GRKey* k, u32 n)
++{
++    u64 need = 0;
++    s_gr.n = 0;
++    for (u32 i = 0; i < n; i++) {
++        u32 x, y;
++        const int slot = rt_holding(k[i].raw, k[i].pitch, k[i].w, k[i].h, &x, &y);
++        if (slot < 0) { if (!i) return 0; continue; }
++        GRCopy* c = &s_gr.copy[s_gr.n++];
++        c->k = k[i]; c->res = s_d3d.off_rt[slot].res; c->seq = s_rt_wseq[slot];
++        c->row = (k[i].w * 4u + 255u) & ~255u;
++        c->at = need;
++        need = (need + (u64)c->row * k[i].h + 511u) & ~511ull;
++    }
++    if (!s_gr.list) {
++        if (FAILED(s_d3d.device->lpVtbl->CreateCommandAllocator(s_d3d.device, D3D12_COMMAND_LIST_TYPE_DIRECT,
++                &IID_ID3D12CommandAllocator, (void**)&s_gr.alloc))) { s_gr.n = 0; return 0; }
++        if (FAILED(s_d3d.device->lpVtbl->CreateCommandList(s_d3d.device, 0, D3D12_COMMAND_LIST_TYPE_DIRECT,
++                s_gr.alloc, NULL, &IID_ID3D12GraphicsCommandList, (void**)&s_gr.list))) {
++            s_gr.alloc->lpVtbl->Release(s_gr.alloc); s_gr.alloc = NULL; s_gr.n = 0; return 0;
++        }
++        s_gr.list->lpVtbl->Close(s_gr.list);
++    }
++    if (need > s_gr.size) {          /* never in flight here: every fetch waits */
++        if (s_gr.buf) s_gr.buf->lpVtbl->Release(s_gr.buf);
++        s_gr.buf = NULL; s_gr.map = NULL; s_gr.size = 0;
++        D3D12_HEAP_PROPERTIES hp = {0}; hp.Type = D3D12_HEAP_TYPE_READBACK;
++        D3D12_RESOURCE_DESC rd = {0}; rd.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
++        rd.Width = need; rd.Height = 1; rd.DepthOrArraySize = 1;
++        rd.MipLevels = 1; rd.SampleDesc.Count = 1; rd.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
++        if (FAILED(s_d3d.device->lpVtbl->CreateCommittedResource(s_d3d.device, &hp,
++            D3D12_HEAP_FLAG_NONE, &rd, D3D12_RESOURCE_STATE_COPY_DEST, NULL,
++            &IID_ID3D12Resource, (void**)&s_gr.buf))) { s_gr.buf = NULL; s_gr.n = 0; return 0; }
++        if (FAILED(s_gr.buf->lpVtbl->Map(s_gr.buf, 0, NULL, (void**)&s_gr.map)) || !s_gr.map) {
++            s_gr.buf->lpVtbl->Release(s_gr.buf); s_gr.buf = NULL; s_gr.map = NULL; s_gr.n = 0; return 0;
++        }
++        s_gr.size = need;
++    }
++    s_gr.alloc->lpVtbl->Reset(s_gr.alloc);
++    s_gr.list->lpVtbl->Reset(s_gr.list, s_gr.alloc, NULL);
++    for (u32 i = 0; i < s_gr.n; i++) {
++        const GRCopy* c = &s_gr.copy[i];
++        u32 x, y;
++        OffRT* r = &s_d3d.off_rt[rt_holding(c->k.raw, c->k.pitch, c->k.w, c->k.h, &x, &y)];
++        D3D12_RESOURCE_BARRIER b = {0}; b.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
++        b.Transition.pResource = r->res; b.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
++        b.Transition.StateBefore = r->st; b.Transition.StateAfter = D3D12_RESOURCE_STATE_COPY_SOURCE;
++        if (r->st != D3D12_RESOURCE_STATE_COPY_SOURCE) s_gr.list->lpVtbl->ResourceBarrier(s_gr.list, 1, &b);
++        D3D12_TEXTURE_COPY_LOCATION dst = {0}, src = {0};
++        dst.pResource = s_gr.buf; dst.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
++        dst.PlacedFootprint.Offset = c->at;
++        dst.PlacedFootprint.Footprint.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
++        dst.PlacedFootprint.Footprint.Width = c->k.w; dst.PlacedFootprint.Footprint.Height = c->k.h;
++        dst.PlacedFootprint.Footprint.Depth = 1; dst.PlacedFootprint.Footprint.RowPitch = c->row;
++        src.pResource = r->res; src.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
++        D3D12_BOX box = {x, y, 0, x + c->k.w, y + c->k.h, 1};
++        s_gr.list->lpVtbl->CopyTextureRegion(s_gr.list, &dst, 0, 0, 0, &src, &box);
++        if (r->st != D3D12_RESOURCE_STATE_COPY_SOURCE) {
++            b.Transition.StateBefore = D3D12_RESOURCE_STATE_COPY_SOURCE; b.Transition.StateAfter = r->st;
++            s_gr.list->lpVtbl->ResourceBarrier(s_gr.list, 1, &b);
++        }
++    }
++    s_gr.list->lpVtbl->Close(s_gr.list);
++    ID3D12CommandList* lists[] = {(ID3D12CommandList*)s_gr.list};
++    s_d3d.cmd_queue->lpVtbl->ExecuteCommandLists(s_d3d.cmd_queue, 1, lists);
++    wait_for_gpu();
++    return 1;
++}
++
+ void rsx_d3d12_guest_read(u32 raw, u32 guest_pitch, u32 w, u32 h)
+ {
+-    static int enabled = -1;
+-    if (enabled < 0) { const char* e = getenv("RSX_GUEST_READBACK"); enabled = e ? atoi(e) : 1; }
++    static int enabled = -1, ahead, dbg;
++    if (enabled < 0) {
++        const char* e = getenv("RSX_GUEST_READ_AHEAD"); ahead = !(e && e[0] == '0');
++        dbg = getenv("RSX_GUEST_READ_DBG") != NULL;
++        e = getenv("RSX_GUEST_READBACK"); enabled = e ? atoi(e) : 1;
++    }
+     if (!enabled || !s_d3d.initialized || !guest_pitch || !w || !h) return;
++    const double t0 = dbg ? perf_now() : 0;
++    const GRKey key = {raw, guest_pitch, w, h};
+     int pending = 0;
+     for (u32 i = 0; i < s_d3d.draw_count; i++) {
+         const D3D12DrawRecord* dr = &s_d3d.draws[i];
+@@ -10341,58 +10439,49 @@ void rsx_d3d12_guest_read(u32 raw, u32 guest_pitch, u32 w, u32 h)
+         return;
+     }
+     OffRT* r = &s_d3d.off_rt[slot];
+-    const u32 row_pitch = (w * 4u + 255u) & ~255u;
+-    D3D12_HEAP_PROPERTIES hp = {0}; hp.Type = D3D12_HEAP_TYPE_READBACK;
+-    D3D12_RESOURCE_DESC rd = {0}; rd.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+-    rd.Width = (u64)row_pitch * h; rd.Height = 1; rd.DepthOrArraySize = 1;
+-    rd.MipLevels = 1; rd.SampleDesc.Count = 1; rd.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+-    ID3D12Resource* rb = NULL;
+-    if (FAILED(s_d3d.device->lpVtbl->CreateCommittedResource(s_d3d.device, &hp,
+-        D3D12_HEAP_FLAG_NONE, &rd, D3D12_RESOURCE_STATE_COPY_DEST, NULL,
+-        &IID_ID3D12Resource, (void**)&rb))) return;
+-    wait_for_gpu();
+-    const u32 fi = s_d3d.frame_index;
+-    s_d3d.cmd_allocators[fi]->lpVtbl->Reset(s_d3d.cmd_allocators[fi]);
+-    s_d3d.cmd_list->lpVtbl->Reset(s_d3d.cmd_list, s_d3d.cmd_allocators[fi], NULL);
+-    D3D12_RESOURCE_BARRIER b = {0}; b.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+-    b.Transition.pResource = r->res; b.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+-    b.Transition.StateBefore = r->st; b.Transition.StateAfter = D3D12_RESOURCE_STATE_COPY_SOURCE;
+-    if (r->st != D3D12_RESOURCE_STATE_COPY_SOURCE) s_d3d.cmd_list->lpVtbl->ResourceBarrier(s_d3d.cmd_list, 1, &b);
+-    D3D12_TEXTURE_COPY_LOCATION dst = {0}, src = {0};
+-    dst.pResource = rb; dst.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+-    dst.PlacedFootprint.Footprint.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+-    dst.PlacedFootprint.Footprint.Width = w; dst.PlacedFootprint.Footprint.Height = h;
+-    dst.PlacedFootprint.Footprint.Depth = 1; dst.PlacedFootprint.Footprint.RowPitch = row_pitch;
+-    src.pResource = r->res; src.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+-    D3D12_BOX box = {x, y, 0, x + w, y + h, 1};
+-    s_d3d.cmd_list->lpVtbl->CopyTextureRegion(s_d3d.cmd_list, &dst, 0, 0, 0, &src, &box);
+-    if (r->st != D3D12_RESOURCE_STATE_COPY_SOURCE) {
+-        b.Transition.StateBefore = D3D12_RESOURCE_STATE_COPY_SOURCE; b.Transition.StateAfter = r->st;
+-        s_d3d.cmd_list->lpVtbl->ResourceBarrier(s_d3d.cmd_list, 1, &b);
++    const GRCopy* c = NULL;
++    if (!pending)
++        for (u32 i = 0; i < s_gr.n && !c; i++)
++            if (gr_same(&s_gr.copy[i].k, &key) && s_gr.copy[i].res == r->res && s_gr.copy[i].seq == s_rt_wseq[slot])
++                c = &s_gr.copy[i];
++    const int had = c != NULL;
++    if (pending && ahead) {
++        GRChain* t = NULL;
++        for (int i = 0; i < 8 && !t; i++) if (s_gr.chain[i].n && gr_same(&s_gr.chain[i].k[0], &key)) t = &s_gr.chain[i];
++        if (!t) { t = &s_gr.chain[s_gr.next++ & 7u]; t->k[0] = key; t->n = 1; }
++        u32 n = 1;                    /* keep what was asked for the last time */
++        for (u32 i = 1; i < t->n; i++) if (t->asked >> i & 1u) t->k[n++] = t->k[i];
++        t->n = n; t->asked = 0;
++        s_gr.cur = t; s_gr.flip = cellGcm_flip_request_count();
++        if (!gr_fetch(t->k, t->n)) return;
++        c = &s_gr.copy[0];
++    } else {
++        if (s_gr.cur && s_gr.flip == cellGcm_flip_request_count()) {
++            GRChain* t = s_gr.cur; u32 i = 1;
++            while (i < t->n && !gr_same(&t->k[i], &key)) i++;
++            if (i == t->n && i < GR_MAX) t->k[t->n++] = key;
++            if (i < t->n) t->asked |= 1u << i;
++        }
++        if (!c) { if (!gr_fetch(&key, 1)) return; c = &s_gr.copy[0]; }
+     }
+-    s_d3d.cmd_list->lpVtbl->Close(s_d3d.cmd_list);
+-    ID3D12CommandList* lists[] = {(ID3D12CommandList*)s_d3d.cmd_list};
+-    s_d3d.cmd_queue->lpVtbl->ExecuteCommandLists(s_d3d.cmd_queue, 1, lists);
+-    wait_for_gpu();
+-    void* mapped = NULL; D3D12_RANGE read_range = {0, (SIZE_T)row_pitch * h};
+-    if (SUCCEEDED(rb->lpVtbl->Map(rb, 0, &read_range, &mapped)) && mapped) {
+-        extern u8* vm_base;
+-        u32 nonzero = 0;
+-        for (u32 yy = 0; yy < h; yy++) {
+-            const u8* source = (const u8*)mapped + (u64)yy * row_pitch;
+-            u8* target = vm_base + 0xC0000000u + raw + (u64)yy * guest_pitch;
+-            for (u32 xx = 0; xx < w; xx++) {
+-                const u8* q = source + xx * 4u; u8* d = target + xx * 4u;
+-                d[0] = q[3]; d[1] = q[0]; d[2] = q[1]; d[3] = q[2]; /* guest ARGB */
+-                nonzero += (q[0] | q[1] | q[2]) != 0;
+-            }
++    extern u8* vm_base;
++    u32 nonzero = 0;
++    for (u32 yy = 0; yy < h; yy++) {
++        const u8* source = s_gr.map + c->at + (u64)yy * c->row;
++        u8* target = vm_base + 0xC0000000u + raw + (u64)yy * guest_pitch;
++        for (u32 xx = 0; xx < w; xx++) {
++            u32 v; memcpy(&v, source + xx * 4u, 4);
++            nonzero += (v & 0xFFFFFFu) != 0;
++            v = (v << 8) | (v >> 24);                        /* RGBA to guest ARGB */
++            memcpy(target + xx * 4u, &v, 4);
+         }
+-        static int logs; if (PS3_LOG_FIRST(logs, 128))
+-            fprintf(stderr, "[GUESTREAD] RT=%08X off=%08X %ux%u pitch=%u rgb_nonzero=%u/%u\n", r->off,raw,w,h,guest_pitch,nonzero,w*h);
+-        D3D12_RANGE written = {0, 0}; rb->lpVtbl->Unmap(rb, 0, &written);
+-        r->gsnap_ok = 0;   /* our own write: not a texture upload (rt_alias_reject) */
+     }
+-    rb->lpVtbl->Release(rb);
++    r->gsnap_ok = 0;   /* our own write: not a texture upload (rt_alias_reject) */
++    static int logs; if (PS3_LOG_FIRST(logs, 128))
++        fprintf(stderr, "[GUESTREAD] RT=%08X off=%08X %ux%u pitch=%u rgb_nonzero=%u/%u\n", r->off,raw,w,h,guest_pitch,nonzero,w*h);
++    if (dbg) { const double t1 = perf_now();
++        fprintf(stderr, "[GUESTREAD-DBG] t=%.3f flip=%u off=%08X %ux%u pending=%d ahead=%d of %u total=%.3f ms\n",
++                t1 * 1e3, cellGcm_flip_request_count(), raw, w, h, pending, had, s_gr.n, (t1 - t0) * 1e3); }
+ }
+ 
+ /* RSX_CAP_RRC: guest bytes of a render target an earlier frame drew, for the
