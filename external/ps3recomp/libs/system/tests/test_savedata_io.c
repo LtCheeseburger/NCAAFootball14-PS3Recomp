@@ -93,6 +93,7 @@ int main(void)
     assert(unlink(path) == 0);
     snprintf(path, sizeof(path), "%s/TEST00000/ICON0.PNG", root); assert(unlink(path) == 0);
     snprintf(path, sizeof(path), "%s/TEST00000/PARAM.SFO", root); assert(unlink(path) == 0);
+    snprintf(path, sizeof(path), "%s/TEST00000/PARAM.PFD", root); assert(unlink(path) == 0);
     snprintf(path, sizeof(path), "%s/TEST00000", root); assert(rmdir(path) == 0);
     assert(rmdir(root) == 0); free(vm_base);
     puts("Save/load round trip, callback userdata, metadata, and byte-count checks passed");

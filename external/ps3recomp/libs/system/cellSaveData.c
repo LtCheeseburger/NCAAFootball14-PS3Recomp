@@ -43,6 +43,7 @@
 #  include <unistd.h>
 #  include <dirent.h>
 #  include <sys/types.h>
+#  include <sys/statvfs.h>
 #  define HOST_MKDIR(p) mkdir(p, 0755)
 #  define HOST_STAT     stat
 #  define HOST_STAT_T   struct stat
@@ -58,6 +59,8 @@ static char s_save_root[1024] = "./gamedata/dev_hdd0/home/00000001/savedata";
  * the player's saves in one fixed place (e.g. ~/Library/Application Support/...)
  * no matter which directory the game was launched from. */
 static void recover_saves(void);
+static void repair_saves(void);
+static s32 free_size_kb(void);
 
 static void adopt_gamedata_root(void)
 {
@@ -68,6 +71,7 @@ static void adopt_gamedata_root(void)
     if (env && *env)
         snprintf(s_save_root, sizeof(s_save_root), "%s/dev_hdd0/home/00000001/savedata", env);
     recover_saves();
+    repair_saves();
 }
 
 /* Ensure directory (and parents) exist */
@@ -757,9 +761,9 @@ static s32 process_file_op(const char* save_path, CellSaveDataFileSet* set)
 
 /* Write PARAM.SFO as a real binary PSF (layout in ps3_psf.h). The old simplified text file was not a
  * PSF, so RPCS3 and a PS3 rejected the save. */
-static void write_param_sfo(const char* save_path, const CellSaveDataSystemFileParam* param)
+static int write_param_sfo(const char* save_path, const CellSaveDataSystemFileParam* param)
 {
-    if (!param) return;
+    if (!param) return 0;
 
     char sfo_path[1024];
     snprintf(sfo_path, sizeof(sfo_path), "%s/PARAM.SFO", save_path);
@@ -784,12 +788,12 @@ static void write_param_sfo(const char* save_path, const CellSaveDataSystemFileP
 
     uint8_t buf[4096];
     size_t n = ps3_psf_build(buf, sizeof buf, dir, title, sub, detail, param->attribute, lp);
-    if (!n) return;
+    if (!n) return 0;
 
     FILE* fp = fopen(sfo_path, "wb");
-    if (!fp) return;
-    fwrite(buf, 1, n, fp);
-    fclose(fp);
+    if (!fp) return 0;
+    const int ok = fwrite(buf, 1, n, fp) == n;
+    return fclose(fp) == 0 && ok;
 }
 
 /* Read PARAM.SFO: a binary PSF, or the old simplified text file that earlier builds wrote (existing saves keep
@@ -898,7 +902,15 @@ static u32 list_saves(u32 setList_ea, CellSaveDataDirList* out, u32 max)
  * one only when it is complete, so a crash, a power cut or an error of the
  * title halfway leaves the old save as it was. The save it replaces moves to
  * <save root>_backup/<name>.<time>-<n>; PS3_SAVEDATA_BACKUPS=<count> says how
- * many of those to keep of each save (unset: none).
+ * many of those to keep of each save (unset: none), and PS3_SAVEDATA_DAYS=<days>
+ * keeps the last one of each day as well, for that many days with a save: a title
+ * that saves by itself fills any count within minutes.
+ *
+ * A finished save records the CRC and size of its files in PARAM.PFD. The first
+ * use of the save folder checks every save against that. A damaged one (a file
+ * is gone, or changed without being written) goes to <save root>_deleted and the
+ * newest good backup takes its place. A file written later than PARAM.PFD was
+ * edited on purpose, by a roster editor for example, and is left alone.
  * -----------------------------------------------------------------------*/
 typedef char save_name[64];
 
@@ -990,6 +1002,97 @@ static int sync_save(const char* path)
     return ok;
 }
 
+static u32 file_crc(const char* path, u64* size)
+{
+    static u32 table[256];
+    if (!table[1])
+        for (u32 i = 0; i < 256; i++) {
+            u32 c = i;
+            for (int k = 0; k < 8; k++) c = (c >> 1) ^ (0xEDB88320u & (0u - (c & 1u)));
+            table[i] = c;
+        }
+    u32 crc = ~0u;
+    *size = 0;
+    FILE* fp = fopen(path, "rb");
+    u8* buf = (u8*)malloc(1 << 18);
+    size_t got;
+    while (fp && buf && (got = fread(buf, 1, 1 << 18, fp)) > 0) {
+        for (size_t i = 0; i < got; i++) crc = (crc >> 8) ^ table[(crc ^ buf[i]) & 255u];
+        *size += got;
+    }
+    free(buf);
+    if (fp) fclose(fp);
+    return ~crc;
+}
+
+/* Ends PARAM.PFD with "#<crc> <size> <file>" for every other file. */
+static int write_sums(const char* path)
+{
+    char pfd[1024], file[1100], line[64];
+    char* text = (char*)calloc(1, 1 << 15);
+    save_name* names = (save_name*)calloc(SAVE_FILES_MAX, sizeof(save_name));
+    int ok = text && names;
+    size_t used = 0;
+    pfd_path(path, pfd, sizeof(pfd));
+    FILE* fp = ok ? fopen(pfd, "rb") : NULL;
+    while (fp && fgets(line, sizeof(line), fp))
+        if (line[0] != '#' && used + sizeof(line) < (1 << 14)) used += (size_t)sprintf(text + used, "%s", line);
+    if (fp) fclose(fp);
+    const u32 n = ok ? list_names(path, "", 0, names, SAVE_FILES_MAX) : 0;
+    for (u32 i = 0; i < n && i < SAVE_FILES_MAX; i++) {
+        if (!strcmp(names[i], "PARAM.PFD") || used + 128 > (1 << 15)) continue;
+        u64 size;
+        snprintf(file, sizeof(file), "%s/%s", path, names[i]);
+        const u32 crc = file_crc(file, &size);
+        used += (size_t)sprintf(text + used, "#%08X %llu %s\n", crc, (unsigned long long)size, names[i]);
+    }
+    fp = ok ? fopen(pfd, "wb") : NULL;
+    ok = fp && fwrite(text, 1, used, fp) == used;
+    if (fp && fclose(fp) != 0) ok = 0;
+    free(text); free(names);
+    return ok;
+}
+
+static int save_damaged(const char* path)
+{
+    char pfd[1024], file[1100], line[128], name[64];
+    HOST_STAT_T made, st;
+    snprintf(file, sizeof(file), "%s/PARAM.SFO", path);
+    FILE* fp = fopen(file, "rb");
+    const int first = fp ? fgetc(fp) : EOF, second = fp ? fgetc(fp) : EOF;
+    if (fp) fclose(fp);
+    if (first == EOF || (first == 0 && second != 'P')) return 1;   /* no save, or zeros where its PSF was */
+    pfd_path(path, pfd, sizeof(pfd));
+    if (HOST_STAT(pfd, &made) != 0 || !(fp = fopen(pfd, "rb"))) return 0;
+    int bad = 0;
+    while (!bad && fgets(line, sizeof(line), fp)) {
+        unsigned crc; unsigned long long want; u64 size;
+        if (sscanf(line, "#%8x %llu %63s", &crc, &want, name) != 3) continue;
+        snprintf(file, sizeof(file), "%s/%s", path, name);
+        if (HOST_STAT(file, &st) != 0) bad = 1;
+        else if ((s64)st.st_mtime <= (s64)made.st_mtime + 2) bad = file_crc(file, &size) != crc || size != want;
+    }
+    fclose(fp);
+    return bad;
+}
+
+/* The CELL_SAVEDATA structures hold it in an s32: a gigabyte is plenty to say. */
+static s32 free_size_kb(void)
+{
+    u64 kb = 1024 * 1024;
+    adopt_gamedata_root();
+    ensure_dirs(s_save_root);
+#ifdef _WIN32
+    ULARGE_INTEGER left;
+    if (GetDiskFreeSpaceExA(s_save_root, &left, NULL, NULL) && left.QuadPart / 1024 < kb) kb = left.QuadPart / 1024;
+#else
+    struct statvfs vfs;
+    if (statvfs(s_save_root, &vfs) == 0 && (u64)vfs.f_bavail * vfs.f_frsize / 1024 < kb)
+        kb = (u64)vfs.f_bavail * vfs.f_frsize / 1024;
+#endif
+    return (s32)kb;
+}
+
 /* Erases one folder of ours: a staged save, or a backup past its number. */
 static void erase_save(const char* path)
 {
@@ -1043,30 +1146,57 @@ static int kept_save_path(char* out, size_t size, const char* suffix, const char
     return !dir_exists(out);
 }
 
-static void prune_backups(const char* dirName)
+typedef struct { long long t; unsigned n; long day; } kept_save;
+
+static int kept_newest_first(const void* a, const void* b)
+{
+    const kept_save *x = (const kept_save*)a, *y = (const kept_save*)b;
+    return x->t != y->t ? (x->t < y->t ? 1 : -1) : (x->n < y->n) - (x->n > y->n);
+}
+
+/* The backups of one save, newest first. The caller frees *out. */
+static u32 list_backups(const char* dirName, kept_save** out)
 {
     enum { MAX = 1024 };
-    const char* env = getenv("PS3_SAVEDATA_BACKUPS");
-    const long keep = env ? strtol(env, NULL, 10) : 0;
-    char root[1040], prefix[64], path[1200];
+    char root[1040], prefix[64];
+    u32 found = 0;
     snprintf(root, sizeof(root), "%s_backup", s_save_root);
     snprintf(prefix, sizeof(prefix), "%s.", dirName);
     save_name* names = (save_name*)calloc(MAX, sizeof(save_name));
-    u32 count = names ? list_names(root, prefix, 1, names, MAX) : 0;
-    if (count > MAX) count = MAX;
-    for (long left = (long)count; left > (keep > 0 ? keep : 0); left--) {
-        long long best = 0; unsigned best_n = 0; int at = -1;
-        for (u32 i = 0; i < count; i++) {
-            long long t; unsigned n;
-            if (!names[i][0] || sscanf(names[i] + strlen(prefix), "%lld-%u", &t, &n) != 2) continue;
-            if (at < 0 || t < best || (t == best && n < best_n)) { at = (int)i; best = t; best_n = n; }
-        }
-        if (at < 0) break;   /* what is left has no name of ours */
-        snprintf(path, sizeof(path), "%s/%s", root, names[at]);
-        erase_save(path);
-        names[at][0] = 0;
+    kept_save* kept = (kept_save*)calloc(MAX, sizeof(kept_save));
+    const u32 count = names && kept ? list_names(root, prefix, 1, names, MAX) : 0;
+    for (u32 i = 0; i < count && i < MAX; i++) {
+        long long t; unsigned n; char tail;
+        if (sscanf(names[i] + strlen(prefix), "%lld-%u%c", &t, &n, &tail) != 2) continue;   /* not ours */
+        const time_t when = (time_t)t;
+        const struct tm* d = localtime(&when);
+        kept[found].t = t; kept[found].n = n;
+        kept[found++].day = d ? d->tm_year * 366L + d->tm_yday : 0;
     }
     free(names);
+    if (found) qsort(kept, found, sizeof(*kept), kept_newest_first);
+    *out = kept;
+    return found;
+}
+
+static void prune_backups(const char* dirName)
+{
+    const char* env = getenv("PS3_SAVEDATA_BACKUPS");
+    const long keep = env ? strtol(env, NULL, 10) : 0;
+    env = getenv("PS3_SAVEDATA_DAYS");
+    const long days = env ? strtol(env, NULL, 10) : 0;
+    kept_save* kept;
+    const u32 count = list_backups(dirName, &kept);
+    long day = -1, seen = 0;
+    for (u32 i = 0; i < count; i++) {
+        const int last_of_day = kept[i].day != day;
+        if (last_of_day) { day = kept[i].day; seen++; }
+        if ((long)i < keep || (last_of_day && seen <= days)) continue;
+        char path[1200];
+        snprintf(path, sizeof(path), "%s_backup/%s.%lld-%u", s_save_root, dirName, kept[i].t, kept[i].n);
+        erase_save(path);
+    }
+    free(kept);
 }
 
 static void staged_path(char* out, size_t size, const char* dirName, const char* suffix)
@@ -1095,6 +1225,39 @@ static void recover_saves(void)
     }
 }
 
+/* Puts the newest good backup in the place of every damaged save. */
+static void repair_saves(void)
+{
+    enum { MAX = 256 };
+    char live[1200], from[1200], staged[1100], old[1100];
+    save_name* names = (save_name*)calloc(MAX, sizeof(save_name));
+    const u32 n = names ? list_names(s_save_root, "", 1, names, MAX) : 0;
+    for (u32 i = 0; i < n && i < MAX; i++) {
+        snprintf(live, sizeof(live), "%s/%s", s_save_root, names[i]);
+        if (!save_damaged(live)) continue;
+        kept_save* kept;
+        const u32 count = list_backups(names[i], &kept);
+        u32 k = 0;
+        for (; k < count; k++) {
+            snprintf(from, sizeof(from), "%s_backup/%s.%lld-%u", s_save_root, names[i], kept[k].t, kept[k].n);
+            if (!save_damaged(from)) break;
+        }
+        staged_path(staged, sizeof(staged), names[i], "");
+        if (dir_exists(staged)) erase_save(staged);
+        if (k == count && !dir_has_save(live)) {}       /* an empty folder, as firmware leaves */
+        else if (k == count)
+            printf("[cellSaveData] '%s' is damaged and has no good backup\n", names[i]);
+        else if (copy_save(from, staged) && sync_save(staged) &&
+                 kept_save_path(old, sizeof(old), "_deleted", names[i]) && move_save(live, old) && move_save(staged, live))
+            printf("[cellSaveData] '%s' was damaged: the backup '%s' took its place, the damaged save is '%s'\n",
+                   names[i], from, old);
+        else
+            printf("[cellSaveData] '%s' is damaged and could not be replaced\n", names[i]);
+        free(kept);
+    }
+    free(names);
+}
+
 /* The folder the title writes to: a copy of the save as it is now. */
 static int stage_save(const char* dirName, const char* live, char* staged, size_t size)
 {
@@ -1106,7 +1269,7 @@ static int stage_save(const char* dirName, const char* live, char* staged, size_
 static s32 commit_save(const char* dirName, const char* live, const char* staged)
 {
     char ready[1100], old[1100];
-    int ok = sync_save(staged), copied = 0;
+    int ok = write_sums(staged) && sync_save(staged), copied = 0;
     staged_path(ready, sizeof(ready), dirName, ".ready");
     if (dir_exists(ready)) erase_save(ready);
     ensure_dirs(s_save_root);
@@ -1210,7 +1373,7 @@ static s32 savedata_execute_run(const char* dirName, const char* live, const cha
 
     CellSaveDataStatGet statGet;
     memset(&statGet, 0, sizeof(statGet));
-    statGet.hddFreeSizeKB = 1024 * 1024; /* report 1GB free */
+    statGet.hddFreeSizeKB = free_size_kb();
     statGet.isNewData = is_new ? 1 : 0;
     strncpy(statGet.dir.dirName, dirName, CELL_SAVEDATA_DIRNAME_SIZE - 1);
 
@@ -1272,7 +1435,7 @@ static s32 savedata_execute_run(const char* dirName, const char* live, const cha
         CellSaveDataSystemFileParam params;
         memcpy(&params, statSet.setParam, sizeof(params));
         params.attribute = ps3_bswap32(params.attribute);
-        write_param_sfo(save_path, &params);
+        if (!write_param_sfo(save_path, &params)) { free(fileList); return CELL_SAVEDATA_ERROR_ACCESS_ERROR; }
         *written = 1;
     }
 
@@ -1599,7 +1762,7 @@ s32 cellSaveDataFixedDelete(CellSaveDataSetList* setList, CellSaveDataSetBuf* se
                 vm_write32(get, (u32)exc);
                 memcpy(vm_base + get + 4, directory, strlen(directory) + 1);
                 vm_write32(get + 36, (u32)size);
-                vm_write32(get + 40, 1024 * 1024);   /* as funcStat is told */
+                vm_write32(get + 40, (u32)free_size_kb());   /* as funcStat is told */
                 g_ps3_guest_caller((u32)(uintptr_t)funcDone, cb, get, 0, 0, 0, 0, 0, 0);
                 if (rc == CELL_OK && marshal_cbresult_read_result(cb) < 0)
                     rc = CELL_SAVEDATA_ERROR_CBRESULT;
