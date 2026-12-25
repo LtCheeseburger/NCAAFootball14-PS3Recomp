@@ -18,6 +18,9 @@
 #include <stdint.h>
 #include <string.h>
 #include <math.h>
+#if defined(__SSE4_1__)
+#include <immintrin.h>
+#endif
 
 #ifdef __cplusplus
 extern "C" {
@@ -270,8 +273,8 @@ VMX_INL float vmx_minf(float x, float y) {
     if (x == 0 && y == 0) return signbit(x) ? x : y;      /* min(-0,+0) = -0 */
     return x < y ? x : y;
 }
-VMX_FBIN(vmx_vaddfp, vmx_f(x) + vmx_f(y), 1)
-VMX_FBIN(vmx_vsubfp, vmx_f(x) - vmx_f(y), 1)
+VMX_FBIN(vmx_vaddfp_lanes, vmx_f(x) + vmx_f(y), 1)
+VMX_FBIN(vmx_vsubfp_lanes, vmx_f(x) - vmx_f(y), 1)
 VMX_FBIN(vmx_vmaxfp, vmx_maxf(vmx_f(x), vmx_f(y)), 0)
 VMX_FBIN(vmx_vminfp, vmx_minf(vmx_f(x), vmx_f(y)), 0)
 
@@ -296,16 +299,87 @@ VMX_INL float vmx_fmaf(float x, float z, float y) {
     return fmaf(x, z, y);
 #endif
 }
-VMX_INL void vmx_vmaddfp(VMX_D, VMX_A, VMX_B, VMX_C, uint32_t vscr) { VMX_ARGS_PREP; const uint8_t* c = (const uint8_t*)c_;
+VMX_INL void vmx_vmaddfp_lanes(VMX_D, VMX_A, VMX_B, VMX_C, uint32_t vscr) { VMX_ARGS_PREP; const uint8_t* c = (const uint8_t*)c_;
     for (int i = 0; i < 4; i++) {
         float x = vmx_f(vmx_flush(vmx_w(a, i), vscr)), y = vmx_f(vmx_flush(vmx_w(b, i), vscr)),
               z = vmx_f(vmx_flush(vmx_w(c, i), vscr));
         vmx_sw(r, i, vmx_flush(vmx_fix(vmx_u(vmx_fmaf(x, z, y))), vscr)); } VMX_OUT; }
-VMX_INL void vmx_vnmsubfp(VMX_D, VMX_A, VMX_B, VMX_C, uint32_t vscr) { VMX_ARGS_PREP; const uint8_t* c = (const uint8_t*)c_;
+VMX_INL void vmx_vnmsubfp_lanes(VMX_D, VMX_A, VMX_B, VMX_C, uint32_t vscr) { VMX_ARGS_PREP; const uint8_t* c = (const uint8_t*)c_;
     for (int i = 0; i < 4; i++) {
         float x = vmx_f(vmx_flush(vmx_w(a, i), vscr)), y = vmx_f(vmx_flush(vmx_w(b, i), vscr)),
               z = vmx_f(vmx_flush(vmx_w(c, i), vscr));
-        vmx_sw(r, i, vmx_flush(vmx_fix(vmx_u(-vmx_fmaf(x, z, -y))), vscr)); } VMX_OUT; }
+        /* negated as bits: GCC with -mfma makes -fmaf(x, z, -y) one fnmadd, whose zero has the other sign */
+        vmx_sw(r, i, vmx_flush(vmx_fix(vmx_u(vmx_fmaf(x, z, -y)) ^ 0x80000000u), vscr)); } VMX_OUT; }
+
+/* The same four, all lanes at once. Bit-identical to the _lanes forms above
+ * (tests/test_vmx_vector.c), which stay as the reference and for other hosts. */
+#if defined(__SSE4_1__)
+#define VMX_BSWAP4 _mm_set_epi8(12, 13, 14, 15, 8, 9, 10, 11, 4, 5, 6, 7, 0, 1, 2, 3)
+VMX_INL __m128i vmx_ld4(const void* p) { return _mm_shuffle_epi8(_mm_loadu_si128((const __m128i*)p), VMX_BSWAP4); }
+VMX_INL void vmx_st4(void* p, __m128i x) { _mm_storeu_si128((__m128i*)p, _mm_shuffle_epi8(x, VMX_BSWAP4)); }
+VMX_INL __m128i vmx_flush4(__m128i x, uint32_t vscr) {
+    if (!(vscr & VMX_NJ)) return x;
+    const __m128i tiny = _mm_cmpeq_epi32(_mm_and_si128(x, _mm_set1_epi32(0x7F800000)), _mm_setzero_si128());
+    return _mm_andnot_si128(_mm_and_si128(tiny, _mm_set1_epi32(0x7FFFFFFF)), x);
+}
+VMX_INL __m128 vmx_ldf4(const void* p, uint32_t vscr) { return _mm_castsi128_ps(vmx_flush4(vmx_ld4(p), vscr)); }
+VMX_INL __m128 vmx_fix4(__m128 r) {
+    return _mm_blendv_ps(r, _mm_castsi128_ps(_mm_set1_epi32(0x7FC00000)), _mm_cmpunord_ps(r, r));
+}
+VMX_INL void vmx_stf4(void* p, __m128 r, uint32_t vscr) { vmx_st4(p, vmx_flush4(_mm_castps_si128(r), vscr)); }
+/* vmx_vnan2 */
+VMX_INL __m128 vmx_vnan24(__m128 r, __m128 a, __m128 b) {
+    const __m128 q = _mm_castsi128_ps(_mm_set1_epi32(0x7FC00000));
+    r = _mm_blendv_ps(vmx_fix4(r), _mm_or_ps(b, q), _mm_cmpunord_ps(b, b));
+    return _mm_blendv_ps(r, _mm_or_ps(a, q), _mm_cmpunord_ps(a, a));
+}
+VMX_INL void vmx_vaddfp(VMX_D, VMX_A, VMX_B, uint32_t vscr) {
+    const __m128 a = vmx_ldf4(a_, vscr), b = vmx_ldf4(b_, vscr);
+    vmx_stf4(d_, vmx_vnan24(_mm_add_ps(a, b), a, b), vscr);
+}
+VMX_INL void vmx_vsubfp(VMX_D, VMX_A, VMX_B, uint32_t vscr) {
+    const __m128 a = vmx_ldf4(a_, vscr), b = vmx_ldf4(b_, vscr);
+    vmx_stf4(d_, vmx_vnan24(_mm_sub_ps(a, b), a, b), vscr);
+}
+#if defined(__FMA__)
+VMX_INL int vmx_fmadd4(__m128* r, __m128 a, __m128 c, __m128 b) { *r = _mm_fmadd_ps(a, c, b); return 1; }
+#else
+/* vmx_fmaf for two lanes: 0 bits where the double result does not settle it.
+ * A sum of zero is exact, the product of two floats cannot underflow a double. */
+VMX_INL __m128d vmx_fmadd2(__m128d a, __m128d c, __m128d b, __m128d* ok) {
+    const __m128d s = _mm_add_pd(_mm_mul_pd(a, c), b), m = _mm_and_pd(s, _mm_castsi128_pd(_mm_set1_epi64x(0x7FFFFFFFFFFFFFFFll)));
+    const __m128d mid = _mm_castsi128_pd(_mm_cmpeq_epi64(_mm_and_si128(_mm_castpd_si128(s), _mm_set1_epi64x(0x1FFFFFFFll)),
+                                                         _mm_set1_epi64x(0x10000000ll)));
+    const __m128d normal = _mm_and_pd(_mm_cmpge_pd(m, _mm_set1_pd(0x1p-126)), _mm_cmplt_pd(m, _mm_set1_pd(0x1p127)));
+    *ok = _mm_andnot_pd(mid, _mm_or_pd(normal, _mm_cmpeq_pd(s, _mm_setzero_pd())));
+    return s;
+}
+VMX_INL int vmx_fmadd4(__m128* r, __m128 a, __m128 c, __m128 b) {
+    __m128d ok0, ok1;
+    const __m128d lo = vmx_fmadd2(_mm_cvtps_pd(a), _mm_cvtps_pd(c), _mm_cvtps_pd(b), &ok0),
+                  hi = vmx_fmadd2(_mm_cvtps_pd(_mm_movehl_ps(a, a)), _mm_cvtps_pd(_mm_movehl_ps(c, c)),
+                                  _mm_cvtps_pd(_mm_movehl_ps(b, b)), &ok1);
+    *r = _mm_movelh_ps(_mm_cvtpd_ps(lo), _mm_cvtpd_ps(hi));
+    return _mm_movemask_pd(_mm_and_pd(ok0, ok1)) == 3;
+}
+#endif
+VMX_INL void vmx_vmaddfp(VMX_D, VMX_A, VMX_B, VMX_C, uint32_t vscr) {
+    __m128 r;
+    if (!vmx_fmadd4(&r, vmx_ldf4(a_, vscr), vmx_ldf4(c_, vscr), vmx_ldf4(b_, vscr))) { vmx_vmaddfp_lanes(d_, a_, b_, c_, vscr); return; }
+    vmx_stf4(d_, vmx_fix4(r), vscr);
+}
+VMX_INL void vmx_vnmsubfp(VMX_D, VMX_A, VMX_B, VMX_C, uint32_t vscr) {
+    const __m128 sign = _mm_set1_ps(-0.0f);
+    __m128 r;
+    if (!vmx_fmadd4(&r, vmx_ldf4(a_, vscr), vmx_ldf4(c_, vscr), _mm_xor_ps(vmx_ldf4(b_, vscr), sign))) { vmx_vnmsubfp_lanes(d_, a_, b_, c_, vscr); return; }
+    vmx_stf4(d_, vmx_fix4(_mm_xor_ps(r, sign)), vscr);
+}
+#else
+#define vmx_vaddfp   vmx_vaddfp_lanes
+#define vmx_vsubfp   vmx_vsubfp_lanes
+#define vmx_vmaddfp  vmx_vmaddfp_lanes
+#define vmx_vnmsubfp vmx_vnmsubfp_lanes
+#endif
 
 #define VMX_FUN(name, expr, flush_in, nanmode) \
 VMX_INL void name(VMX_D, VMX_B, uint32_t vscr) { const uint8_t* b = (const uint8_t*)b_; uint8_t r[16]; \
