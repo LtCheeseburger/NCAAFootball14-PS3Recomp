@@ -252,3 +252,11 @@ sound gaps and the times the device ran dry. `game/perf_log.cpp` uses both, see 
 holds the runtime, so that the program can be passed on without game code ([setup-program.md](setup-program.md)). The lifted
 SPU files can now be compiled with `SPU_HOST_FN` set to the import keyword and with their own `SPU_THREAD_LOCAL`. Without
 those two names nothing changes. Upstream candidate: yes.
+
+## Saves are staged and backed up (patch 0071)
+
+`cellSaveData.c`. A save was written over the old one in place, so a crash or a power cut halfway lost both. It is now
+written to `<save root>_new/<name>` and takes the old one's place when it is complete; an error the title reports halfway
+leaves the old save alone. The save it replaces moves to `<save root>_backup/<name>.<time>-<n>`, and
+`PS3_SAVEDATA_BACKUPS=<count>` says how many of those stay (unset: none). `tools/run_game.bat` sets 10, and the launcher's
+**Older saves** puts one back. Test: `test_savedata_staged.c`. Upstream candidate: yes.

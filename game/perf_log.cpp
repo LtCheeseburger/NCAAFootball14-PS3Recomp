@@ -63,6 +63,7 @@ std::atomic<int> s_now{0};        /* the page the graphics thread adds to */
 std::atomic<int> s_busy{-1};      /* the page it is in the middle of */
 std::atomic<void*> s_device{nullptr};
 double s_first;
+bool s_cutscene60;
 HANDLE s_file = INVALID_HANDLE_VALUE;
 
 int bin_of(double ms) { return ms < 64 ? (int)(ms * 4) : std::min(BINS - 1, 256 + (int)((ms - 64) / 2)); }
@@ -74,7 +75,11 @@ bool limited_to_30()
 {
     static int left;                 /* one frame may be shown just as the count reaches 0 */
     const uint32_t word = guest32(LIMIT);
-    if (word && guest32(word)) left = 2;
+    const uint32_t count = word ? guest32(word) : 0;
+    if (count) left = 2;
+    /* A test, NCAA_CUTSCENE_FPS=60: one tick per frame instead of two (docs/60fps-roadmap.md, T4). The count is
+     * read by this thread and by the vblank handler, which it also runs. */
+    if (s_cutscene60 && count == 2) { const uint32_t one = _byteswap_ulong(1); memcpy(vm_base + word, &one, 4); }
     return left && left--;
 }
 
@@ -224,7 +229,7 @@ IDXGIAdapter3* put_computer()
     put("game files on: %s, shader cache on: %s\r\n", drive_kind(getenv("NCAA14_DISC")), drive_kind(getenv("RSX_FP_CACHE_DIR")));
     put("settings:");
     for (const char* n : { "GCM_SEMA_ACQUIRE", "GCM_FLIP_VSYNC", "GCM_FLIP_AT", "D3D12_VSYNC", "RSX_LIVE_DRAW", "MESH_CACHE", "SHADER_READ_AHEAD",
-                           "AUDIO_HOLD", "NCAA_SPU_IDLE", "PS3_MUTE", "PS3_NO_AUDIO", "PS3_VERBOSE" })
+                           "AUDIO_HOLD", "NCAA_CUTSCENE_FPS", "NCAA_SPU_IDLE", "PS3_MUTE", "PS3_NO_AUDIO", "PS3_VERBOSE" })
         if (const char* e = getenv(n)) if (strlen(e) <= 6 && !strpbrk(e, "/\\:")) put(" %s=%s", n, e);
     put("\r\ntimes in ms per frame. render: graphics thread, with gpuwait and present in it. hold: the game's own frame limit. gpu: graphics card.\r\n\r\n");
     return a;
@@ -358,6 +363,7 @@ extern "C" void ncaa_perf_start(void)
     s_file = CreateFileA(path, GENERIC_WRITE, FILE_SHARE_READ, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
     if (s_file == INVALID_HANDLE_VALUE) return;
     printf("[perf] performance log: %s\n", path);
+    if (const char* c = getenv("NCAA_CUTSCENE_FPS")) s_cutscene60 = atoi(c) == 60;
     g_rsx_frame_hook = on_frame;
     CloseHandle(CreateThread(NULL, 0, writer, NULL, 0, NULL));
 }

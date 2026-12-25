@@ -25,6 +25,8 @@ if not exist "%PS3_HDD1_ROOT%" mkdir "%PS3_HDD1_ROOT%"
 rem Saves. Unset, they went to gamedata\ under whatever folder the game was started from, so a
 rem start from another folder looked like a lost save. A deleted save moves to savedata_deleted there.
 if not defined PS3_GAMEDATA_ROOT set "PS3_GAMEDATA_ROOT=%ROOT%\gamedata"
+rem The last 10 versions of every save stay in savedata_backup there (patch 0071). The launcher restores them.
+if not defined PS3_SAVEDATA_BACKUPS set "PS3_SAVEDATA_BACKUPS=10"
 rem Crash, freeze (30 s without a frame) and lost graphics device reports (game/crash_report.cpp).
 if not defined NCAA_REPORT_DIR set "NCAA_REPORT_DIR=%ROOT%\run\reports"
 rem Performance log, one text file per start: run\perf (docs\perf-test.md). Nothing is sent anywhere. NCAA_PERF_LOG=0: off.
@@ -95,4 +97,5 @@ if not defined NCAA_BUILD set "NCAA_BUILD=%ROOT%\build\game"
 rem NCAA_LAUNCHER runs the game through another program, e.g. under RenderDoc:
 rem   set NCAA_LAUNCHER="C:\Program Files\RenderDoc\renderdoccmd.exe" capture
 rem (then F12 also writes a RenderDoc capture of that frame; see tools/rpcs3ref).
-%NCAA_LAUNCHER% "%NCAA_BUILD%\ncaa14.exe" "%NCAA_ELF%" %*
+rem On the same line, because cmd reads on after the game ends: a script updated meanwhile started the game again.
+%NCAA_LAUNCHER% "%NCAA_BUILD%\ncaa14.exe" "%NCAA_ELF%" %* & call exit /b %%errorlevel%%

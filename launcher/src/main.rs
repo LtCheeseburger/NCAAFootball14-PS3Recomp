@@ -1,6 +1,7 @@
 //! The setup program and launcher. It holds no game code: it makes game.dll
 //! from the player's own copy (tools/setup_game.py), then starts the game.
 #![windows_subsystem = "windows"]
+mod saves;
 use eframe::egui::{self, Color32, RichText, Vec2};
 use std::{
     env, fs,
@@ -37,6 +38,7 @@ struct Launcher {
     problems: Vec<String>,
     game: Option<Child>,
     setup: Option<(Child, Receiver<String>, Setup)>,
+    kept: Option<Vec<saves::Kept>>, // the list of older saves, while it is on screen
     backdrop: egui::TextureHandle,
     logo: egui::TextureHandle,
 }
@@ -225,6 +227,39 @@ impl Launcher {
         }
     }
 
+    fn save_root(&self) -> PathBuf {
+        saves::root(&env::var_os("PS3_GAMEDATA_ROOT").map_or_else(|| self.root.join("gamedata"), PathBuf::from))
+    }
+
+    fn older_saves(&mut self, ui: &mut egui::Ui, busy: bool) {
+        let Some(kept) = &self.kept else { return };
+        ui.label(RichText::new("Older saves").strong().size(19.));
+        ui.label(RichText::new("The game keeps the last 10 versions of every save, and saves you deleted. The save you have now is kept too when you restore one.")
+            .small().color(GREY));
+        if kept.is_empty() { ui.label("There are none yet."); }
+        if busy && !kept.is_empty() { ui.label(RichText::new("Close the game to restore a save.").color(GOLD)); }
+        let mut pick = None;
+        egui::ScrollArea::vertical().max_height((ui.available_height() - 76.).max(80.)).auto_shrink([false, true]).show(ui, |ui| {
+            for (i, k) in kept.iter().enumerate() {
+                ui.horizontal(|ui| {
+                    if ui.add_enabled(!busy, egui::Button::new("Restore")).clicked() { pick = Some(i); }
+                    ui.label(RichText::new(saves::label(&k.name)).strong());
+                    ui.label(RichText::new(format!("{}{}", saves::ago(k.saved), if k.deleted { ", deleted" } else { "" })).color(GREY));
+                });
+            }
+        });
+        let picked = pick.map(|i| (saves::label(&kept[i].name), saves::ago(kept[i].saved), saves::restore(&self.save_root(), &kept[i])));
+        if let Some((name, ago, result)) = picked {
+            self.status = match result {
+                Ok(()) => format!("{name}, saved {ago}, is back."),
+                Err(e) => format!("{name} could not be restored: {e}"),
+            };
+            self.kept = Some(saves::list(&self.save_root()));
+        }
+        if !self.status.is_empty() { ui.label(&self.status); }
+        if ui.button("Back").clicked() { self.kept = None; self.status.clear(); }
+    }
+
     fn open(&mut self, folder: &str) {
         let p = self.root.join(folder);
         let _ = fs::create_dir_all(&p);
@@ -290,6 +325,7 @@ impl eframe::App for Launcher {
                 ui.label(RichText::new("NCAA Football 14").size(30.).strong());
                 ui.add_space(6.);
                 let busy = self.setup.is_some() || self.game.is_some();
+                if self.kept.is_some() { return self.older_saves(ui, busy); }
                 ui.add_enabled_ui(!busy, |ui| {
                     row(ui, "Disc folder", "the folder that contains PS3_GAME", &mut self.disc,
                         |now| folder("Disc folder of BLUS31159", now).map(disc_folder));
@@ -335,6 +371,7 @@ impl eframe::App for Launcher {
                 }
                 ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
                     ui.horizontal(|ui| {
+                        if ui.button("Older saves").clicked() { self.kept = Some(saves::list(&self.save_root())); self.status.clear(); self.problems.clear(); }
                         if ui.button("Performance logs").clicked() { self.open(r"run\perf"); }
                         if ui.button("Crash reports").clicked() { self.open(r"run\reports"); }
                         if self.ready && !busy && ui.button("Set up again").clicked() { self.start_setup(); }
@@ -366,7 +403,7 @@ fn main() -> eframe::Result {
         let backdrop = picture("backdrop", include_bytes!("../assets/backdrop.png"))?;
         let logo = picture("logo", include_bytes!("../assets/logo.png"))?;
         let mut l = Launcher { root, disc, elf, update, ready: false, status: String::new(), problems: vec![],
-            game: None, setup: None, backdrop, logo };
+            game: None, setup: None, kept: None, backdrop, logo };
         l.check_ready();
         Ok(Box::new(l))
     }))
