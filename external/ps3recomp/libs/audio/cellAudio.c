@@ -148,6 +148,7 @@ static unsigned long long g_audio_dropped;   /* frames the device had no room fo
 #ifdef _WIN32
 static unsigned g_audio_holes[CELL_AUDIO_PORT_MAX];   /* AUDIO_RATE: empty blocks right after a block with sound */
 static unsigned long long g_audio_gaps, g_audio_dry;   /* since the start, for cellAudio_counters */
+static u8 s_port_sounds[CELL_AUDIO_PORT_MAX];         /* the block taken last held sound */
 #endif
 static volatile int  s_mix_thread_running = 0;
 static thread_t      s_mix_thread;
@@ -499,10 +500,10 @@ static void audio_mix_one_block(void)
 #ifdef _WIN32   /* reported by the Windows mix thread's AUDIO_RATE */
         /* AUDIO_RATE: a block with nothing in it right after one with sound is a hole, the guest's audio engine late
          * with it (what the mix then plays is a click or a gap, whatever the device does). */
-        { static u32 prev_nz[CELL_AUDIO_PORT_MAX]; int nz = 0;
+        { int nz = 0;
           for (u32 s2 = 0; s2 < CELL_AUDIO_BLOCK_SAMPLES * nch; s2 += 2) if (src[s2] != 0.0f) { nz = 1; break; }
-          if (!nz && prev_nz[p]) { g_audio_holes[p]++; g_audio_gaps++; }
-          prev_nz[p] = nz; }
+          if (!nz && s_port_sounds[p]) { g_audio_holes[p]++; g_audio_gaps++; }
+          s_port_sounds[p] = (u8)nz; }
 #endif
 
         for (u32 s = 0; s < CELL_AUDIO_BLOCK_SAMPLES; s++) {
@@ -592,15 +593,19 @@ static void audio_dump_mix(void)
     if (wf) fwrite(s_mix_buffer, sizeof(float), CELL_AUDIO_BLOCK_SAMPLES * 2, wf);
 }
 
-/* Is there sound in this port's next block and in the one after it? A consumed
- * block is cleared, so an empty one is either silence or not written yet. */
-static int audio_blocks_ready(void)
+/* Is there sound in the next block of every port and in the one after it? A
+ * consumed block is cleared, so an empty one is either silence or not written
+ * yet. sounding: ask only the ports that were playing sound until now. */
+static int audio_blocks_ready(int sounding)
 {
     int ready = 1;
     mutex_lock(&s_audio_mutex);
     for (int p = 0; p < CELL_AUDIO_PORT_MAX && ready; p++) {
         const AudioPortSlot* port = &s_ports[p];
         if (!port->in_use || !port->running || !port->buffer) continue;
+#ifdef _WIN32
+        if (sounding && !s_port_sounds[p]) continue;
+#endif
         const u32 n = CELL_AUDIO_BLOCK_SAMPLES * (u32)port->param.nChannel;
         for (u32 k = 0; k < 2 && ready; k++) {
             const float* b = port->buffer + (u32)((port->read_index + k) % port->param.nBlock) * n;
@@ -614,31 +619,92 @@ static int audio_blocks_ready(void)
 }
 
 #ifdef _WIN32
-static unsigned long long g_audio_underruns, g_audio_holds;
+static unsigned long long g_audio_underruns, g_audio_holds, g_audio_lates, g_audio_covers;
+static double g_audio_late, g_audio_late_max;   /* AUDIO_RATE: ms the title was late, beyond the hold */
+enum { AUDIO_TAKE, AUDIO_WAIT, AUDIO_COVER };
+#define AUDIO_DRY_FRAMES 640u                   /* 13 ms: what the device takes at once, and a little */
+
 /* A title that mixes just in time keeps a few blocks ready: NCAA 14 keeps 3
  * (16 ms), and when it finds none left it starts again 4 blocks ahead, which
  * is a 27 ms gap. The console takes one block every 5.3 ms. The device here
  * takes 10 ms at a time, so two blocks left at once and a mix job that was a
  * little late already missed. The device's own buffer (60 ms) can wait for it:
  * while more than a third of it is full, a block is only taken when it and the
- * next one hold sound, and at most one every 4 ms. Below that, or in silence,
- * the device sets the pace as before. AUDIO_HOLD=0 turns this off. */
+ * next one hold sound, and at most one every 4 ms. AUDIO_HOLD=0 turns this off.
+ *
+ * Below that third a title that was playing sound gets AUDIO_LATE_MS more (150;
+ * 0 turns it off). Its ring stays where it is, so it never sees itself overtaken.
+ * Most of the time what the device still holds is enough (NCAA 14 is 3 ms late on
+ * average); when that is nearly gone, audio_cover bridges the rest. After that,
+ * and in silence, the device sets the pace. */
 static int audio_hold(int room)
 {
-    static int on = -1;
-    static LARGE_INTEGER freq, last;
-    LARGE_INTEGER now;
-    if (on < 0) { const char* e = getenv("AUDIO_HOLD"); on = !(e && e[0] == '0'); QueryPerformanceFrequency(&freq); }
 #if AUDIO_BACKEND_WASAPI
+    static int on = -1, late_ms;
+    static LARGE_INTEGER freq, last, since;
+    LARGE_INTEGER now;
+    if (on < 0) {
+        const char* e = getenv("AUDIO_HOLD"); on = !(e && e[0] == '0');
+        e = getenv("AUDIO_LATE_MS"); late_ms = e ? atoi(e) : 150;
+        QueryPerformanceFrequency(&freq);
+    }
     QueryPerformanceCounter(&now);
-    if (on && room >= 0 && ((UINT32)room + s_wasapi_buf_frames / 3 < s_wasapi_buf_frames) &&
-        ((now.QuadPart - last.QuadPart) * 1000 < freq.QuadPart * 4 || !audio_blocks_ready())) {
-        g_audio_holds++;
-        return 1;
+    if (on && room >= 0) {
+        const int full = (UINT32)room + s_wasapi_buf_frames / 3 < s_wasapi_buf_frames;
+        if (full && ((now.QuadPart - last.QuadPart) * 1000 < freq.QuadPart * 4 || !audio_blocks_ready(0))) {
+            g_audio_holds++;
+            return AUDIO_WAIT;
+        }
+        if (!full && !audio_blocks_ready(1)) {
+            if (!since.QuadPart) since = now;
+            if ((now.QuadPart - since.QuadPart) * 1000 < freq.QuadPart * late_ms) {
+                if ((UINT32)room + AUDIO_DRY_FRAMES < s_wasapi_buf_frames) return AUDIO_WAIT;
+                g_audio_covers++;
+                return AUDIO_COVER;
+            }
+        } else if (since.QuadPart) {
+            const double ms = (double)(now.QuadPart - since.QuadPart) * 1e3 / (double)freq.QuadPart;
+            g_audio_lates++; g_audio_late += ms;
+            if (ms > g_audio_late_max) g_audio_late_max = ms;
+            since.QuadPart = 0;
+        }
     }
     last = now;
+#else
+    (void)room;
 #endif
-    return 0;
+    return AUDIO_TAKE;
+}
+
+/* Bridges the time a title is late: the last 10 ms played, back and forth, fading
+ * out within 40 ms. A cut to silence and back is a click each time. */
+#define COVER_HIST 480u
+#define COVER_FADE 1920u
+static float s_cover_hist[COVER_HIST * 2];
+static u32   s_cover_at;                      /* frames bridged so far; 0: none */
+static void audio_cover_next(float out[2])
+{
+    const u32 step = s_cover_at % (COVER_HIST * 2), i = step < COVER_HIST ? COVER_HIST - 1 - step : step - COVER_HIST;
+    const float g = s_cover_at < COVER_FADE ? 1.0f - (float)s_cover_at / (float)COVER_FADE : 0.0f;
+    out[0] = s_cover_hist[i * 2] * g; out[1] = s_cover_hist[i * 2 + 1] * g;
+    s_cover_at++;
+}
+static void audio_cover(void)
+{
+    for (u32 i = 0; i < CELL_AUDIO_BLOCK_SAMPLES; i++) audio_cover_next(&s_mix_buffer[i * 2]);
+}
+/* After a real block was mixed: blend it in if it follows a bridge, and remember it. */
+static void audio_cover_done(void)
+{
+    for (u32 i = 0; s_cover_at && i < CELL_AUDIO_BLOCK_SAMPLES; i++) {
+        const float t = ((float)i + 1.0f) / (float)CELL_AUDIO_BLOCK_SAMPLES;
+        float c[2]; audio_cover_next(c);
+        s_mix_buffer[i * 2]     = s_mix_buffer[i * 2]     * t + c[0] * (1.0f - t);
+        s_mix_buffer[i * 2 + 1] = s_mix_buffer[i * 2 + 1] * t + c[1] * (1.0f - t);
+    }
+    s_cover_at = 0;
+    memmove(s_cover_hist, s_cover_hist + CELL_AUDIO_BLOCK_SAMPLES * 2, (COVER_HIST - CELL_AUDIO_BLOCK_SAMPLES) * 2 * sizeof(float));
+    memcpy(s_cover_hist + (COVER_HIST - CELL_AUDIO_BLOCK_SAMPLES) * 2, s_mix_buffer, sizeof(s_mix_buffer));
 }
 static unsigned __stdcall audio_mix_thread_func(void* arg)
 {
@@ -669,7 +735,15 @@ static unsigned __stdcall audio_mix_thread_func(void* arg)
     while (s_mix_thread_running) {
         const int room = audio_backend_room();
         if (room >= 0 && room < CELL_AUDIO_BLOCK_SAMPLES) { audio_backend_wait(); continue; }
-        if (audio_hold(room)) { Sleep(1); continue; }
+        const int hold = audio_hold(room);
+        if (hold == AUDIO_WAIT) { Sleep(1); continue; }
+        if (hold == AUDIO_COVER) {
+            audio_cover();
+            audio_dump_mix();
+            audio_backend_submit(s_mix_buffer, CELL_AUDIO_BLOCK_SAMPLES);
+            audio_notify_event_queues();   /* a title that mixes on this event must not wait for a block of its own */
+            continue;
+        }
 #if AUDIO_BACKEND_WASAPI
         /* Device queue under half a block: it is about to play silence (an
          * audible click/stutter). AUDIO_RATE reports how often. */
@@ -690,6 +764,7 @@ static unsigned __stdcall audio_mix_thread_func(void* arg)
         blocks++;
         /* Mix and submit one block */
         audio_mix_one_block();
+        audio_cover_done();
         /* AUDIO_PEAK=1: report the mixed block's peak amplitude periodically so
          * "is any port producing sound" is answerable (LBP Bink movie audio). */
         { static int _ap = -1; if (_ap < 0) _ap = getenv("AUDIO_PEAK") ? 1 : 0;
@@ -705,15 +780,15 @@ static unsigned __stdcall audio_mix_thread_func(void* arg)
             { int nz = 0; for (u32 i = 0; i < CELL_AUDIO_BLOCK_SAMPLES * 2; i++) if (s_mix_buffer[i] != 0.0f) { nz = 1; break; }
               if (!nz) z++; }
             if (now - t0 >= 5000) {
-                fprintf(stderr, "[audio-rate] %.1f blocks/s (real time 187.5), silent %.1f%%, dropped %.0f frames/s, underruns %llu, device buf %u, holes %u+%u, held %llu%c",
+                fprintf(stderr, "[audio-rate] %.1f blocks/s (real time 187.5), silent %.1f%%, dropped %.0f frames/s, underruns %llu, device buf %u, holes %u+%u, held %llu, late %llu (%.0f ms, worst %.0f), bridged %llu%c",
                         n * 1000.0 / (now - t0), n ? 100.0 * z / n : 0.0, (g_audio_dropped - d0) * 1000.0 / (now - t0),
                         g_audio_underruns - u0,
                 #if AUDIO_BACKEND_WASAPI
-                        (unsigned)s_wasapi_buf_frames, g_audio_holes[0], g_audio_holes[1], g_audio_holds, 10);
+                        (unsigned)s_wasapi_buf_frames, g_audio_holes[0], g_audio_holes[1], g_audio_holds, g_audio_lates, g_audio_late, g_audio_late_max, g_audio_covers, 10);
 #else
-                        0u, g_audio_holes[0], g_audio_holes[1], g_audio_holds, 10);
+                        0u, g_audio_holes[0], g_audio_holes[1], g_audio_holds, g_audio_lates, g_audio_late, g_audio_late_max, g_audio_covers, 10);
 #endif
-                g_audio_holes[0] = g_audio_holes[1] = 0; g_audio_holds = 0;
+                g_audio_holes[0] = g_audio_holes[1] = 0; g_audio_holds = g_audio_lates = g_audio_covers = 0; g_audio_late = g_audio_late_max = 0;
                 n = z = 0; d0 = g_audio_dropped; u0 = g_audio_underruns; t0 = now; } } }
 
         /* Notify event queues */
