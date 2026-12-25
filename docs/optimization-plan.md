@@ -126,7 +126,7 @@ The P and G tracks run side by side. P decides who can play; G decides how it lo
 | Task | Detail | Risk |
 |---|---|---|
 | Quiet, buffered logging by default | `PS3_VERBOSE=0` and `PS3_STDIO_UNBUFFERED=0` in `run_game.bat`; a `--debug` switch restores today's | Low |
-| Remove the shared lock | `SPU_MFC_LOOKUP_CACHE=1` exists and its tests pass. An earlier run showed no FPS gain on 12 cores, which says nothing about 4 | Low to medium |
+| Remove the shared lock | **Done 2026-12-25**: `run_game.bat` sets `SPU_MFC_LOOKUP_CACHE=1`. No FPS gain on 12 cores, which says nothing about 4 | Low to medium |
 | Let empty SPU queues sleep (G1) | Recognise the empty scan of the job kernel; wait until the queue's memory is written, with a short time limit so a missed wake-up costs a millisecond instead of a hang | **High**: earlier hangs came from lost wake-ups |
 | Guest locks (G2) | Spin briefly, then wait. Cheaper atomic path when nobody else holds the line | High |
 | Thread priorities | Graphics and game threads above SPU workers; helper threads sized to the PC's cores | Medium |

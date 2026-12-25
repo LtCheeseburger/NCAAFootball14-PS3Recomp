@@ -32,6 +32,14 @@ typedef struct { uint64_t addr; void (*func)(void*); const char* name; } ncaa_fu
 extern const ncaa_func_entry function_table[];
 extern const uint64_t function_table_count;
 
+/* 1: the SPU files were compiled for a processor with AVX2 and FMA, and run with
+ * the processor rounding toward zero (SPU_FLOAT_NATIVE). The program looks at it
+ * before it calls game_start. */
+#ifndef NCAA_NATIVE
+#define NCAA_NATIVE 0
+#endif
+__declspec(dllexport) const int ncaa_game_native = NCAA_NATIVE;
+
 /* Returns the PPU function table, or NULL when program and library do not match. */
 __declspec(dllexport) const ncaa_func_entry* game_start(const ncaa_game_host* h, uint64_t* count)
 {

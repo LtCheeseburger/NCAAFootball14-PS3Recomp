@@ -29,8 +29,17 @@ functions from `ucrtbase.dll`, which is part of Windows.
 `tools/setup_game.py` runs them all: check the files, translate (`lift_all.py`), hotfixes, compile and
 link (`build_game_dll.py`), prepare the update folder, delete the working files. A stopped setup keeps
 what is compiled. On a Ryzen 9 9900X (16 jobs, 32 GB) the whole setup takes 10 minutes: 3 to translate, 5 to compile,
-under 2 for the update folder. Two runs give the same `game.dll` apart from its time stamp. `game.dll.txt` records what the library was made with; when a later release changes
-that (`recipe.txt`), the launcher asks for a new setup.
+under 2 for the update folder. Two runs give the same `game.dll` apart from its time stamp. `game.dll.txt` records what the
+library was made with; when a later release changes that (`recipe.txt`), the launcher asks for a new setup.
+
+## Made for the player's processor
+
+The game is compiled for AVX2 and FMA when the PC's processor has them (Intel since 2013,
+AMD since 2015); the arithmetic of its SPU code (sound, animation, crowds) is then about three times as fast, and a fused multiply-add
+in its main code is one instruction in place of a library call, with the same results ([patches 0076 and 0077](upstream.md)).
+Other processors get an SSE4.1 library from the same setup. So a `game.dll` from one PC may not run on an older one:
+`game.dll.txt` ends in `avx2`, the launcher then asks for a new setup there, and `ncaa14.exe` says so instead of crashing.
+`NCAA_CPU=sse41` before the setup makes a library for every processor.
 
 ## Making a release
 

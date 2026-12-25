@@ -109,7 +109,11 @@ def main():
     cmd = [py, '-I', os.path.join(HERE, 'build_game_dll.py'), '--gen', GEN, '--work', os.path.join(WORK, 'obj'), '--out', a.out]
     code, _ = run(cmd + (['--jobs', a.jobs] if a.jobs else []), 110, 940)
     if code: stop('Compiling the game failed. Press the button to try again: it continues where it stopped.')
-    with open(os.path.join(a.out, 'game.dll.txt'), 'w') as f: f.write(what)
+    sys.path.insert(0, HERE)
+    import build_game_dll
+    avx2 = build_game_dll.has_avx2(os.path.join(build_game_dll.find_llvm(), 'clang.exe'))
+    # The launcher reads this: a library made for AVX2 does not count as ready on a processor without it.
+    with open(os.path.join(a.out, 'game.dll.txt'), 'w') as f: f.write(what + (' avx2' if avx2 else ''))
 
     if os.environ.get('NCAA14_GAME') and not os.path.isdir(os.path.join(ROOT, 'run', 'dev_hdd0', 'game', 'BLUS31159', 'USRDIR')):
         say('@step Preparing the update folder')

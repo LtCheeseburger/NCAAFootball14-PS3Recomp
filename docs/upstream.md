@@ -281,3 +281,27 @@ newest version that does takes its place, and the damaged one moves to `<save ro
 `PS3_SAVEDATA_DAYS=<days>` also keeps the last version of each day, beside the count of patch 0071. The free space the title sees
 is the drive's real one, and a save whose `PARAM.SFO` cannot be written now fails instead of looking complete. Saves
 without checksums (RPCS3's, or older ones) load as before. Test: `test_savedata_repair.c`. Upstream candidate: yes.
+
+## Late sound is bridged (patch 0075)
+
+`cellAudio.c`. Patch 0068 waits for late sound as long as the device has some left. When the title is later than that, the
+mixer used to play its empty blocks: a click, a gap, a click. It now stays where it is for up to 150 ms and repeats the
+last 10 ms back and forth, fading out over 40 ms, and blends into the real sound when it comes. The title still gets its
+events, so it does not stall. `AUDIO_RATE=1` shows how often. Test: `test_audio_late.c`. Upstream candidate: yes, after a
+test with a second title.
+
+## Native SPU maths on x86 (patch 0076)
+
+`spu_helpers.h`, `spu_channels.c`, `spu_context.h`. An SPU single-precision result is always cut toward zero, and small
+numbers count as zero. The x86 forms got there through double precision, in about 40 instructions per operation. With the
+processor itself rounding toward zero (MXCSR), one AVX2 or FMA instruction and one check give the same bits. This is the
+x86 twin of the toolkit's `SPU_FLOAT_RZ` for ARM. The lifted code chooses it when compiled (`SPU_FLOAT_NATIVE`), and the
+program must then call `spu_float_native(1)` before the first SPU run; `spu_run_with_halt` sets and restores the mode.
+
+Also: the masks for storing a byte, halfword or word come from a table (building them in memory stalled the processor on
+every byte stored), and `SPU_LS_NO_DIAG` compiles lifted code without the check for local-store diagnostics.
+
+Tests: `test_spu_float_exact.c` (447 million results against the integer reference, none different) and
+`test_spu_float_est.c`, both also with `-mavx2 -mfma -DSPU_FLOAT_NATIVE -frounding-math`. On 112 recorded inputs of the
+eight busiest sound functions: 3,008 us before, 840 us after, the same registers, memory and channel calls.
+Upstream candidate: yes.

@@ -23,7 +23,7 @@
 extern "C" {
 #endif
 /* What the program hands to game_start. Both sides check size and version. */
-#define NCAA_GAME_ABI 1u
+#define NCAA_GAME_ABI 2u          /* 2: the program sets the rounding mode of SPU code (ncaa_game_native) */
 typedef struct ncaa_game_host {
     uint32_t size, abi;
     uint8_t* vm_base;

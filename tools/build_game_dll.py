@@ -9,6 +9,11 @@ the recompiled game and is made on each player's computer from their own copy
 A stopped build continues where it was: a file is compiled again only when it
 or its command changed. Lines that start with "@" are for the setup program:
   @progress <0-1000> <seconds left, or -1>
+
+Everything is compiled for AVX2 and FMA when this computer's processor has them:
+SPU arithmetic then runs about three times as fast, and the game's own fused
+multiply-adds are one instruction in place of a library call, with the same results
+to the last bit. Set NCAA_CPU=sse41 for a library that runs on every processor.
 """
 import argparse, ctypes, hashlib, os, subprocess, sys, threading, time
 
@@ -49,12 +54,26 @@ def find_llvm():
     raise SystemExit('clang.exe and lld-link.exe not found. Install LLVM, or set NCAA_LLVM to its bin folder.')
 
 
-def sources(gen_ppu, gen_spu):
+def has_avx2(clang):
+    """Whether this computer can run AVX2 and FMA, as clang sees it."""
+    if os.environ.get('NCAA_CPU', '').lower() == 'sse41': return False
+    r = subprocess.run([clang, '--target=x86_64-pc-windows-msvc', '-march=native', '-E', '-dM', '-x', 'c', 'NUL' if os.name == 'nt' else '/dev/null'],
+                       capture_output=True, text=True, errors='replace')
+    return r.returncode == 0 and '#define __AVX2__ 1' in r.stdout and '#define __FMA__ 1' in r.stdout
+
+
+NATIVE = ['-mavx2', '-mfma']
+# SPU_FLOAT_NATIVE: runtime/spu/spu_helpers.h. The program sets the processor's
+# rounding mode for this code (game_host.cpp); -frounding-math tells the compiler.
+NATIVE_SPU = NATIVE + ['-DSPU_FLOAT_NATIVE', '-frounding-math']
+
+
+def sources(gen_ppu, gen_spu, native=False):
     """(source, extra flags) of every file of the library."""
     inc = lambda *p: [x for d in p for x in ('-I', d)]
     rt = lambda *p: os.path.join(TK, 'runtime', *p)
-    ppu = inc(gen_ppu, rt('ppu'), os.path.join(TK, 'include')) + ['-std=c++20']
-    spu = inc(rt('spu'), os.path.join(TK, 'include')) + ['-std=gnu17', '-DSPU_USE_DISPATCH_MT']
+    ppu = inc(gen_ppu, rt('ppu'), os.path.join(TK, 'include')) + ['-std=c++20'] + (NATIVE if native else [])
+    spu = inc(rt('spu'), os.path.join(TK, 'include')) + ['-std=gnu17', '-DSPU_USE_DISPATCH_MT', '-DSPU_LS_NO_DIAG'] + (NATIVE_SPU if native else [])
     out = [(os.path.join(gen_ppu, f), ppu) for f in sorted(os.listdir(gen_ppu)) if f.endswith('.cpp')]
     if len(out) < 2:
         raise SystemExit(f'no lifted PPU files in {gen_ppu}: run tools/lift_all.py first')
@@ -69,15 +88,17 @@ def sources(gen_ppu, gen_spu):
         raise SystemExit(f'no lifted SPU files in {gen_spu}: run tools/lift_all.py first')
     # Its two thread-locals only serve a diagnostic (PS3_SPU_PCWATCH).
     out.append((rt('spu', 'spu_dispatch_mt.c'), spu + ['-D_Thread_local=']))
-    out.append((os.path.join(DLL, 'game_dll.c'), ['-std=gnu17', '-fno-builtin']))
+    out.append((os.path.join(DLL, 'game_dll.c'), ['-std=gnu17', '-fno-builtin'] + (['-DNCAA_NATIVE=1'] if native else [])))
     return out
 
 
 def newest_header(gen_ppu):
-    t = 0
-    for d in (DLL, os.path.join(DLL, 'include'), os.path.join(TK, 'runtime', 'spu'), os.path.join(TK, 'runtime', 'ppu')):
-        t = max([t] + [os.path.getmtime(os.path.join(d, f)) for f in os.listdir(d) if f.endswith('.h')])
-    return max(t, os.path.getmtime(os.path.join(gen_ppu, 'ppu_recomp.h')))
+    """When a header last changed that PPU files (.cpp) read, and one that SPU files (.c) read."""
+    def newest(*folders):
+        return max(os.path.getmtime(os.path.join(d, f)) for d in folders for f in os.listdir(d) if f.endswith('.h'))
+    both = newest(DLL, os.path.join(DLL, 'include'))
+    return {'.cpp': max(both, newest(os.path.join(TK, 'runtime', 'ppu')), os.path.getmtime(os.path.join(gen_ppu, 'ppu_recomp.h'))),
+            '.c': max(both, newest(os.path.join(TK, 'runtime', 'spu')))}
 
 
 class Build:
@@ -100,7 +121,7 @@ class Build:
         try:
             with open(o + '.cmd', encoding='utf-8') as f:
                 if f.read() != ' '.join(self.command(src, flags)): return False
-            return os.path.getmtime(o) >= max(os.path.getmtime(src), self.headers)
+            return os.path.getmtime(o) >= max(os.path.getmtime(src), self.headers[os.path.splitext(src)[1]])
         except OSError:
             return False
 
@@ -172,7 +193,9 @@ def main():
     if not os.path.exists(a.host_lib): raise SystemExit(f'not found: {a.host_lib}')
     llvm = find_llvm()
     ppu, spu = os.path.join(a.gen, 'ppu_v102'), os.path.join(a.gen, 'spu_all')
-    files = sources(ppu, spu)
+    native = has_avx2(os.path.join(llvm, 'clang.exe'))
+    print('Compiling for ' + ('AVX2 and FMA' if native else 'SSE4.1'), flush=True)
+    files = sources(ppu, spu, native)
     b = Build(os.path.join(llvm, 'clang.exe'), os.path.abspath(a.work or os.path.join(a.gen, '..', 'dll')),
               a.jobs or default_jobs(), newest_header(ppu))
     objs = b.run(files)

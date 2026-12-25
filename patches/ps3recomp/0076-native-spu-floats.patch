@@ -1,0 +1,319 @@
+diff --git a/runtime/spu/spu_channels.c b/runtime/spu/spu_channels.c
+index 72219dc1..714b378f 100644
+--- a/runtime/spu/spu_channels.c
++++ b/runtime/spu/spu_channels.c
+@@ -242,8 +242,23 @@ void spu_stop(spu_context* ctx)
+  * on entry to spu_run_with_halt and the caller's FPCR is put back on the way out: a run can
+  * happen synchronously on a PPU thread (a workload dispatched from the PPU caller), whose
+  * lifted floating point must keep round to nearest with denormals. Double precision restores
+- * the default around itself inside a run. arm64 only; elsewhere the exact forms always run.
+- * Returns the FPCR to restore, or ~0 when nothing was changed. */
++ * the default around itself inside a run.
++ *
++ * On x86 the native forms are chosen when the lifted code is compiled (SPU_FLOAT_NATIVE), and
++ * then the mode is not a choice: a program that links or loads such code calls
++ * spu_float_native(1) before its first SPU run (0: this build cannot). The other forms of the helpers, this file's and
++ * the interpreter's among them, give the same answers in either mode.
++ * Returns the FPCR (MXCSR) to restore, or ~0 when nothing was changed. */
++#if defined(SPU_MXCSR_RZFZ)
++#  ifdef SPU_FLOAT_NATIVE
++static int s_float_native = 1;
++#  else
++static int s_float_native = 0;
++#  endif
++int spu_float_native(int on) { s_float_native = on; return 1; }
++#else
++int spu_float_native(int on) { return !on; }
++#endif
+ static uint64_t spu_float_mode_enter(void)
+ {
+ #if defined(__aarch64__) && defined(__ARM_NEON) && !defined(SPU_SCALAR_HELPERS)
+@@ -260,6 +275,12 @@ static uint64_t spu_float_mode_enter(void)
+     if (v == SPU_FPCR_RZFZ) return ~0ull;   /* nested run: the outer one restores */
+     __asm__ volatile("msr fpcr, %0" :: "r"((uint64_t)SPU_FPCR_RZFZ));
+     return v;
++#elif defined(SPU_MXCSR_RZFZ)
++    if (!s_float_native) return ~0ull;
++    const uint64_t v = spu__fpcr_now();
++    if (v == SPU_MXCSR_RZFZ) return ~0ull;  /* nested run: the outer one restores */
++    spu__fpcr_put(SPU_MXCSR_RZFZ);
++    return v;
+ #else
+     return ~0ull;
+ #endif
+@@ -268,6 +289,8 @@ static void spu_float_mode_leave(uint64_t outer)
+ {
+ #if defined(__aarch64__) && defined(__ARM_NEON) && !defined(SPU_SCALAR_HELPERS)
+     if (outer != ~0ull) __asm__ volatile("msr fpcr, %0" :: "r"(outer));
++#elif defined(SPU_MXCSR_RZFZ)
++    if (outer != ~0ull) spu__fpcr_put(outer);
+ #else
+     (void)outer;
+ #endif
+diff --git a/runtime/spu/spu_context.h b/runtime/spu/spu_context.h
+index e2f87774..9d7c75aa 100644
+--- a/runtime/spu/spu_context.h
++++ b/runtime/spu/spu_context.h
+@@ -573,7 +573,9 @@ static inline __m128i spu_ls_bswap_words(__m128i x) {
+  * words and ctx->image_id/policy_mode/ls cannot be kept in registers across
+  * them. Three gates (probe word, image_id==2 && policy_mode, watch count) were
+  * 4 loads and 3 branches per lqd in a retail title's hottest job; one is a
+- * load and a branch. */
++ * load and a branch. Lifted code compiled with SPU_LS_NO_DIAG has none of it
++ * (a byte-copy loop runs at twice the speed); the four diagnostics then see
++ * only the accesses of the runtime itself. */
+ 
+ /* The diagnostic gates the inline helpers below read. Defined here rather than
+  * in spu_channels.c, as one merged definition per program (selectany / weak),
+@@ -649,8 +651,10 @@ static SPU_NOINLINE_COLD void spu_ls_read_diag(const spu_context* ctx, uint32_t
+ static inline u128 spu_ls_read128(const spu_context* ctx, uint32_t lsa)
+ {
+     u128 v;
++#ifndef SPU_LS_NO_DIAG
+     if (__builtin_expect(g_spu_ls_rdiag != 0, 0))
+         spu_ls_read_diag(ctx, lsa);
++#endif
+     lsa &= SPU_LS_MASK & ~0xFu;
+     const uint8_t* p = &ctx->ls[lsa];
+ #if defined(__ARM_NEON)
+@@ -770,8 +774,10 @@ static inline void spu_ls_write128(spu_context* ctx, uint32_t lsa, u128 val)
+         p[i*4 + 3] = (uint8_t)w;
+     }
+ #endif
++#ifndef SPU_LS_NO_DIAG
+     if (__builtin_expect(g_spu_ls_wdiag != 0, 0))
+         spu_ls_write_diag(ctx, lsa, val);
++#endif
+ }
+ 
+ /* ---------------------------------------------------------------------------
+diff --git a/runtime/spu/spu_helpers.h b/runtime/spu/spu_helpers.h
+index 9691a152..8bdef783 100644
+--- a/runtime/spu/spu_helpers.h
++++ b/runtime/spu/spu_helpers.h
+@@ -1032,6 +1032,68 @@ SPU__NV_INLINE u128 spu_fm(u128 a, u128 b) { return spu__nv_rz() ? spu__rz_fm(a,
+ SPU__NV_INLINE u128 spu_fma(u128 a, u128 b, u128 c)  { return SPU__NV_FMA(a, b, c, 0, 0); }            /* a*b + c */
+ SPU__NV_INLINE u128 spu_fms(u128 a, u128 b, u128 c)  { return SPU__NV_FMA(a, b, c, 0, 0x80000000u); }  /* a*b - c */
+ SPU__NV_INLINE u128 spu_fnms(u128 a, u128 b, u128 c) { return SPU__NV_FMA(a, b, c, 0x80000000u, 0); }  /* c - a*b */
++#elif defined(SPU_FLOAT_NATIVE) && defined(__AVX2__) && defined(__FMA__) && !defined(SPU_SCALAR_HELPERS)
++/* SPU_FLOAT_NATIVE: the spu__rz_* forms above, on x86. The code compiled this way runs with MXCSR at
++ * SPU_MXCSR_RZFZ, always: the program calls spu_float_native(1) before the first SPU run
++ * (spu_channels.c). The host's own single-precision ops then truncate like the SPU, and read and
++ * write a denormal as zero. What is left is the +0 rule and one compare: an operand of extended
++ * range is Inf or NaN here and gives Inf or NaN, a result that leaves the normal range stops at
++ * FLT_MAX, and those lanes are redone one by one (integer arithmetic, no rounding mode).
++ * About eight instructions instead of forty. Compile with -frounding-math, so the compiler never
++ * folds one of these ops in its own rounding mode, and without contraction. */
++#include <immintrin.h>
++#define SPU__XR_INLINE static inline __attribute__((always_inline))
++#define SPU__XR_SLOW   static __attribute__((noinline, cold, unused))
++#define SPU__XR_LANES(v, m) uint32_t m[4]; _mm_storeu_si128((__m128i*)m, v)
++SPU__XR_INLINE __m128i spu__xr_i(__m128 v) { return _mm_castps_si128(v); }
++SPU__XR_INLINE __m128 spu__xr_ld(u128 a) { return _mm_loadu_ps(a._f32); }
++SPU__XR_SLOW __m128i spu__xr_fa_fix(__m128i r, __m128i ok, __m128 a, __m128 b) {
++    SPU__XR_LANES(r, o); SPU__XR_LANES(ok, m); SPU__XR_LANES(spu__xr_i(a), x); SPU__XR_LANES(spu__xr_i(b), y);
++    for (int i = 0; i < 4; i++) if (!m[i]) o[i] = spu__fa_any(x[i], y[i]);
++    return _mm_loadu_si128((const __m128i*)o);
++}
++SPU__XR_SLOW __m128i spu__xr_fm_fix(__m128i r, __m128i ok, __m128 a, __m128 b) {
++    SPU__XR_LANES(r, o); SPU__XR_LANES(ok, m); SPU__XR_LANES(spu__xr_i(a), x); SPU__XR_LANES(spu__xr_i(b), y);
++    for (int i = 0; i < 4; i++) if (!m[i]) o[i] = spu__fm_any(x[i], y[i]);
++    return _mm_loadu_si128((const __m128i*)o);
++}
++SPU__XR_SLOW __m128i spu__xr_fma_fix(__m128i r, __m128i ok, __m128 a, __m128 b, __m128 c, uint32_t negp, uint32_t negc) {
++    SPU__XR_LANES(r, o); SPU__XR_LANES(ok, m); SPU__XR_LANES(spu__xr_i(a), x); SPU__XR_LANES(spu__xr_i(b), y);
++    SPU__XR_LANES(spu__xr_i(c), z);
++    for (int i = 0; i < 4; i++) if (!m[i]) o[i] = spu__fma_any(x[i], y[i], z[i], negp, negc);
++    return _mm_loadu_si128((const __m128i*)o);
++}
++/* s -> the register: zeros made +0; FIX, which sees r and ok, for the lanes at FLT_MAX and above */
++#define SPU__XR_RET(s, FIX) do { \
++        const __m128i u_ = spu__xr_i(s), mag_ = _mm_and_si128(u_, _mm_set1_epi32(0x7FFFFFFF)); \
++        const __m128i ok = _mm_cmpgt_epi32(_mm_set1_epi32(0x7F7FFFFF), mag_); \
++        __m128i r = _mm_andnot_si128(_mm_cmpeq_epi32(mag_, _mm_setzero_si128()), u_); \
++        if (__builtin_expect(_mm_movemask_ps(_mm_castsi128_ps(ok)) != 0xF, 0)) r = FIX; \
++        u128 q_; _mm_storeu_si128((__m128i*)q_._u32, r); return q_; } while (0)
++SPU__XR_INLINE u128 spu_fa(u128 a, u128 b) {
++    const __m128 x = spu__xr_ld(a), y = spu__xr_ld(b);
++    SPU__XR_RET(_mm_add_ps(x, y), spu__xr_fa_fix(r, ok, x, y));
++}
++SPU__XR_INLINE u128 spu_fs(u128 a, u128 b) {
++    const __m128 x = spu__xr_ld(a), y = spu__xr_ld(b);
++    SPU__XR_RET(_mm_sub_ps(x, y), spu__xr_fa_fix(r, ok, x, _mm_xor_ps(y, _mm_set1_ps(-0.0f))));
++}
++SPU__XR_INLINE u128 spu_fm(u128 a, u128 b) {
++    const __m128 x = spu__xr_ld(a), y = spu__xr_ld(b);
++    SPU__XR_RET(_mm_mul_ps(x, y), spu__xr_fm_fix(r, ok, x, y));
++}
++SPU__XR_INLINE u128 spu_fma(u128 a, u128 b, u128 c) {                                                  /* a*b + c */
++    const __m128 x = spu__xr_ld(a), y = spu__xr_ld(b), z = spu__xr_ld(c);
++    SPU__XR_RET(_mm_fmadd_ps(x, y, z), spu__xr_fma_fix(r, ok, x, y, z, 0, 0));
++}
++SPU__XR_INLINE u128 spu_fms(u128 a, u128 b, u128 c) {                                                  /* a*b - c */
++    const __m128 x = spu__xr_ld(a), y = spu__xr_ld(b), z = spu__xr_ld(c);
++    SPU__XR_RET(_mm_fmsub_ps(x, y, z), spu__xr_fma_fix(r, ok, x, y, z, 0, 0x80000000u));
++}
++SPU__XR_INLINE u128 spu_fnms(u128 a, u128 b, u128 c) {                                                 /* c - a*b */
++    const __m128 x = spu__xr_ld(a), y = spu__xr_ld(b), z = spu__xr_ld(c);
++    SPU__XR_RET(_mm_fnmadd_ps(x, y, z), spu__xr_fma_fix(r, ok, x, y, z, 0x80000000u, 0));
++}
+ #elif defined(__AVX2__) && !defined(SPU_SCALAR_HELPERS)
+ /* The NEON fast path above, on x86 with AVX2: the four lanes widened to one f64x4 (exact),
+  * the operation, the 29 low significand bits cleared, narrowed (exact). Same lane rules: an
+@@ -1469,10 +1531,16 @@ static inline u128 spu_dfcmgt_h_(u128 a, u128 b) { u128 r; for(int i=0;i<2;i++){
+  * flush-to-zero) computes them with the default FPCR: the operands and the result pass through
+  * empty asm statements placed between the two FPCR writes, so the compiler cannot move a double
+  * op outside them. Double precision is rare in SPU code; the two writes (~20 ns) only happen on
+- * such a thread. */
+-#if defined(__aarch64__)
++ * such a thread. On x86 the same with MXCSR, whose bits here are 0 by default (SPU_FLOAT_NATIVE). */
++#if SPU_X86 && (defined(__GNUC__) || defined(__clang__))
++#define SPU_MXCSR_RZFZ 0xE040u        /* round toward zero (bits 13-14), flush to zero (15), denormals are zero (6) */
++static inline uint64_t spu__fpcr_now(void) { return _mm_getcsr() & SPU_MXCSR_RZFZ; }
++static inline void spu__fpcr_put(uint64_t v) { _mm_setcsr((_mm_getcsr() & ~SPU_MXCSR_RZFZ) | (unsigned)v); }
++#elif defined(__aarch64__)
+ static inline uint64_t spu__fpcr_now(void) { uint64_t v; __asm__ volatile("mrs %0, fpcr" : "=r"(v)); return v; }
+ static inline void spu__fpcr_put(uint64_t v) { __asm__ volatile("msr fpcr, %0" :: "r"(v)); }
++#endif
++#if defined(__aarch64__) || (SPU_X86 && (defined(__GNUC__) || defined(__clang__)))
+ #define SPU__DP_RN1(f) static inline u128 f(u128 a) { const uint64_t m = spu__fpcr_now(); \
+     if (__builtin_expect(m == 0, 1)) return f##_h_(a); \
+     spu__fpcr_put(0); __asm__ volatile("" : "+m"(a)); u128 r = f##_h_(a); \
+@@ -1922,33 +1990,37 @@ static inline u128 spu_fsmbi(int32_t imm) {
+  * a word, 0..7 for a doubleword. Every store is mapped through SPU_W to land at
+  * the right host index. Verified to compose correctly with the fixed shufb for
+  * both cbd-generated and immediate/LS-constant controls. */
+-/* The base pattern (selector 0x10+t at SPU byte t) is these four host words; the loops that
+- * built it byte by byte were a visible cost (cbd/chd is how the SPU stores a byte/halfword). */
+-static inline u128 spu__ctl_base(void) {
+-    u128 r; r._u32[0] = 0x10111213u; r._u32[1] = 0x14151617u; r._u32[2] = 0x18191A1Bu; r._u32[3] = 0x1C1D1E1Fu;
+-    return r;
+-}
+-static inline u128 spu_cbd_pos(int pos) {
+-    u128 r = spu__ctl_base();
+-    r._u8[SPU_W(pos & 0xF)] = 0x03;                 /* a's preferred byte = SPU byte 3 */
+-    return r;
+-}
+-static inline u128 spu_chd_pos(int pos) {
+-    u128 r = spu__ctl_base();
+-    /* SPU bytes p, p+1 (p even) are one host halfword: 0x02 at SPU p, 0x03 at p+1. */
+-    r._u16[(((pos & 0xF) & ~1) >> 1) ^ 1] = 0x0203u;
+-    return r;
+-}
+-static inline u128 spu_cwd_pos(int pos) {
+-    u128 r = spu__ctl_base();
+-    r._u32[((pos & 0xF) & ~3) >> 2] = 0x00010203u;   /* a SPU bytes 0..3 (preferred word) */
+-    return r;
+-}
+-static inline u128 spu_cdd_pos(int pos) {
+-    u128 r = spu__ctl_base();
+-    const int w = ((pos & 0xF) & ~7) >> 2;            /* a SPU bytes 0..7 (preferred dword) */
+-    r._u32[w] = 0x00010203u; r._u32[w + 1] = 0x04050607u;
+-    return r;
++/* The base pattern (selector 0x10+t at SPU byte t) is the four host words 0x10111213, 0x14151617,
++ * 0x18191A1B, 0x1C1D1E1F. */
++/* One table entry per position. Building the control in memory (the base, then one byte, halfword
++ * or word over it) and reading it back as a vector cannot be store-forwarded: a stall of about 12
++ * cycles on every byte an SPU program stores. */
++typedef union spu__ctl { uint32_t w[4]; u128 q; } spu__ctl;
++#define SPU__CTL(n, v) {{ (n) == 0 ? (v) : 0x10111213u, (n) == 1 ? (v) : 0x14151617u, \
++                          (n) == 2 ? (v) : 0x18191A1Bu, (n) == 3 ? (v) : 0x1C1D1E1Fu }}
++static inline u128 spu_cbd_pos(int pos) {           /* a's preferred byte = SPU byte 3 */
++    static const spu__ctl t[16] = {
++        SPU__CTL(0, 0x03111213u), SPU__CTL(0, 0x10031213u), SPU__CTL(0, 0x10110313u), SPU__CTL(0, 0x10111203u),
++        SPU__CTL(1, 0x03151617u), SPU__CTL(1, 0x14031617u), SPU__CTL(1, 0x14150317u), SPU__CTL(1, 0x14151603u),
++        SPU__CTL(2, 0x03191A1Bu), SPU__CTL(2, 0x18031A1Bu), SPU__CTL(2, 0x1819031Bu), SPU__CTL(2, 0x18191A03u),
++        SPU__CTL(3, 0x031D1E1Fu), SPU__CTL(3, 0x1C031E1Fu), SPU__CTL(3, 0x1C1D031Fu), SPU__CTL(3, 0x1C1D1E03u) };
++    return t[pos & 0xF].q;
++}
++static inline u128 spu_chd_pos(int pos) {           /* a's preferred halfword = SPU bytes 2, 3 */
++    static const spu__ctl t[8] = {
++        SPU__CTL(0, 0x02031213u), SPU__CTL(0, 0x10110203u), SPU__CTL(1, 0x02031617u), SPU__CTL(1, 0x14150203u),
++        SPU__CTL(2, 0x02031A1Bu), SPU__CTL(2, 0x18190203u), SPU__CTL(3, 0x02031E1Fu), SPU__CTL(3, 0x1C1D0203u) };
++    return t[(pos & 0xF) >> 1].q;
++}
++static inline u128 spu_cwd_pos(int pos) {           /* a SPU bytes 0..3 (preferred word) */
++    static const spu__ctl t[4] = {
++        SPU__CTL(0, 0x00010203u), SPU__CTL(1, 0x00010203u), SPU__CTL(2, 0x00010203u), SPU__CTL(3, 0x00010203u) };
++    return t[(pos & 0xF) >> 2].q;
++}
++static inline u128 spu_cdd_pos(int pos) {           /* a SPU bytes 0..7 (preferred dword) */
++    static const spu__ctl t[2] = {
++        {{ 0x00010203u, 0x04050607u, 0x18191A1Bu, 0x1C1D1E1Fu }}, {{ 0x10111213u, 0x14151617u, 0x00010203u, 0x04050607u }} };
++    return t[(pos & 0xF) >> 3].q;
+ }
+ static inline u128 spu_cbd(u128 a, int i7){ return spu_cbd_pos((int)a._u32[0]+i7); }
+ static inline u128 spu_chd(u128 a, int i7){ return spu_chd_pos((int)a._u32[0]+i7); }
+@@ -1959,11 +2031,6 @@ static inline u128 spu_cwd(u128 a, int i7) {
+     uint32x4_t m = vceqq_u32(vld1q_u32(lane), vdupq_n_u32((((uint32_t)a._u32[0] + (uint32_t)i7) >> 2) & 3));
+     return spu__st(vbslq_u32(m, vdupq_n_u32(0x00010203u), vld1q_u32(base)));
+ }
+-#elif SPU_X86
+-static inline u128 spu_cwd(u128 a, int i7) {
+-    const __m128i m = _mm_cmpeq_epi32(_mm_setr_epi32(0, 1, 2, 3), _mm_set1_epi32((int)((((uint32_t)a._u32[0] + (uint32_t)i7) >> 2) & 3)));
+-    return spu__xs(_mm_blendv_epi8(_mm_setr_epi32(0x10111213, 0x14151617, 0x18191A1B, 0x1C1D1E1F), _mm_set1_epi32(0x00010203), m));
+-}
+ #else
+ static inline u128 spu_cwd(u128 a, int i7) { return spu_cwd_ref(a, i7); }
+ #endif
+diff --git a/runtime/spu/tests/test_spu_float_est.c b/runtime/spu/tests/test_spu_float_est.c
+index 0cda949f..1ec64df9 100644
+--- a/runtime/spu/tests/test_spu_float_est.c
++++ b/runtime/spu/tests/test_spu_float_est.c
+@@ -67,6 +67,9 @@ int main(void)
+     return 0;
+ #else
+     const long N = 2000000;
++#ifdef SPU_FLOAT_NATIVE       /* on a thread in the mode that code runs in; the references are integer arithmetic */
++    spu__fpcr_put(SPU_MXCSR_RZFZ);
++#endif
+     for (long it = 0; it < N; it++) {
+         u128 f, g, n;
+         for (int k = 0; k < 4; k++) { f._u32[k] = rnd_float(); g._u32[k] = rnd_float(); n._u32[k] = rnd_int(); }
+diff --git a/runtime/spu/tests/test_spu_float_exact.c b/runtime/spu/tests/test_spu_float_exact.c
+index d9719439..a6dcd0b6 100644
+--- a/runtime/spu/tests/test_spu_float_exact.c
++++ b/runtime/spu/tests/test_spu_float_exact.c
+@@ -11,7 +11,8 @@
+  *     boundary, wide exponent gaps, zeros of every kind, extended-range words, raw words.
+  * Build (arm64; x86 with -msse4.1 for the SSE4.1 form, or -mavx2 -mfma for the AVX2 form):
+  *   cc -O2 -I runtime/spu -I include runtime/spu/tests/test_spu_float_exact.c -lm -o t && ./t [scale]
+- * scale (default 1) multiplies the pass-3 size: 1 = 64M vectors (256M lanes). */
++ * scale (default 1) multiplies the pass-3 size: 1 = 64M vectors (256M lanes); 0 leaves it out.
++ * The native x86 forms: -mavx2 -mfma -DSPU_FLOAT_NATIVE -frounding-math -ffp-contract=off. */
+ #include "spu_helpers.h"
+ #include "../../../tests/spu_ls_watch_fixture.h"
+ #include <stdio.h>
+@@ -169,9 +170,17 @@ static int all_passes(long scale, const char* mode)
+     return 0;
+ }
+ 
+-#if defined(__aarch64__) && defined(__ARM_NEON) && !defined(SPU_SCALAR_HELPERS)
++#if defined(SPU_MXCSR_RZFZ) && !defined(SPU_SCALAR_HELPERS)
++#define RZ_MODE 1
++#define SPU_FPCR_RZFZ SPU_MXCSR_RZFZ
++static uint64_t fpcr_get(void) { return spu__fpcr_now(); }
++static void fpcr_set(uint64_t v) { spu__fpcr_put(v); }
++#elif defined(__aarch64__) && defined(__ARM_NEON) && !defined(SPU_SCALAR_HELPERS)
++#define RZ_MODE 1
+ static uint64_t fpcr_get(void) { uint64_t v; __asm__ volatile("mrs %0, fpcr" : "=r"(v)); return v; }
+ static void fpcr_set(uint64_t v) { __asm__ volatile("msr fpcr, %0" :: "r"(v)); }
++#endif
++#ifdef RZ_MODE
+ /* SPU_FLOAT_RZ: double precision and frds must give the default-FPCR answer on a thread whose
+  * FPCR is round toward zero with flush-to-zero; FPCR must be back afterwards. */
+ static long dp_under_rz(long n)
+@@ -206,8 +215,11 @@ static long dp_under_rz(long n)
+ int main(int argc, char** argv)
+ {
+     const long scale = argc > 1 ? atol(argv[1]) : 1;
+-    int rc = all_passes(scale, "default (round to nearest)");
+-#if defined(__aarch64__) && defined(__ARM_NEON) && !defined(SPU_SCALAR_HELPERS)
++    int rc = 0;
++#ifndef SPU_FLOAT_NATIVE                    /* those forms exist for the other mode only */
++    rc = all_passes(scale, "default (round to nearest)");
++#endif
++#ifdef RZ_MODE
+     /* SPU_FLOAT_RZ: the same passes on a thread running round toward zero with flush-to-zero,
+      * where spu_fa.. take their native form. */
+     fpcr_set(SPU_FPCR_RZFZ);

@@ -35,12 +35,17 @@ def main():
 
         # A file is compiled again when it, a header or its command changed, and not otherwise.
         src = os.path.join(t, 'a.c'); open(src, 'w').write('int x;')
-        w = b.Build('clang', os.path.join(t, 'obj'), 1, 0); os.makedirs(w.objdir)
+        w = b.Build('clang', os.path.join(t, 'obj'), 1, {'.c': 0, '.cpp': 0}); os.makedirs(w.objdir)
         assert not w.current(src, [])
         open(w.obj(src), 'w').write('o'); open(w.obj(src) + '.cmd', 'w').write(' '.join(w.command(src, [])))
         assert w.current(src, []) and not w.current(src, ['-O1'])
-        w.headers = os.path.getmtime(w.obj(src)) + 5
+        w.headers['.cpp'] = os.path.getmtime(w.obj(src)) + 5
+        assert w.current(src, [])                       # a header that only PPU files read
+        w.headers['.c'] = w.headers['.cpp']
         assert not w.current(src, [])
+    clang = os.path.join(b.find_llvm(), 'clang.exe')
+    os.environ['NCAA_CPU'] = 'sse41'; assert not b.has_avx2(clang); del os.environ['NCAA_CPU']
+    assert b.has_avx2(clang) in (True, False)
     assert [b.default_jobs(c, (0, f)) for c, f in ((24, 14), (12, 26), (8, 4), (4, 1))] == [13, 12, 2, 1]
     assert b.default_jobs() >= 1 and len(s.recipe()) == 16 and s.recipe() == s.recipe()
     # The two lists name what they should: every import of the library is an export of the program.

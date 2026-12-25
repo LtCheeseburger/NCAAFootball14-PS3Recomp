@@ -8,6 +8,7 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
+#include <intrin.h>
 
 #include "dll/game_dll.h"
 
@@ -24,6 +25,7 @@ extern __declspec(thread) void (*g_spu_trampoline_fn)(spu_context*);
 extern unsigned long _tls_index;
 void spu_direct_init(void);                     /* spu_drain.c */
 unsigned* spu_ls_watch_list(int* out_n);        /* spu_channels.c */
+int spu_float_native(int on);                   /* spu_channels.c */
 void spu_coh_reserve(spu_context*, uint32_t ea);/* spu_coherency.c */
 
 /* The toolkit finds guest functions through these two names. In a single
@@ -42,6 +44,19 @@ static void fail(const char* text)
     fflush(stderr);
     if (!GetEnvironmentVariableA("NCAA_NO_DIALOG", NULL, 0))
         MessageBoxA(NULL, text, "NCAA Football 14", MB_OK | MB_ICONERROR);
+}
+
+/* AVX2 and FMA in the processor, and the AVX registers saved by Windows. */
+static bool cpu_has_avx2_fma(void)
+{
+    int r[4];
+    __cpuid(r, 0);
+    if (r[0] < 7) return false;
+    __cpuid(r, 1);
+    const int need = 1 << 12 | 1 << 27 | 1 << 28;           /* FMA, OSXSAVE, AVX */
+    if ((r[2] & need) != need || !IsProcessorFeaturePresent(PF_AVX2_INSTRUCTIONS_AVAILABLE)) return false;
+    __cpuidex(r, 7, 0);
+    return (r[1] & 1 << 5) != 0;
 }
 
 extern "C" int ncaa_game_load(void)
@@ -66,6 +81,16 @@ extern "C" int ncaa_game_load(void)
         return 0;
     }
     game_start_fn start = (game_start_fn)(void*)GetProcAddress(dll, "game_start");
+
+    /* tools/build_game_dll.py compiles for the processor it runs on. */
+    const int* native = (const int*)(void*)GetProcAddress(dll, "ncaa_game_native");
+    if (native && *native) {
+        if (!cpu_has_avx2_fma()) {
+            fail("game.dll was made on a computer with a newer processor.\n\nRun the setup program again on this one.");
+            return 0;
+        }
+        if (!spu_float_native(1)) { fail("This program cannot run a game.dll made for AVX2."); return 0; }
+    }
 
     spu_direct_init();
     int watch = 0; spu_ls_watch_list(&watch);
@@ -95,6 +120,7 @@ extern "C" int ncaa_game_load(void)
     }
     memcpy(function_table, table, (size_t)count * sizeof *table);
     function_table_count = count;
-    fprintf(stderr, "[game] game.dll: %llu PPU functions\n", (unsigned long long)count);
+    fprintf(stderr, "[game] game.dll: %llu PPU functions, compiled for %s\n", (unsigned long long)count,
+            native && *native ? "AVX2 and FMA" : "SSE4.1");
     return 1;
 }
