@@ -28,6 +28,13 @@ struct Setup {
     done: bool,
 }
 
+/// What the saves screen shows. `open`: the save whose older versions are listed.
+struct Saves {
+    live: Vec<saves::Save>,
+    kept: Vec<saves::Kept>,
+    open: Option<String>,
+}
+
 struct Launcher {
     root: PathBuf,
     disc: String,
@@ -38,7 +45,8 @@ struct Launcher {
     problems: Vec<String>,
     game: Option<Child>,
     setup: Option<(Child, Receiver<String>, Setup)>,
-    kept: Option<Vec<saves::Kept>>, // the list of older saves, while it is on screen
+    home: PathBuf,         // the folder of the saves
+    saves: Option<Saves>,  // the saves screen, while it is open
     backdrop: egui::TextureHandle,
     logo: egui::TextureHandle,
 }
@@ -94,12 +102,15 @@ impl Launcher {
         if own.is_file() { own } else { "python".into() }
     }
 
-    /// game.dll is there and was made for this release.
+    /// game.dll is there and was made for this release and for a processor like this one.
     fn check_ready(&mut self) {
         let read = |n: &str| fs::read_to_string(self.root.join(n)).map(|s| s.trim().to_owned()).ok();
+        let made = read("game.dll.txt").unwrap_or_default();
+        let (recipe, cpu) = made.split_once(' ').unwrap_or((&made, ""));
         let wanted = read("recipe.txt");
         self.ready = self.root.join("game.dll").is_file()
-            && (wanted.is_none() || wanted == read("game.dll.txt"));
+            && (wanted.is_none() || wanted.as_deref() == Some(recipe))
+            && (cpu != "avx2" || (is_x86_feature_detected!("avx2") && is_x86_feature_detected!("fma")));
     }
 
     fn save_paths(&self) {
@@ -115,6 +126,7 @@ impl Launcher {
             .env("NCAA14_DISC", self.disc.trim())
             .env("NCAA14_GAME", self.update.trim())
             .env("NCAA_ELF", self.elf.trim())
+            .env("PS3_GAMEDATA_ROOT", &self.home)
             .env("PYTHONUTF8", "1");
         c
     }
@@ -227,37 +239,83 @@ impl Launcher {
         }
     }
 
-    fn save_root(&self) -> PathBuf {
-        saves::root(&env::var_os("PS3_GAMEDATA_ROOT").map_or_else(|| self.root.join("gamedata"), PathBuf::from))
+    fn list_saves(&mut self, open: Option<String>) {
+        let root = saves::root(&self.home);
+        self.saves = Some(Saves { live: saves::live(&root), kept: saves::list(&root), open });
     }
 
-    fn older_saves(&mut self, ui: &mut egui::Ui, busy: bool) {
-        let Some(kept) = &self.kept else { return };
-        ui.label(RichText::new("Older saves").strong().size(19.));
-        ui.label(RichText::new("The game keeps the last 10 versions of every save, and saves you deleted. The save you have now is kept too when you restore one.")
-            .small().color(GREY));
-        if kept.is_empty() { ui.label("There are none yet."); }
-        if busy && !kept.is_empty() { ui.label(RichText::new("Close the game to restore a save.").color(GOLD)); }
-        let mut pick = None;
-        egui::ScrollArea::vertical().max_height((ui.available_height() - 76.).max(80.)).auto_shrink([false, true]).show(ui, |ui| {
-            for (i, k) in kept.iter().enumerate() {
+    fn saves_screen(&mut self, ui: &mut egui::Ui, busy: bool) {
+        let Some(now) = self.saves.take() else { return };
+        let root = saves::root(&self.home);
+        let Saves { live, kept, mut open } = now;
+        let mut said: Option<Vec<Result<String, String>>> = None;
+        let mut back = false;
+        let one = |r: std::io::Result<()>, ok: String, name: &str| vec![r.map(|()| ok).map_err(|e| format!("{name}: {e}"))];
+        let note = |ui: &mut egui::Ui, t: &str| { ui.label(RichText::new(t).small().color(GREY)); };
+        let title = open.as_deref().map_or("Saves".to_owned(), |n| format!("Older versions of {}", saves::label(n)));
+        ui.label(RichText::new(title).strong().size(19.));
+        note(ui, if open.is_some() { "Restore puts a version back. The save you have now is kept too, so you can change your mind." }
+            else { "Every save keeps its last 10 versions and one per day for 14 days. A damaged save is replaced by its newest good version when the game starts." });
+        if busy { ui.label(RichText::new("Close the game to change saves.").color(GOLD)); }
+        let room = (ui.available_height() - 118.).max(80.);
+        egui::ScrollArea::vertical().max_height(room).auto_shrink([false, true]).show(ui, |ui| {
+            let old = |ui: &mut egui::Ui, k: &saves::Kept, named: bool| {
                 ui.horizontal(|ui| {
-                    if ui.add_enabled(!busy, egui::Button::new("Restore")).clicked() { pick = Some(i); }
-                    ui.label(RichText::new(saves::label(&k.name)).strong());
-                    ui.label(RichText::new(format!("{}{}", saves::ago(k.saved), if k.deleted { ", deleted" } else { "" })).color(GREY));
+                    let go = ui.add_enabled(!busy, egui::Button::new("Restore")).clicked();
+                    if named { ui.label(RichText::new(saves::label(&k.name)).strong()); }
+                    ui.label(RichText::new(format!("saved {}", saves::when(k.saved))).color(GREY));
+                    go
+                }).inner.then(|| one(saves::restore(&root, k), format!("{}, saved {}, is back.", saves::label(&k.name), saves::when(k.saved)), &saves::label(&k.name)))
+            };
+            if let Some(name) = open.clone() {
+                for k in kept.iter().filter(|k| !k.deleted && k.name == name) { said = old(ui, k, false).or(said.take()); }
+                return;
+            }
+            if live.is_empty() { ui.label("There are none yet."); }
+            for s in &live {
+                let (name, older) = (saves::label(&s.name), kept.iter().filter(|k| !k.deleted && k.name == s.name).count());
+                ui.horizontal(|ui| {
+                    if ui.add_enabled(older > 0, egui::Button::new(format!("Versions ({older})"))).clicked() { open = Some(s.name.clone()); }
+                    if ui.add_enabled(!busy, egui::Button::new("Delete")).clicked() {
+                        said = Some(one(saves::delete(&root, &s.name), format!("{name} is deleted. It is still in the list below."), &name));
+                    }
+                    ui.label(RichText::new(&name).strong());
+                    ui.label(RichText::new(format!("{}, {}", saves::ago(s.saved), saves::size(s.size))).color(GREY));
                 });
+                if let Some(p) = &s.problem { ui.label(RichText::new(format!("{name}: {p}")).small().color(RED)); }
+            }
+            if kept.iter().any(|k| k.deleted) { ui.add_space(6.); ui.label(RichText::new("Deleted or replaced").strong()); }
+            for k in kept.iter().filter(|k| k.deleted) { said = old(ui, k, true).or(said.take()); }
+        });
+        ui.horizontal(|ui| {
+            if ui.button("Back").clicked() { if open.is_some() { open = None } else { back = true } }
+            if open.is_some() { return; }
+            if ui.add_enabled(!busy, egui::Button::new("Bring saves in…")).on_hover_text("From RPCS3, an older release, or a copy: choose its folder").clicked() {
+                if let Some(p) = folder("The folder of RPCS3, of an older release, or of a save", "") { said = Some(saves::bring_in(&root, &p)); }
+            }
+            if ui.add_enabled(!live.is_empty(), egui::Button::new("Copy all to…")).clicked() {
+                if let Some(p) = folder("Where to put a copy of every save", "") {
+                    said = Some(vec![saves::copy_out(&root, &p).map(|(n, to)| format!("{n} saves were copied to {}.", to.display())).map_err(|e| format!("The saves could not be copied: {e}"))]);
+                }
+            }
+            if ui.button("Open folder").clicked() {
+                let _ = fs::create_dir_all(&root);
+                let _ = Command::new("explorer.exe").arg(root.as_os_str().to_string_lossy().replace('/', "\\")).spawn();
             }
         });
-        let picked = pick.map(|i| (saves::label(&kept[i].name), saves::ago(kept[i].saved), saves::restore(&self.save_root(), &kept[i])));
-        if let Some((name, ago, result)) = picked {
-            self.status = match result {
-                Ok(()) => format!("{name}, saved {ago}, is back."),
-                Err(e) => format!("{name} could not be restored: {e}"),
-            };
-            self.kept = Some(saves::list(&self.save_root()));
-        }
         if !self.status.is_empty() { ui.label(&self.status); }
-        if ui.button("Back").clicked() { self.kept = None; self.status.clear(); }
+        for p in &self.problems { ui.label(RichText::new(p).small().color(RED)); }
+        if let Some(said) = said {
+            let (good, bad): (Vec<_>, Vec<_>) = said.into_iter().partition(Result::is_ok);
+            self.status = good.into_iter().flatten().collect::<Vec<_>>().join(" ");
+            self.problems = bad.into_iter().filter_map(Result::err).collect();
+            self.list_saves(open);
+        } else if back {
+            self.status.clear();
+            self.problems.clear();
+        } else {
+            self.saves = Some(Saves { live, kept, open });
+        }
     }
 
     fn open(&mut self, folder: &str) {
@@ -325,7 +383,7 @@ impl eframe::App for Launcher {
                 ui.label(RichText::new("NCAA Football 14").size(30.).strong());
                 ui.add_space(6.);
                 let busy = self.setup.is_some() || self.game.is_some();
-                if self.kept.is_some() { return self.older_saves(ui, busy); }
+                if self.saves.is_some() { return self.saves_screen(ui, busy); }
                 ui.add_enabled_ui(!busy, |ui| {
                     row(ui, "Disc folder", "the folder that contains PS3_GAME", &mut self.disc,
                         |now| folder("Disc folder of BLUS31159", now).map(disc_folder));
@@ -371,7 +429,7 @@ impl eframe::App for Launcher {
                 }
                 ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
                     ui.horizontal(|ui| {
-                        if ui.button("Older saves").clicked() { self.kept = Some(saves::list(&self.save_root())); self.status.clear(); self.problems.clear(); }
+                        if ui.button("Saves").clicked() { self.list_saves(None); self.status.clear(); self.problems.clear(); }
                         if ui.button("Performance logs").clicked() { self.open(r"run\perf"); }
                         if ui.button("Crash reports").clicked() { self.open(r"run\reports"); }
                         if self.ready && !busy && ui.button("Set up again").clicked() { self.start_setup(); }
@@ -402,8 +460,9 @@ fn main() -> eframe::Result {
         };
         let backdrop = picture("backdrop", include_bytes!("../assets/backdrop.png"))?;
         let logo = picture("logo", include_bytes!("../assets/logo.png"))?;
-        let mut l = Launcher { root, disc, elf, update, ready: false, status: String::new(), problems: vec![],
-            game: None, setup: None, kept: None, backdrop, logo };
+        let home = saves::home(&root);
+        let mut l = Launcher { home, root, disc, elf, update, ready: false, status: String::new(), problems: vec![],
+            game: None, setup: None, saves: None, backdrop, logo };
         l.check_ready();
         Ok(Box::new(l))
     }))

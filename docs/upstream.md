@@ -268,3 +268,16 @@ card once per level. The first copy now fetches the surface's whole mip chain in
 served from it unless something was drawn over them. `RSX_GUEST_READ_AHEAD=0` turns it off, `RSX_GUEST_READ_DBG=1` logs
 every copy. Four of five waits are gone, but NCAA 14's reflection rebuild did not get shorter from this alone. Upstream
 candidate: yes.
+
+## The clock tells the real time (patch 0073)
+
+`sys_timer.c`. `sys_time_get_current_time` counted from the start of the program, so every save was dated 1970. It now
+returns the PC's UTC time. Upstream candidate: yes.
+
+## Damaged saves repair themselves (patch 0074)
+
+`cellSaveData.c`. Every finished save gets a checksum per file. When the title loads a save that no longer matches, the
+newest version that does takes its place, and the damaged one moves to `<save root>_deleted` instead of being lost.
+`PS3_SAVEDATA_DAYS=<days>` also keeps the last version of each day, beside the count of patch 0071. The free space the title sees
+is the drive's real one, and a save whose `PARAM.SFO` cannot be written now fails instead of looking complete. Saves
+without checksums (RPCS3's, or older ones) load as before. Test: `test_savedata_repair.c`. Upstream candidate: yes.

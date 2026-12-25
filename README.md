@@ -33,7 +33,7 @@ from your own copy: [how that works](docs/setup-program.md).
 |---|---|
 | Boot and menus | Official v1.02 gets past the intro. Menus run at 60 FPS. |
 | Performance | One full game on a Ryzen 9 9900X and RTX 4070 at 1280x720: plays average 59.8 FPS (slowest 1%: 42), cutscenes 29.4 (slowest 1%: 13, stalls at scene cuts). Play stutters for about 0.8 s each time it resumes after a cutscene; the play figure leaves that out. **No other PC has been measured.** |
-| Saves | The last 10 versions of each save are kept. **Older saves** in the launcher puts one back, deleted ones included (newer than the PerfTest-Dev release). |
+| Saves | The last 10 versions of each save are kept. **Saves** in the launcher puts one back, deleted ones included (newer than the PerfTest-Dev release). |
 | Gameplay | The game and play clocks keep real time. Kicks, movement and animation speed are not compared with a console yet. |
 | Sound | Sound plays, but still drops out for 27 ms at a time during plays. Patch 0068 removes about two thirds of these gaps. |
 | Field, players, score bar | Patches 0047 to 0050 fixed the turf, pink shoulders, torn sleeves and the score bar. |
@@ -97,7 +97,7 @@ git -C external/ps3recomp checkout --detach de4f090328ea08bef6b2f15caec0b85e343a
 3. Lift the PPU/SPU code into `build\gen\`: `tools\lift_all.bat` (needs only `inputs\EBOOT.ELF`; it takes about 3 minutes and writes 0.6 GB of C++). Details: [docs/ps3recomp-notes.md](docs/ps3recomp-notes.md), [docs/spu-modules.md](docs/spu-modules.md).
 4. Build with `tools\build_game.bat`. A full build takes 20 to 25 minutes with 8 or 5 jobs on a Ryzen 9 9900X. A job takes about 1 GB of memory, up to 4 for a short time: `check_setup.py` suggests how many to use (`$env:NCAA_JOBS = "3"`). The script applies `patches/ps3recomp/*` to the submodule and the hotfixes to the generated code, then builds `ncaa14.exe`.
 5. Test (no game files needed): `python -I tools\run_tests.py`
-6. Run: `tools\run_game.bat`. Saves go to the git-ignored `gamedata\`, and the last 10 versions of each stay there: **Older saves** in the launcher puts one back. Other writable state goes to `run\`. Each run leaves a performance log in `run\perf`: [please send it](docs/perf-test.md).
+6. Run: `tools\run_game.bat`. Saves go to `Saved Games\NCAA Football 14 Recompiled` in your user folder, so a new version or a deleted build keeps them (saves in an older `gamedata\` are copied over once). Every save keeps its last 10 versions and one per day for 14 days, and a damaged one is replaced by its newest good version when the game starts. **Saves** in the launcher shows them, puts an older version back, and brings saves in from RPCS3 (or from a PS3, once unlocked there). Other writable state goes to `run\`. Each run leaves a performance log in `run\perf`: [please send it](docs/perf-test.md).
 
 ## Controls
 

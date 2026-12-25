@@ -22,11 +22,20 @@ rem /dev_hdd1 (the game's cache partition: xml/, tempxml/, Replays/) MUST be loc
 rem Unset, the runtime resolved it under PS3_VFS_ROOT -- i.e. inside the RPCS3 disc folder.
 set "PS3_HDD1_ROOT=%ROOT%\run\dev_hdd1"
 if not exist "%PS3_HDD1_ROOT%" mkdir "%PS3_HDD1_ROOT%"
-rem Saves. Unset, they went to gamedata\ under whatever folder the game was started from, so a
-rem start from another folder looked like a lost save. A deleted save moves to savedata_deleted there.
-if not defined PS3_GAMEDATA_ROOT set "PS3_GAMEDATA_ROOT=%ROOT%\gamedata"
-rem The last 10 versions of every save stay in savedata_backup there (patch 0071). The launcher restores them.
+rem Saves and trophies: one place for every release, so a new release folder, or an erased one, keeps them.
+rem Saves of an older release (gamedata\ in its folder) are copied there once. The launcher does the same.
+if defined PS3_GAMEDATA_ROOT goto saves_set
+set "PS3_GAMEDATA_ROOT=%USERPROFILE%\Saved Games\NCAA Football 14 Recompiled"
+if exist "%PS3_GAMEDATA_ROOT%\dev_hdd0" goto saves_set
+if not exist "%ROOT%\gamedata\dev_hdd0" goto saves_set
+robocopy "%ROOT%\gamedata" "%PS3_GAMEDATA_ROOT%" /E /XD dev_hdd0 /NFL /NDL /NJH /NJS /NP 1>&2
+robocopy "%ROOT%\gamedata\dev_hdd0" "%PS3_GAMEDATA_ROOT%\dev_hdd0.part" /E /NFL /NDL /NJH /NJS /NP 1>&2
+if not errorlevel 8 ren "%PS3_GAMEDATA_ROOT%\dev_hdd0.part" dev_hdd0
+:saves_set
+rem savedata_backup there keeps the last 10 versions of every save, and the last one of each of 14 days.
+rem A deleted save moves to savedata_deleted. A damaged one gives way to its newest good version (patch 0074).
 if not defined PS3_SAVEDATA_BACKUPS set "PS3_SAVEDATA_BACKUPS=10"
+if not defined PS3_SAVEDATA_DAYS set "PS3_SAVEDATA_DAYS=14"
 rem Crash, freeze (30 s without a frame) and lost graphics device reports (game/crash_report.cpp).
 if not defined NCAA_REPORT_DIR set "NCAA_REPORT_DIR=%ROOT%\run\reports"
 rem Performance log, one text file per start: run\perf (docs\perf-test.md). Nothing is sent anywhere. NCAA_PERF_LOG=0: off.

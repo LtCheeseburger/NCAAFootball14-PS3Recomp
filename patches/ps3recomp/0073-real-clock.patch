@@ -1,0 +1,25 @@
+diff --git a/runtime/syscalls/sys_timer.c b/runtime/syscalls/sys_timer.c
+index 1ea458dd..415248fa 100644
+--- a/runtime/syscalls/sys_timer.c
++++ b/runtime/syscalls/sys_timer.c
+@@ -427,6 +427,20 @@ int64_t sys_time_get_current_time(ppu_context* ctx)
+     sec  = (uint64_t)(now.QuadPart / s_qpc_freq.QuadPart);
+     uint64_t remainder = (uint64_t)(now.QuadPart % s_qpc_freq.QuadPart);
+     nsec = (remainder * 1000000000ULL) / (uint64_t)s_qpc_freq.QuadPart;
++
++    /* LV2 reports the time of day (seconds since 1970), not the time since the
++     * host was started: NCAA 14 dates its saves with it, and they all came out
++     * as January 1970. The offset is taken once, so the clock stays as steady as
++     * QPC and a change of the host's clock cannot make it jump. */
++    static volatile LONG64 s_wall_ns;       /* time of day minus QPC, in ns */
++    if (!s_wall_ns) {
++        FILETIME ft; GetSystemTimeAsFileTime(&ft);
++        const int64_t unix_ns = ((int64_t)(((uint64_t)ft.dwHighDateTime << 32) | ft.dwLowDateTime)
++                                 - 116444736000000000LL) * 100;
++        InterlockedCompareExchange64(&s_wall_ns, unix_ns - (int64_t)(sec * 1000000000ULL + nsec), 0);
++    }
++    const uint64_t wall = sec * 1000000000ULL + nsec + (uint64_t)s_wall_ns;
++    sec = wall / 1000000000ULL; nsec = wall % 1000000000ULL;
+ #else
+     struct timespec ts;
+     clock_gettime(CLOCK_REALTIME, &ts);
