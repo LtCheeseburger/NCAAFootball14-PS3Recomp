@@ -42,8 +42,10 @@ extern "C" uint8_t* vm_base;
 
 namespace {
 
-/* The game's 30 FPS limit, v1.02: a word that the game sets to 2 with every frame, that its vblank handler (00F3361C)
- * counts down, and that the graphics chip waits for. It stays 0 while the game runs at 60, in plays. */
+/* The game's 30 FPS limit, v1.02. Its graphics object holds the screen refreshes per frame (00F32B90 sets it): 1 in plays,
+ * 2 in cutscenes. With 2, the game sets a word to 2 with every frame, its vblank handler (00F3361C) counts that down, and
+ * the graphics chip waits for 0. */
+constexpr uint32_t DEVICE = 0x01C8B21C, REFRESHES = 0x13AC;      /* holds the object's address */
 constexpr uint32_t LIMIT = 0x01CB0C08;      /* holds the word's address */
 constexpr int BINS = 512, SLOW = 24, EVERY_MS = 10000;
 enum Scene { MENU, PLAY, CUTSCENE, SCENES };
@@ -73,14 +75,12 @@ uint32_t guest32(uint32_t a) { uint32_t v; memcpy(&v, vm_base + a, 4); return _b
 
 bool limited_to_30()
 {
-    static int left;                 /* one frame may be shown just as the count reaches 0 */
-    const uint32_t word = guest32(LIMIT);
-    const uint32_t count = word ? guest32(word) : 0;
-    if (count) left = 2;
     /* A test, NCAA_CUTSCENE_FPS=60: one tick per frame instead of two (docs/60fps-roadmap.md, T4). The count is
      * read by this thread and by the vblank handler, which it also runs. */
-    if (s_cutscene60 && count == 2) { const uint32_t one = _byteswap_ulong(1); memcpy(vm_base + word, &one, 4); }
-    return left && left--;
+    const uint32_t word = s_cutscene60 ? guest32(LIMIT) : 0;
+    if (word && guest32(word) == 2) { const uint32_t one = _byteswap_ulong(1); memcpy(vm_base + word, &one, 4); }
+    const uint32_t device = guest32(DEVICE);
+    return device && guest32(device + REFRESHES) == 2;
 }
 
 void on_frame(const rsx_frame_stats* f)

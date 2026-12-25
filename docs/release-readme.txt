@@ -44,7 +44,11 @@ If something goes wrong
     never the .dmp file: that one holds game memory.
   - Do not send anyone game.dll or EBOOT.ELF. They contain the game.
 
-Expect crashes on hardware we have not seen. Saves and Dynasty are untested.
+Saves are in the gamedata folder. The last 10 versions of each are kept, and
+"Older saves" in the launcher puts one back, deleted ones included.
+
+Expect crashes on hardware we have not seen. Full games and a Dynasty season
+work on our PC. Road to Glory is untested.
 
 This project is not affiliated with EA, the NCAA or Sony. The logo in the
 launcher belongs to the College Football Revamped team. The source code is at

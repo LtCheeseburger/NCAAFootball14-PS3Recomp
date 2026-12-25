@@ -187,6 +187,7 @@ patches in `patches/ps3recomp`.
 |---|---|
 | Measured | `func_00F32B90` sets the interval (0-6). The game itself uses 1 in plays and 2 in cutscenes (2026-12-24). Clocks follow real time at 15-19 and at 60 FPS |
 | Now | Plays run at 60 without any change to the game. The proposal below is not needed |
+| Cutscenes at 60 | A test, `NCAA_CUTSCENE_FPS=60` (2026-12-24): 54 FPS on average instead of 30, over two full games and 2 hours without a crash. The one shot that both settings showed, the title flyover, takes 11.9 s in both, and its camera moves at the same speed within 10%. Plays do not change. Open: sound gaps were 532 at 60 against 278 at 30 in ten minutes of two different games, and only one shot was compared. Off by default |
 | Limits | Whether physics, animation, AI and cut scenes are correct above 30 is **unknown**. The clocks being right proves only the clocks |
 | Proposal | First map LoopSimulation: its step length and how many steps it takes per frame. Then a hook that returns interval 1 in gameplay. Off by default |
 | Depends on | T3, a renderer that can hold 60, and G1/G2 so guest threads have the time |

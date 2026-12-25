@@ -23,11 +23,12 @@ Size is relative effort: S, M, L, XL.
 | Speed in the stadium | A full game on the test PC (Ryzen 9 9900X, RTX 4070) at 720p: plays 59.8 FPS, slowest 1% 42; cutscenes 29.4, slowest 1% 13. The game itself asks for 60 and 30 |
 | What limits speed | One graphics thread. The GPU has time to spare |
 | Processor use | Down from 9.0 to 5.9 busy cores in the stadium, now at 60 FPS in plays instead of 29 |
-| Full game | One finished without a crash |
-| Saves, Dynasty, Road to Glory | **Never verified** |
+| Full game | Three finished without a crash, two of them in one 2-hour run |
+| Saves, Dynasty | Working on the test PC: settings, an edited roster and Dynasties reload after a restart; a Dynasty went through a whole season into its second year |
+| Road to Glory | **Never verified** |
 | Release | [PerfTest-Dev](https://github.com/LtCheeseburger/NCAAFootball14-PS3Recomp/releases/tag/PerfTest-Dev): setup program and performance log. No other PC has reported yet |
 | Audio | Plays through a full game, with 27 ms gaps in plays |
-| Picture | Field and uniforms fixed. Crowd, exposure and night lighting still open. Rain and snow never checked |
+| Picture | Field and uniforms fixed. Crowd, exposure and night lighting still open. Rain works, though the crowd looks too bright in it; snow never checked |
 
 ## Needs
 
@@ -35,11 +36,11 @@ Size is relative effort: S, M, L, XL.
 |--:|---|---|---|:-:|---|
 | N1 | **Save the work** | Patches 0055-0060, the idle-worker fix, the launcher and the newest documents exist only as uncommitted files on one PC | Committed, pushed, and a fresh clone builds from it | S | Done 2026-12-24: pushed, and a fresh clone lifts, builds (20 minutes with 8 jobs) and reaches live plays |
 | N2 | **Shorter build** | 87.6% of the generated C++ is data decoded as code. The build takes 45-60 minutes and runs out of memory with many jobs. Every other item pays this cost | The lift stops at 016D9F00, the remaining functions match the current ones, and the game still reaches gameplay | M | Done 2026-12-24: a new lift takes 54 s and a full build 24 minutes. Plays run on it |
-| N3 | **A full game without a crash** | It is the minimum promise. An older build had a render-thread crash after about 10 minutes that was never explained | Three full games and one 2-hour run with no crash, freeze or lost graphics device, one of the games on original disc data. A hang writes a report | M | One of three: a full game on 2026-12-24, then an hour on its end menu, no crash or freeze. Crashes, freezes and a lost graphics device write reports |
-| N4 | **Saves that survive** | A season is worthless without them. Load and save calls exist in the toolkit; the delete call is missing | Save, quit, reload and delete work for settings, rosters and Dynasty | M | Untested |
-| N5 | **Stable 30 FPS** | It is the game's own rate in cutscenes; plays run at 60 by the game's own choice | Every scene at 30, slowest 1% at 27 or better, on the test PC | L | Close. Plays 60, cutscenes 30. Scene cuts still stall, mostly outside the renderer: over a full game the slowest 1% of cutscene frames is 13 FPS |
+| N3 | **A full game without a crash** | It is the minimum promise. An older build had a render-thread crash after about 10 minutes that was never explained | Three full games and one 2-hour run with no crash, freeze or lost graphics device, one of the games on original disc data. A hang writes a report | M | All but the original disc data: three full computer-played games on 2026-12-24, two of them back to back in one 2-hour run, the last in heavy rain at night. No crash, freeze or report. The game on original disc data needs an unmodified disc copy |
+| N4 | **Saves that survive** | A season is worthless without them. A save used to be written over the only copy | Save, quit, reload and delete work for settings, rosters and Dynasty | M | Done 2026-12-24: all of it checked in the game, and a roster saved in RPCS3 loads. A save now replaces the old one only when it is complete (patch 0071). The game deletes without asking, but a deleted save is kept |
+| N5 | **Stable 30 FPS** | It is the game's own rate in cutscenes; plays run at 60 by the game's own choice | Every scene at 30, slowest 1% at 27 or better, on the test PC | L | Close. Plays 60, cutscenes 30. Scene cuts still stall, mostly outside the renderer: over a full game the slowest 1% of cutscene frames is 13 FPS. Found 2026-12-24: **each time play resumes after a cutscene, about 19 frames in a row take 0.8 s** (37 of 37 checked), with 13 ms of graphics work each. The figure of 59.8 for plays leaves these out |
 | N6 | **Correct game speed** | Clocks are right. Running, kicking, animation and AI timing are unproven | The [timing table](60fps-roadmap.md#does-more-fps-change-the-game) measured at 30 and compared with console footage or an emulator | M | Clocks only |
-| N7 | **Dynasty** | The long-term mode, and the reason saves and stability matter | Create, play a game, simulate a full season, recruit, start year two | L | Untested |
+| N7 | **Dynasty** | The long-term mode, and the reason saves and stability matter | Create, play a game, simulate a full season, recruit, start year two | L | Done 2026-12-24 on the test PC: all five steps, with coach changes and saves in between. The one game played went by Super Sim after the first play |
 | N8 | **Complete audio** | Commentary and crowd carry the presentation | One full game with commentary, crowd, band and music, and no gaps | M | A defect is known: in plays the sound drops out for 27 ms at a time, at worst a third of it. Patch 0068 removes about two thirds of the gaps |
 | N9 | **Finish the picture** | Crowd, exposure and night games differ from the reference; weather is unknown | Day, night, rain and snow captures reviewed, each difference fixed or explained | L | Partly done |
 | N10 | **Ordinary PCs** | Only one very fast PC has ever run it | Stable 30 on a real 6-core PC | M | Simulated on fewer cores. The game now writes a [performance log](perf-test.md) that testers can send |
@@ -70,9 +71,9 @@ If a real 6-core PC then falls short of 30 in heavy shots, W1 becomes a need.
 | W10 | **2013-class PCs at 30** | Four-core machines from the year the game came out | N10, W1 | L |
 | W11 | **Road to Glory** | Create a player, finish a season, reload | N4, N7 | M |
 | W12 | **Lower input delay** (U5) | Newest controller state on every step, short presses never lost | W3 | S |
-| W13 | **Automatic save backups** | The launcher keeps the last copies of every save, so one bad save cannot end a season. Built together with N4 | N4 | S |
-| W14 | **Import RPCS3 saves** | Players bring the Dynasty they already have. Untested: whether RPCS3's save folders load as they are | N4 | M |
-| W15 | **60 FPS cutscenes, optional** | The game asks for 30 there (`func_00F32B90` sets the interval). First compare the length and sound of one cutscene at 30 and 60. 30 stays the default | N6 | S |
+| W13 | **Automatic save backups** | The launcher keeps the last copies of every save, so one bad save cannot end a season. **Done 2026-12-24**: the last 10 of each, put back with **Older saves** | N4 | S |
+| W14 | **Import RPCS3 saves** | Players bring the Dynasty they already have. A roster folder copied from RPCS3 loads as it is (2026-12-24); a Dynasty and a profile are untested | N4 | M |
+| W15 | **60 FPS cutscenes, optional** | The game asks for 30 there (`func_00F32B90` sets the interval). Tested 2026-12-24 with `NCAA_CUTSCENE_FPS=60`: 54 FPS on average, and the one shot seen at both rates has the same length and speed ([T4](60fps-roadmap.md#t4-ask-the-game-for-60)). Open: more sound gaps at 60, more shots to compare, a switch in the launcher. 30 stays the default | N6 | S |
 | W16 | **Update button in the launcher** | Testers and players stay on the newest version. Asks before it downloads anything | W8 | S |
 | W17 | **Heaviest jobs as native code** | Lower processor use. The five job workers use about 2.2 cores in plays and the sound job 0.75. Rewrite one, compare its results with the generated version on the same input, measure, then decide on the next | N8 | L |
 | W18 | **A game built for the player's processor** | Setup compiles on the player's PC, so it can use AVX2 where the processor has it. Gain unknown. The results must stay the same as in the plain build | N11 | S |
@@ -128,8 +129,8 @@ Run the small test before planning anything larger. Ranked by payoff against cos
 | **5. Release 2.0** | W2, W10, W11 | Nice to have | 60 FPS with unchanged gameplay, or a clear answer that it cannot be done |
 | **6. Bets that passed their test** | X1 to X7 | | Decided one at a time |
 
-Next, in order: saves with automatic backups (N4, W13), Dynasty (N7), the long runs of N3, the 60 FPS cutscene test (W15), then scene-change
-stalls (N5) and sound gaps (N8). A crash or a failed setup in a tester's log goes ahead of all of them.
+Done on 2026-12-24: saves with automatic backups (N4, W13), Dynasty (N7), the long runs of N3 except the one on original disc data, and the
+60 FPS cutscene test (W15). Next, in order: scene-change stalls (N5), first the 0.8 s stutter after every cutscene, and sound gaps (N8). A crash or a failed setup in a tester's log goes ahead of all of them.
 
 ## Not planned
 
