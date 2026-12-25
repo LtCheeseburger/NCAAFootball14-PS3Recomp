@@ -8,10 +8,17 @@ import os, sys
 PRE = 'job_util_job_memcpy_spu_func_'
 path = os.path.join(sys.argv[1], 'job_util_job_memcpy', 'spu_recomp.c')
 src = open(path, encoding='utf-8', newline='').read()
-if 'ncaa_spu_idle' in src:
+if 'ncaa_spu_lap' in src:
     print('[spu-hotfix] up to date'); sys.exit(0)
 nl = '\r\n' if '\r\n' in src else '\n'
 s = src.replace('\r\n', '\n')
+if 'ncaa_spu_idle' in s:       # put in before December 25: did not say which queue the worker serves
+    for old, new in (('extern void ncaa_spu_idle(void);', 'extern void ncaa_spu_lap(uint32_t queue);'),
+                     ('ncaa_spu_idle();', 'ncaa_spu_lap(ctx->gpr[116]._u32[0]);')):
+        if s.count(old) != 1: sys.exit(f'[spu-hotfix] {old!r} not found once')
+        s = s.replace(old, new)
+    open(path, 'w', encoding='utf-8', newline='').write(s.replace('\n', nl))
+    print('[spu-hotfix] idle hooks brought up to date in', path); sys.exit(0)
 
 def body_edit(fn, old, new):
     global s
@@ -25,15 +32,16 @@ def body_edit(fn, old, new):
     s = s[:i] + b.replace(old, new) + s[j:]
 
 # End of a lap: r90 == 0 means no other policy module wants this SPU, go round again.
+# r116 is the guest address of the job table, which tells the game's workers from the sound's.
 body_edit('0003F120',
           f'if (ctx->gpr[90]._u32[0] == 0) {{ SPU_DIRECT(ctx, 0x3F01C, {PRE}0003F01C); }}',
-          f'if (ctx->gpr[90]._u32[0] == 0) {{ ncaa_spu_idle(); SPU_DIRECT(ctx, 0x3F01C, {PRE}0003F01C); }} ncaa_spu_busy(0);')
+          f'if (ctx->gpr[90]._u32[0] == 0) {{ ncaa_spu_lap(ctx->gpr[116]._u32[0]); SPU_DIRECT(ctx, 0x3F01C, {PRE}0003F01C); }} ncaa_spu_busy(0);')
 # A job was taken.
 body_edit('0003F088', 'if (ctx->gpr[115]._u32[0] != 0) {', 'ncaa_spu_busy(1); if (ctx->gpr[115]._u32[0] != 0) {')
 # The kernel was told to stop.
 body_edit('0003F130', 'ctx->gpr[3] = spu_il(0);', 'ncaa_spu_busy(0); ctx->gpr[3] = spu_il(0);')
 first = s.index('\nvoid ' + PRE)
-s = (s[:first] + '\n/* tools/spu_hotfix.py, game/spu_idle.c */\nextern void ncaa_spu_idle(void);\n'
+s = (s[:first] + '\n/* tools/spu_hotfix.py, game/spu_idle.c */\nextern void ncaa_spu_lap(uint32_t queue);\n'
      'extern void ncaa_spu_busy(int job);\n' + s[first:])
 open(path, 'w', encoding='utf-8', newline='').write(s.replace('\n', nl))
 print('[spu-hotfix] idle hooks in', path)

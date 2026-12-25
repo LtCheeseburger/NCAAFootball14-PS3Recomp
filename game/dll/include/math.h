@@ -17,6 +17,10 @@ double ldexp(double, int);
 #ifdef __cplusplus
 }
 #endif
+#ifndef __FMA__
+#include "fma_exact.h"
+#define fma(a, c, b) ncaa_fma(a, c, b)
+#endif
 #define fabsf(x) __builtin_fabsf(x)
 #define ldexpf(x, n) ((float)ldexp((double)(x), (n)))
 #define NAN       __builtin_nanf("")

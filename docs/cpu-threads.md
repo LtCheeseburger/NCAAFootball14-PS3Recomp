@@ -42,6 +42,11 @@ each lap also takes shared locks.
 - The other idle workers **sleep** after 32 empty laps.
 - Whoever takes a job while nobody is on lookout wakes one sleeper, which looks for the next job.
 - A sleep ends after about 2 ms in any case. Nothing depends on a wake-up arriving.
+- Each job queue has its own lookout (since 2026-12-25). The sound runs the same kernel on a sixth thread, with a queue of its
+  own. All six used to share one lookout, so while the sound's thread had the post nobody watched the game's queue, and a job
+  waited for a sleep to end. The build of players' heads at a cut starts dozens of small jobs and waits for each: up to 0.2 s.
+- A worker that is alone on its queue, which is the sound's, polls for 0.2 ms after a job and then looks every half millisecond.
+  As a permanent lookout it took a whole core for a job every 5.3 ms.
 
 `NCAA_SPU_IDLE=0` restores the polling. `NCAA_SPU_IDLE_LOG=1` prints counts every 10 seconds. In the stadium: about 30,000 jobs and
 21,000 sleeps per 10 s, half of which ended by the time limit.
@@ -54,6 +59,9 @@ each lap also takes shared locks.
 | Job start delay, median | 0.4 us | 13-15 us |
 | Job start delay, slowest 1% | 28 us | 53-55 us |
 
+With a sixth thread on a queue of its own, as in the game: slowest 1% 1,750-2,000 us with the shared lookout, 51-57 us
+with one each. The sixth thread takes about 0.1 core and starts at most 1.1 ms late.
+
 ## What is still busy
 
 | Thread | Load | What it does |
@@ -63,13 +71,23 @@ each lap also takes shared locks.
 | One more thread | 0.6, was about 1.0 | Not identified yet |
 | Five job workers | 0.36-0.40 each | Jobs, the lookout, and waking up |
 
-## Short sleeps: a switch, off by default
+## Short sleeps: 3 ms, then for real
 
 `sys_timer_usleep` keeps the core busy for any sleep under 1 ms, because Windows timers round up to about 0.5 ms. A guest
 loop that polls with 50 us sleeps therefore holds a whole core.
 
 `PS3_USLEEP_SPIN_US=200` (patch 0060): short waits stay exact. Once a thread has been in back-to-back short sleeps for 200 us, it
 sleeps for real and looks again about every 0.5 ms. The price is noticing the end of a long wait up to that much later.
+`run_game.bat` sets 3000 since 2026-12-25; 0 keeps every wait exact.
+
+| Computer against computer, 440 s each, three runs of each, 2026-12-25 | Never | After 3 ms |
+|---|--:|--:|
+| Slowest 1% of all frames after the opening | 22.0, 23.4, 25.7 FPS | 25.2, 26.3, 26.9 FPS |
+| Frames over 50 ms | 31, 23, 9 | 13, 8, 5 |
+| Cores busy in the stadium (two runs with the final sound worker) | 5.1, 5.0 | 4.8, 4.8 |
+| Cores busy in the menus (the same two) | 3.3, 3.3 | 2.8, 2.7 |
+
+The older measurement below used 200 us, which gives back more of the core. It was made before the renderer and job fixes.
 Test: `runtime/syscalls/tests/test_usleep_long_poll.c`.
 
 Who sleeps, from `PS3_POLLTOP=30` in the stadium, switch off, calls in 30 s. The address is the link register, which can belong to an earlier call.

@@ -305,3 +305,14 @@ Tests: `test_spu_float_exact.c` (447 million results against the integer referen
 `test_spu_float_est.c`, both also with `-mavx2 -mfma -DSPU_FLOAT_NATIVE -frounding-math`. On 112 recorded inputs of the
 eight busiest sound functions: 3,008 us before, 840 us after, the same registers, memory and channel calls.
 Upstream candidate: yes.
+
+## Vector float operations four lanes at once (patch 0077)
+
+`ppu_vmx.h`. `vaddfp`, `vsubfp`, `vmaddfp` and `vnmsubfp` took their four lanes one by one, with a byte swap, a flush and NaN
+checks for each. They now do all four together: with FMA one instruction, with SSE4.1 alone two double-precision halves that
+fall back to the old form when a lane may round differently. The old forms stay as `*_lanes`, for other hosts and the test.
+Per operation, chained: `vmaddfp` 11.7 ns before (15.4 without FMA), 3.1 to 6.2 after; `vaddfp` 12.3 before, 3.9 to 6.8 after.
+
+Also: `vnmsubfp` negates its result as bits. GCC with `-mfma` turned `-fmaf(x, z, -y)` into one `fnmadd`, whose zero has the
+other sign. Test: `tests/test_vmx_vector.c`, 20 million vectors, none different, clang and GCC, with and without FMA.
+Upstream candidate: yes.

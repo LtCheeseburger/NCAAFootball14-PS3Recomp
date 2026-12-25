@@ -34,4 +34,4 @@ EXPORTS
     spu_workload_register_img
     spu_wrch
     ncaa_spu_busy
-    ncaa_spu_idle
+    ncaa_spu_lap

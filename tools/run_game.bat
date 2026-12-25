@@ -44,6 +44,9 @@ set "PS3_TITLE=BLUS31159"
 rem 1 is for the toolkit's other renderer, which this game never starts. It only sent every graphics command word
 rem down a slow diagnostic path (5% of a heavy frame's graphics time) for the same picture.
 if not defined RSX_LIVE_DRAW set "RSX_LIVE_DRAW=0"
+rem A thread that has been waiting in back-to-back short sleeps for 3 ms gives its core back (patch 0060).
+rem Fewer slow frames at scene cuts and 0.2 to 0.6 cores less (docs\cpu-threads.md). 0: never.
+if not defined PS3_USLEEP_SPIN_US set "PS3_USLEEP_SPIN_US=3000"
 rem Compiled guest pixel shaders are cached here (local, git-ignored; built from the
 rem game's own shaders, so never commit or share it). The in-game material set took
 rem minutes of D3DCompile per run without it.
@@ -101,6 +104,8 @@ if "%NCAA_DEBUG_LOG%"=="1" (
 rem EA's position-independent SPU modules (audio/animation plugins) are not lifted
 rem relocatably yet; interpret them when the job kernel branches into them.
 set "SPU_INTERP_UNLIFTED=1"
+rem Each transfer of an SPU looked its engine up under a lock: 8%% of the time of the thread that mixes the sound.
+if not defined SPU_MFC_LOOKUP_CACHE set "SPU_MFC_LOOKUP_CACHE=1"
 echo [run_game] ELF=%NCAA_ELF% 1>&2
 if not defined NCAA_BUILD set "NCAA_BUILD=%ROOT%\build\game"
 rem NCAA_LAUNCHER runs the game through another program, e.g. under RenderDoc:
