@@ -11,7 +11,8 @@
  *     boundary, wide exponent gaps, zeros of every kind, extended-range words, raw words.
  * Build (arm64; x86 with -msse4.1 for the SSE4.1 form, or -mavx2 -mfma for the AVX2 form):
  *   cc -O2 -I runtime/spu -I include runtime/spu/tests/test_spu_float_exact.c -lm -o t && ./t [scale]
- * scale (default 1) multiplies the pass-3 size: 1 = 64M vectors (256M lanes). */
+ * scale (default 1) multiplies the pass-3 size: 1 = 64M vectors (256M lanes); 0 leaves it out.
+ * The native x86 forms: -mavx2 -mfma -DSPU_FLOAT_NATIVE -frounding-math -ffp-contract=off. */
 #include "spu_helpers.h"
 #include "../../../tests/spu_ls_watch_fixture.h"
 #include <stdio.h>
@@ -169,9 +170,17 @@ static int all_passes(long scale, const char* mode)
     return 0;
 }
 
-#if defined(__aarch64__) && defined(__ARM_NEON) && !defined(SPU_SCALAR_HELPERS)
+#if defined(SPU_MXCSR_RZFZ) && !defined(SPU_SCALAR_HELPERS)
+#define RZ_MODE 1
+#define SPU_FPCR_RZFZ SPU_MXCSR_RZFZ
+static uint64_t fpcr_get(void) { return spu__fpcr_now(); }
+static void fpcr_set(uint64_t v) { spu__fpcr_put(v); }
+#elif defined(__aarch64__) && defined(__ARM_NEON) && !defined(SPU_SCALAR_HELPERS)
+#define RZ_MODE 1
 static uint64_t fpcr_get(void) { uint64_t v; __asm__ volatile("mrs %0, fpcr" : "=r"(v)); return v; }
 static void fpcr_set(uint64_t v) { __asm__ volatile("msr fpcr, %0" :: "r"(v)); }
+#endif
+#ifdef RZ_MODE
 /* SPU_FLOAT_RZ: double precision and frds must give the default-FPCR answer on a thread whose
  * FPCR is round toward zero with flush-to-zero; FPCR must be back afterwards. */
 static long dp_under_rz(long n)
@@ -206,8 +215,11 @@ static long dp_under_rz(long n)
 int main(int argc, char** argv)
 {
     const long scale = argc > 1 ? atol(argv[1]) : 1;
-    int rc = all_passes(scale, "default (round to nearest)");
-#if defined(__aarch64__) && defined(__ARM_NEON) && !defined(SPU_SCALAR_HELPERS)
+    int rc = 0;
+#ifndef SPU_FLOAT_NATIVE                    /* those forms exist for the other mode only */
+    rc = all_passes(scale, "default (round to nearest)");
+#endif
+#ifdef RZ_MODE
     /* SPU_FLOAT_RZ: the same passes on a thread running round toward zero with flush-to-zero,
      * where spu_fa.. take their native form. */
     fpcr_set(SPU_FPCR_RZFZ);

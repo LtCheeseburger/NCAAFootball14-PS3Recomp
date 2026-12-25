@@ -67,6 +67,9 @@ int main(void)
     return 0;
 #else
     const long N = 2000000;
+#ifdef SPU_FLOAT_NATIVE       /* on a thread in the mode that code runs in; the references are integer arithmetic */
+    spu__fpcr_put(SPU_MXCSR_RZFZ);
+#endif
     for (long it = 0; it < N; it++) {
         u128 f, g, n;
         for (int k = 0; k < 4; k++) { f._u32[k] = rnd_float(); g._u32[k] = rnd_float(); n._u32[k] = rnd_int(); }

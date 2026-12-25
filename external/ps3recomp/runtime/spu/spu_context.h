@@ -573,7 +573,9 @@ static inline __m128i spu_ls_bswap_words(__m128i x) {
  * words and ctx->image_id/policy_mode/ls cannot be kept in registers across
  * them. Three gates (probe word, image_id==2 && policy_mode, watch count) were
  * 4 loads and 3 branches per lqd in a retail title's hottest job; one is a
- * load and a branch. */
+ * load and a branch. Lifted code compiled with SPU_LS_NO_DIAG has none of it
+ * (a byte-copy loop runs at twice the speed); the four diagnostics then see
+ * only the accesses of the runtime itself. */
 
 /* The diagnostic gates the inline helpers below read. Defined here rather than
  * in spu_channels.c, as one merged definition per program (selectany / weak),
@@ -649,8 +651,10 @@ static SPU_NOINLINE_COLD void spu_ls_read_diag(const spu_context* ctx, uint32_t 
 static inline u128 spu_ls_read128(const spu_context* ctx, uint32_t lsa)
 {
     u128 v;
+#ifndef SPU_LS_NO_DIAG
     if (__builtin_expect(g_spu_ls_rdiag != 0, 0))
         spu_ls_read_diag(ctx, lsa);
+#endif
     lsa &= SPU_LS_MASK & ~0xFu;
     const uint8_t* p = &ctx->ls[lsa];
 #if defined(__ARM_NEON)
@@ -770,8 +774,10 @@ static inline void spu_ls_write128(spu_context* ctx, uint32_t lsa, u128 val)
         p[i*4 + 3] = (uint8_t)w;
     }
 #endif
+#ifndef SPU_LS_NO_DIAG
     if (__builtin_expect(g_spu_ls_wdiag != 0, 0))
         spu_ls_write_diag(ctx, lsa, val);
+#endif
 }
 
 /* ---------------------------------------------------------------------------

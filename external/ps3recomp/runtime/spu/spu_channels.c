@@ -242,8 +242,23 @@ void spu_stop(spu_context* ctx)
  * on entry to spu_run_with_halt and the caller's FPCR is put back on the way out: a run can
  * happen synchronously on a PPU thread (a workload dispatched from the PPU caller), whose
  * lifted floating point must keep round to nearest with denormals. Double precision restores
- * the default around itself inside a run. arm64 only; elsewhere the exact forms always run.
- * Returns the FPCR to restore, or ~0 when nothing was changed. */
+ * the default around itself inside a run.
+ *
+ * On x86 the native forms are chosen when the lifted code is compiled (SPU_FLOAT_NATIVE), and
+ * then the mode is not a choice: a program that links or loads such code calls
+ * spu_float_native(1) before its first SPU run (0: this build cannot). The other forms of the helpers, this file's and
+ * the interpreter's among them, give the same answers in either mode.
+ * Returns the FPCR (MXCSR) to restore, or ~0 when nothing was changed. */
+#if defined(SPU_MXCSR_RZFZ)
+#  ifdef SPU_FLOAT_NATIVE
+static int s_float_native = 1;
+#  else
+static int s_float_native = 0;
+#  endif
+int spu_float_native(int on) { s_float_native = on; return 1; }
+#else
+int spu_float_native(int on) { return !on; }
+#endif
 static uint64_t spu_float_mode_enter(void)
 {
 #if defined(__aarch64__) && defined(__ARM_NEON) && !defined(SPU_SCALAR_HELPERS)
@@ -260,6 +275,12 @@ static uint64_t spu_float_mode_enter(void)
     if (v == SPU_FPCR_RZFZ) return ~0ull;   /* nested run: the outer one restores */
     __asm__ volatile("msr fpcr, %0" :: "r"((uint64_t)SPU_FPCR_RZFZ));
     return v;
+#elif defined(SPU_MXCSR_RZFZ)
+    if (!s_float_native) return ~0ull;
+    const uint64_t v = spu__fpcr_now();
+    if (v == SPU_MXCSR_RZFZ) return ~0ull;  /* nested run: the outer one restores */
+    spu__fpcr_put(SPU_MXCSR_RZFZ);
+    return v;
 #else
     return ~0ull;
 #endif
@@ -268,6 +289,8 @@ static void spu_float_mode_leave(uint64_t outer)
 {
 #if defined(__aarch64__) && defined(__ARM_NEON) && !defined(SPU_SCALAR_HELPERS)
     if (outer != ~0ull) __asm__ volatile("msr fpcr, %0" :: "r"(outer));
+#elif defined(SPU_MXCSR_RZFZ)
+    if (outer != ~0ull) spu__fpcr_put(outer);
 #else
     (void)outer;
 #endif
