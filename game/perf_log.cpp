@@ -2,7 +2,7 @@
  *
  * It must not cost frames. The graphics thread calls on_frame once per shown frame, and that only adds numbers in
  * fixed memory: no lock, no allocation, no file. A thread at the lowest priority turns them into text every 10
- * seconds. NCAA_PERF_LOG=0 turns all of it off, NCAA_PERF_DIR moves the folder.
+ * seconds, and asks for the graphics card's clocks every second. NCAA_PERF_LOG=0 turns all of it off, NCAA_PERF_DIR moves the folder.
  *
  * What goes in: processor, memory, graphics card and driver, Windows version, screen, frame times, busy threads,
  * sound gaps. What never does: user or computer name, folder paths, serial numbers. Nothing is sent anywhere.
@@ -12,6 +12,8 @@
 #include <winsock2.h>
 #include <windows.h>
 #include <winioctl.h>
+#include <winternl.h>
+#include <d3dkmthk.h>
 #include <d3d12.h>
 #include <dxgi1_4.h>
 #include <intrin.h>
@@ -47,7 +49,7 @@ namespace {
  * the graphics chip waits for 0. */
 constexpr uint32_t DEVICE = 0x01C8B21C, REFRESHES = 0x13AC;      /* holds the object's address */
 constexpr uint32_t LIMIT = 0x01CB0C08;      /* holds the word's address */
-constexpr int BINS = 512, SLOW = 24, EVERY_MS = 10000;
+constexpr int BINS = 512, SLOW = 24, SECONDS = 10, EVERY_MS = SECONDS * 1000;
 enum Scene { MENU, PLAY, CUTSCENE, SCENES };
 const char* const SCENE[SCENES] = { "menu", "play", "cutscene" };
 
@@ -58,11 +60,13 @@ struct Sums {
     unsigned bin[BINS];            /* 0.25 ms wide up to 64 ms, 2 ms after that */
 };
 struct SlowFrame { double at, ms, render, gpuwait, compile, hold; unsigned draws, compiles; int scene; };
-struct Page { Sums s[SCENES]; SlowFrame slow[SLOW]; unsigned slows, frames; uint64_t cost; };
+struct Second { unsigned frames, gpus; double gpu, gpuwait; };
+struct Page { Sums s[SCENES]; SlowFrame slow[SLOW]; Second sec[SECONDS]; unsigned slows, frames; uint64_t cost; };
 
 Page s_page[2];
 std::atomic<int> s_now{0};        /* the page the graphics thread adds to */
 std::atomic<int> s_busy{-1};      /* the page it is in the middle of */
+std::atomic<int> s_second{0};     /* which of the page's seconds it is; the writer counts them */
 std::atomic<void*> s_device{nullptr};
 double s_first;
 bool s_cutscene60;
@@ -102,6 +106,8 @@ void on_frame(const rsx_frame_stats* f)
     s.draws += f->draws; s.render += f->render; s.gpuwait += f->gpuwait; s.nextwait += f->nextwait + f->present;
     s.compiles += f->compiles; s.compile += f->compile; s.hold += f->hold;
     s.batches += f->batches; if (f->gpu > 0) { s.gpu += f->gpu; s.gpus++; }
+    Second& q = g.sec[s_second.load(std::memory_order_relaxed)];
+    q.frames++; q.gpuwait += f->gpuwait; if (f->gpu > 0) { q.gpu += f->gpu; q.gpus++; }
     if (ms > 50 && g.slows < SLOW)
         g.slow[g.slows++] = { (f->t - s_first) / 1000, ms, f->render, f->gpuwait, f->compile, f->hold, f->draws, f->compiles, scene };
     g.frames++; g.cost += __rdtsc() - c0;
@@ -228,11 +234,50 @@ IDXGIAdapter3* put_computer()
         dm.dmPelsWidth, dm.dmPelsHeight, dm.dmDisplayFrequency, ps.ACLineStatus == 0 ? "on battery" : "plugged in", ps.BatteryFlag & 128 ? "none" : "present");
     put("game files on: %s, shader cache on: %s\r\n", drive_kind(getenv("NCAA14_DISC")), drive_kind(getenv("RSX_FP_CACHE_DIR")));
     put("settings:");
-    for (const char* n : { "GCM_SEMA_ACQUIRE", "GCM_FLIP_VSYNC", "GCM_FLIP_AT", "D3D12_VSYNC", "RSX_LIVE_DRAW", "MESH_CACHE", "SHADER_READ_AHEAD",
+    for (const char* n : { "GCM_SEMA_ACQUIRE", "GCM_FLIP_VSYNC", "GCM_FLIP_AT", "D3D12_VSYNC", "GPU_OVERLAP", "RSX_LIVE_DRAW", "MESH_CACHE", "SHADER_READ_AHEAD",
                            "AUDIO_HOLD", "NCAA_CUTSCENE_FPS", "NCAA_SPU_IDLE", "PS3_MUTE", "PS3_NO_AUDIO", "PS3_VERBOSE" })
         if (const char* e = getenv(n)) if (strlen(e) <= 6 && !strpbrk(e, "/\\:")) put(" %s=%s", n, e);
-    put("\r\ntimes in ms per frame. render: graphics thread, with gpuwait and present in it. hold: the game's own frame limit. gpu: graphics card.\r\n\r\n");
+    put("\r\ntimes in ms per frame. render: graphics thread, with gpuwait and present in it. hold: the game's own frame limit. gpu: graphics card.\r\nclock: a value for each second, the card's MHz.\r\n\r\n");
     return a;
+}
+
+/* ---- the graphics card's clocks ---- */
+
+/* A card that is kept lightly busy lowers its clocks, and then every frame takes it several times longer. Without the clock
+ * that looks like a heavier picture. This is what Task Manager reads too; it needs no rights. 0: the driver does not say. */
+struct Clock { unsigned core, memory; };
+Clock gpu_clock()
+{
+    static D3DKMT_HANDLE h; static bool tried;
+    if (!tried) {
+        tried = true;
+        D3DKMT_OPENADAPTERFROMLUID o = {}; o.AdapterLuid = ((ID3D12Device*)s_device.load())->GetAdapterLuid();
+        if (D3DKMTOpenAdapterFromLuid(&o) == 0) h = o.hAdapter;
+    }
+    Clock c = {};
+    if (!h) return c;
+    D3DKMT_NODE_PERFDATA n = {}; D3DKMT_ADAPTER_PERFDATA a = {};
+    D3DKMT_QUERYADAPTERINFO q = { h, KMTQAITYPE_NODEPERFDATA, &n, sizeof n };
+    if (D3DKMTQueryAdapterInfo(&q) == 0) c.core = (unsigned)(n.Frequency / 1000000);
+    q = { h, KMTQAITYPE_ADAPTERPERFDATA, &a, sizeof a };
+    if (D3DKMTQueryAdapterInfo(&q) == 0) c.memory = (unsigned)(a.MemoryFrequency / 1000000);
+    return c;
+}
+
+/* A value for each of the last seconds: MHz, and ms per frame. */
+void put_clocks(double at, const Clock* c, const Second* s)
+{
+    put("clock at=%.0f core=", at);
+    for (int i = 0; i < SECONDS; i++) put("%s%u", i ? "," : "", c[i].core);
+    put(" memory=");
+    for (int i = 0; i < SECONDS; i++) put("%s%u", i ? "," : "", c[i].memory);
+    put(" gpu=");
+    for (int i = 0; i < SECONDS; i++) put("%s%.1f", i ? "," : "", s[i].gpus ? s[i].gpu / s[i].gpus : 0);
+    put(" gpuwait=");
+    for (int i = 0; i < SECONDS; i++) put("%s%.1f", i ? "," : "", s[i].frames ? s[i].gpuwait / s[i].frames : 0);
+    put(" frames=");
+    for (int i = 0; i < SECONDS; i++) put("%s%u", i ? "," : "", s[i].frames);
+    put("\r\n");
 }
 
 /* ---- every 10 seconds ---- */
@@ -322,7 +367,8 @@ DWORD WINAPI writer(LPVOID)
     LARGE_INTEGER f, a, b; QueryPerformanceFrequency(&f); QueryPerformanceCounter(&a); const LARGE_INTEGER t0 = a; uint64_t c = __rdtsc();
     process_seconds(); put_threads(0, 1);
     for (unsigned round = 1;; round++) {
-        Sleep(EVERY_MS);
+        Clock clock[SECONDS];
+        for (int i = 0; i < SECONDS; i++) { s_second.store(i); Sleep(EVERY_MS / SECONDS); clock[i] = gpu_clock(); }
         const int old = s_now.load(); s_now.store(old ^ 1);
         while (s_busy.load() == old) Sleep(1);
         memcpy(&g, &s_page[old], sizeof g); memset(&s_page[old], 0, sizeof g);
@@ -336,6 +382,7 @@ DWORD WINAPI writer(LPVOID)
             put("slow at=%.1f scene=%s ms=%.0f render=%.1f gpuwait=%.1f hold=%.1f shaders=%u shader_ms=%.1f draws=%u\r\n",
                 x.at, SCENE[x.scene], x.ms, x.render, x.gpuwait, x.hold, x.compiles, x.compile, x.draws);
         }
+        put_clocks(at, clock, g.sec);
         put_system(at, secs, gpu, g.frames ? g.cost * us_per_tick / g.frames : 0);
         if (round % 6 == 0) {
             put_threads(at, 6 * EVERY_MS / 1000.0);

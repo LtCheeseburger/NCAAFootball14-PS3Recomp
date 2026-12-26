@@ -1,6 +1,6 @@
 # NCAA Football 14 PC recomp: roadmap
 
-December 25, 2026. This is the one list of what to do and why. It replaces the milestones in
+December 26, 2026. This is the one list of what to do and why. It replaces the milestones in
 [road-to-good.md](road-to-good.md), the unified roadmap and phase order in [PLAN.md](../PLAN.md), and the order of
 work in [optimization-plan.md](optimization-plan.md). Those pages keep the technical detail.
 
@@ -21,12 +21,12 @@ Size is relative effort: S, M, L, XL.
 |---|---|
 | Boot, menus, exhibition plays | Working. Ten boots in a row reached the stadium |
 | Speed in the stadium | A full game on the test PC (Ryzen 9 9900X, RTX 4070) at 720p on 2026-12-25: plays 59.8 FPS, slowest 1% 45; cutscenes 29.9, slowest 1% 20. The game itself asks for 60 and 30 |
-| What limits speed | One graphics thread. The GPU has time to spare |
+| What limits speed | One graphics thread, on the test PC and on the first tester's. It needs 44% less time per recorded frame since 2026-12-26 ([measurements](performance-baseline.md)) |
 | Processor use | Down from 9.0 to 4.8 busy cores in the stadium, now at 60 FPS in plays instead of 29 |
 | Full game | Four finished without a crash, two of them in one 2-hour run |
 | Saves, Dynasty | Working on the test PC: settings, an edited roster and Dynasties reload after a restart; a Dynasty went through a whole season into its second year. Every save keeps older versions, and a damaged one repairs itself |
 | Road to Glory | **Never verified** |
-| Release | [PerfTest-Dev](https://github.com/LtCheeseburger/NCAAFootball14-PS3Recomp/releases/tag/PerfTest-Dev): setup program and performance log. No other PC has reported yet |
+| Release | [PerfTest-Dev](https://github.com/LtCheeseburger/NCAAFootball14-PS3Recomp/releases/tag/PerfTest-Dev): setup program and performance log. The first other PC has reported: see N10 |
 | Audio | Plays through a full game without a gap on the test PC |
 | Picture | Field and uniforms fixed. Crowd, exposure and night lighting still open. Rain works, though the crowd looks too bright in it; snow never checked |
 
@@ -43,11 +43,11 @@ Size is relative effort: S, M, L, XL.
 | N7 | **Dynasty** | The long-term mode, and the reason saves and stability matter | Create, play a game, simulate a full season, recruit, start year two | L | Done 2026-12-24 on the test PC: all five steps, with coach changes and saves in between. The one game played went by Super Sim after the first play |
 | N8 | **Complete audio** | Commentary and crowd carry the presentation | One full game with commentary, crowd, band and music, and no gaps | M | No gap in plays on the test PC since 2026-12-25: the sound job is 3.6 times faster (patch 0076), and a late block is bridged (0075). Checked by counting blocks over a full game. Open: listening for commentary, crowd, band and music in one, and slower PCs |
 | N9 | **Finish the picture** | Crowd, exposure and night games differ from the reference; weather is unknown | Day, night, rain and snow captures reviewed, each difference fixed or explained | L | Partly done |
-| N10 | **Ordinary PCs** | Only one very fast PC has ever run it | Stable 30 on a real 6-core PC | M | Simulated on fewer cores. The game needs about one core less since 2026-12-25 and writes a [performance log](perf-test.md) that testers can send |
-| N11 | **Setup that checks itself** | Wrong or outdated game files looked like renderer bugs before | A first-run check names the bad file. One other person builds it from the README alone | S | Done on this PC: the release makes the game on the player's PC, checks the files first and needs no build tools ([how](setup-program.md)). Another person's setup is open |
+| N10 | **Ordinary PCs** | Only one very fast PC has ever run it | Stable 30 on a real 6-core PC | M | First real one measured on 2026-12-26, a Ryzen 5 2600X with a Radeon RX 5500 XT: plays 23 FPS, cutscenes 26, limited by the graphics thread. Patches 0078 and 0079 followed from its log. By the test PC's numbers it should now hold 30 in both; its next [log](perf-test.md) will show |
+| N11 | **Setup that checks itself** | Wrong or outdated game files looked like renderer bugs before | A first-run check names the bad file. One other person builds it from the README alone | S | Done on this PC: the release makes the game on the player's PC, checks the files first and needs no build tools ([how](setup-program.md)). Another person has set it up and played, after help with one unusual update file. A setup from the README alone is open |
 
 What N5 still lacks is an end to the stalls at scene changes, mostly outside the renderer. Over a full game the graphics thread needs 9 ms
-for a typical stadium frame and 13 ms for the slowest 1%. Slower PCs (N10, W10) need these steps, in order:
+for a typical stadium frame and 13 ms for the slowest 1% (measured on 2026-12-24). Slower PCs (N10, W10) needed these steps, all done by 2026-12-26:
 
 1. A replay benchmark: the graphics thread runs on recorded commands without the game, so a change can be judged in about a minute.
 2. Cheaper draws: stop hashing the same programs, copying unchanged constants and rebuilding identical descriptors (Q2, Q3).

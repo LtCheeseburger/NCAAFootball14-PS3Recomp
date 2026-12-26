@@ -11,10 +11,10 @@ PAIR = re.compile(r'(?:"([^"]+)"|([\w]+))=(\S+)')
 
 
 def parse(text):
-    log = {'about': {}, 'gpus': [], 'total': {}, 'frames': [], 'slow': [], 'system': [], 'threads': [], 'events': []}
+    log = {'about': {}, 'gpus': [], 'total': {}, 'frames': [], 'slow': [], 'system': [], 'threads': [], 'clock': [], 'events': []}
     for line in text.splitlines():
         kind, _, rest = line.partition(' ')
-        if kind in ('total', 'frames', 'slow', 'system', 'threads'):
+        if kind in ('total', 'frames', 'slow', 'system', 'threads', 'clock'):
             row = {}
             for quoted, plain, value in PAIR.findall(rest):
                 try:
@@ -50,6 +50,20 @@ def limit(row, target):
     return 'game threads (CPU)'
 
 
+def clocks(log):
+    """GPU time per frame when the card's memory clock is low and when it is high, over the seconds with a match on screen:
+    (seconds, MHz, ms, ms waited) for each clock, or nothing when the log has no clocks. The same picture takes a card
+    longer at a lower clock, and a card lowers its clock when a game keeps it lightly busy."""
+    by = {}
+    for row in log['clock']:
+        lists = [[float(x) for x in str(row.get(k, '')).split(',') if x] for k in ('memory', 'gpu', 'gpuwait')]
+        for mhz, ms, wait in zip(*lists):
+            if mhz and ms > 2:              # menus draw next to nothing
+                by.setdefault(round(mhz), []).append((ms, wait))
+    middle = lambda v: sorted(v)[len(v) // 2]
+    return [(len(v), mhz, middle([x[0] for x in v]), middle([x[1] for x in v])) for mhz, v in sorted(by.items()) if len(v) >= 3]
+
+
 def gpu_name(log):
     used = [g for g in log['gpus'] if g.startswith('gpu in use')] or log['gpus'] or ['gpu: ?']
     return used[0].partition(': ')[2].split(',')[0]
@@ -68,6 +82,9 @@ def show(name, log, detail):
         mean = lambda k: sum(x.get(k, 0) for x in s) / len(s)
         print(f"  cores busy {mean('cores_busy'):.1f}, CPU {mean('cpu_mhz'):.0f} MHz, sound gaps {sum(x.get('sound_gaps', 0) for x in s):.0f}, "
               f"least memory free {min(x.get('memory_free', 0) for x in s):.0f} MB")
+    c = clocks(log)
+    if c:
+        print('  card memory clock: ' + ', '.join(f'{mhz} MHz for {n} s ({ms:.1f} ms a frame, {wait:.1f} waited)' for n, mhz, ms, wait in c))
     for e in log['events']:
         print('  event:', e)
     if detail:

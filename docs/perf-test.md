@@ -28,6 +28,7 @@ It is plain text. Read it before you send it. Nothing is sent by the game itself
 | Top | Build, processor, cores, memory, graphics cards and driver, Windows version, screen size and refresh rate, power source, SSD or hard disk, a fixed list of our own settings |
 | `frames` | Every 10 seconds, for menus, plays and cutscenes apart: frame rate, slowest 1%, how many frames were late, and the average time in each part. "play" is any 3D scene the game runs at 60 FPS, "cutscene" any scene it limits to 30 |
 | `slow` | Each frame over 50 ms and where its time went |
+| `clock` | Every 10 seconds, one value per second: the graphics card's core and memory clock in MHz, its time per frame, and how long the game waited for it. A card that saves power at light load runs its memory slowly, and frames then take several times longer |
 | `system` | Cores in use, processor speed as Windows states it (often just the base speed), free memory, graphics memory, sound gaps, and what the log itself cost |
 | `threads` | Once a minute: the busiest threads of the game |
 | `total` | Once a minute: everything since the start |

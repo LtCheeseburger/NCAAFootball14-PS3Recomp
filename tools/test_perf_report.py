@@ -30,5 +30,13 @@ assert p.limit(log['total']['play'], 60).startswith('graphics thread')
 assert p.limit(total['total']['play'], 60) == 'graphics card'
 assert p.limit(total['total']['cutscene'], 30) == 'reaches its rate'
 assert p.limit(p.parse(ROW.format(kind='total', at=60, scene='play', fps=40, render=6, gpu=4))['total']['play'], 60).startswith('game threads')
+# A clock line has a value per second. Seconds without a match on screen (2 ms or less) and clocks seen under three times are left out.
+CLOCK = ('clock at=10 core=600,600,600,1900,1900,1900,300,300,1200,0 memory=100,100,100,1750,1750,1750,100,100,900,0 '
+         'gpu=24.0,26.0,25.0,7.0,7.5,8.0,0.5,0.4,12.0,9.0 gpuwait=17.0,18.0,19.0,0.0,0.0,0.1,0.0,0.0,2.0,1.0 frames=22,22,22,24,24,24,60,60,24,24\r\n')
+timed = p.parse(LOG + CLOCK)
+assert timed['gpus'] == log['gpus']                             # not taken for a graphics card
+assert p.clocks(timed) == [(3, 100, 25.0, 18.0), (3, 1750, 7.5, 0.0)]
+assert p.clocks(log) == []
+p.show('example', timed, False)
 p.show('example', total, True)
 print('ok')

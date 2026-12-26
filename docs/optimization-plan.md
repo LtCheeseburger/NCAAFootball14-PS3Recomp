@@ -138,9 +138,9 @@ longer limited by core count.
 
 | Task | Detail | Attacks |
 |---|---|---|
-| Version numbers instead of hashes (Q2) | Hash a program once, when it changes | 12 ms part |
+| Version numbers instead of hashes (Q2) | Hash a program once, when it changes. **Done 2026-12-26** (patches 0064 and 0079): programs are looked up by content, inline constants left out | 12 ms part |
 | Upload only what changed | Each draw copies all 468 vertex constants, 7.5 KB, changed or not: 19 MB for 2,500 draws. Share one copy between draws with equal constants | 12 ms part, PCIe |
-| Skip repeated descriptors, pipelines and state (Q3) | Reuse tables when textures did not change | 15 ms part |
+| Skip repeated descriptors, pipelines and state (Q3) | Reuse tables when textures did not change. **Done 2026-12-26** for descriptors and pipelines (patch 0079). State calls are still repeated | 15 ms part |
 | Compile shaders and pipelines on another thread | Plus a pipeline library on disk, and a one-time warm-up on first start | Hitches |
 
 **Gate:** longest frame stage below 28 ms in the replay benchmark with identical images. That is tier C at 30. If P2 alone
@@ -152,7 +152,7 @@ falls short, P3 has to close the gap.
 |---|---|
 | Compact vertices | Store only the attributes a draw uses, in half floats or bytes where the game does. 256-byte slots become 16-64 bytes |
 | Keep meshes in video memory (M1) | Stadium, helmets and bodies that did not change are not converted or sent again. Checksums first, page protection only if needed |
-| Upload rings with fences (A1) | The processor no longer waits for the GPU before each batch |
+| Upload rings with fences (A1) | The processor no longer waits for the GPU before each batch. **Done 2026-12-26** (patch 0078): the next batch is built while the GPU draws the last one |
 
 **Gate:** vertex conversion below 4 ms; no mismatch in the checking mode over three stadiums; GPU time per frame lower than
 today.

@@ -316,3 +316,31 @@ Per operation, chained: `vmaddfp` 11.7 ns before (15.4 without FMA), 3.1 to 6.2 
 Also: `vnmsubfp` negates its result as bits. GCC with `-mfma` turned `-fmaf(x, z, -y)` into one `fnmadd`, whose zero has the
 other sign. Test: `tests/test_vmx_vector.c`, 20 million vectors, none different, clang and GCC, with and without FMA.
 Upstream candidate: yes.
+
+## The next batch is built while the GPU draws (patch 0078)
+
+`rsx_d3d12_backend.c`. `render_frame` began by waiting for everything the GPU had been given, so processor and graphics card
+took turns. What the processor writes per batch was in two halves already; now descriptors, the command allocator, timestamps
+and texture uploads are too, and a batch waits only for the one before the last. Textures and pipelines are released when the
+batch that used them is done. `GPU_OVERLAP=0` restores the wait. A slow card gains the most: 21.2 ms per recorded frame before,
+14.2 after, on the graphics chip of a Ryzen 9 9900X.
+
+`CELLMARK_DUMP_LATE=1` saves pictures only after the next batch was built and submitted, so that data overwritten too early shows:
+without any wait at all 2 of the pictures broke, with this patch none. `GPU_PASSES=1` prints the GPU's time per render target.
+Also fixed: capturing a frame crashed when its meshes came from the mesh cache. Upstream candidate: yes.
+
+## Cheaper draws (patch 0079)
+
+`rsx_d3d12_backend.c`, `rsx_commands.c`. What a draw repeated although nothing had changed:
+
+- **Views:** 16 were written per draw, most of them empty. One that is in its place already is left alone (`SRV_KEEP=0`: write all).
+- **Fragment programs:** kept by content instead of address, as NCAA 14 writes them into a ring, and compared without their inline
+  constants. A draw's pipeline is looked up once instead of twice.
+- **Texture checks:** small levels and text atlases use the 64-bit hash of patch 0065. Of large levels of compressed and swizzled
+  textures a check takes every fourth sample, and the next check the ones beside them. A replaced texture is noticed at once, a
+  change of a few texels up to three batches later. Linear textures are sampled in full each time (`TEX_CSUM_ALL=1`: all of them).
+- **Render targets:** one bit per hash of an address answers "is this a render target?" for nearly every texture.
+- **Commands:** runs of vertex constants are copied at once, and microcode that is there already is only compared.
+
+Results in [performance-baseline.md](performance-baseline.md). Pictures of six recorded frames, played in turns on two graphics
+chips, are identical to those before. Tests: `test_rsx_vp_run.c` and `tools/test_dynamic_texture_checksum.py`. Upstream candidate: yes.

@@ -261,3 +261,46 @@ Computer against computer, 440 to 480 s each, frames after flip 6,000. One run e
 
 A profile of the stalls that are left shows no single cause. About a quarter of the time is threads waiting for each other, the rest is ordinary
 game code.
+
+## The first other PC, and cheaper graphics work, 2026-12-26
+
+A tester's log of ten minutes with the December 25 release: Ryzen 5 2600X (6 cores), Radeon RX 5500 XT, 48 GB, game on a hard disk,
+Windows 10. Average ms per frame.
+
+| | Frames | Average | Graphics thread drawing | of it waiting for the card | Graphics card |
+|---|--:|--:|--:|--:|--:|
+| Plays | 8,513 | 22.7 FPS | 28.1 | 2.9 | 12.7 |
+| Cutscenes | 4,244 | 25.6 FPS | 20.2 | 0.1 | 9.5 |
+
+The graphics thread was busy 98% of the time; nothing else was near its limit. Every dozen seconds or so the card's time per frame
+also rose from about 7 to 20-30 ms for a few seconds. On the test PC the same happens when the card saves power at light load: a
+frame of 1,700 to 1,900 draws takes 6 to 8 ms with the card's memory at 405-810 MHz and 1.7 ms at 10,501 MHz. Whether that is the
+cause on the tester's PC is open. The log records the clocks since then (`clock` lines).
+
+### What changed
+
+Patch 0078 builds the next batch while the card draws the last one. Patch 0079 stops repeating work for draws that did not change.
+Four recorded frames of the stadium, played in turns, old and new alternating, three runs each, the median of each run in ms per frame.
+Other programs were using the processor, so both sides are slower than on a quiet PC.
+
+| Graphics chip | Before | After | |
+|---|--:|--:|--:|
+| RTX 4070 | 19.9, 20.9, 21.5 | 11.9, 11.8, 10.0 | 44% less |
+| Built into the Ryzen 9 9900X (2 compute units) | 24.0, 27.8, 24.9 | 13.0, 12.9, 13.8 | 48% less |
+
+Of the time on the RTX 4070, drawing went from 11.9 to 4.9 ms and reading the game's commands from 7.0 to 6.3.
+
+The same scripted start of a game on the test PC, from 130 s on, with other programs running. One run of the release and two of the
+new version, so this is a check, not a measurement:
+
+| | Release: draws | drawing | New: draws | drawing | New, second run: draws | drawing |
+|---|--:|--:|--:|--:|--:|--:|
+| Cutscenes | 1,718 | 10.3 ms | 1,698 | 3.6 ms | 1,728 | 4.4 ms |
+| Plays | 1,788 | 12.9 ms | 1,354 | 3.0 ms | 1,791 | 3.9 ms |
+
+One more run of the new version stopped for 6 and 12 s while the stadium loaded, with the graphics thread idle, seconds after another
+program had started. The run after it did not. The cause is not proven; older versions have stopped for 3 to 6 s there too.
+
+The built-in graphics chip, about as slow as they come, played ten minutes without a crash: plays 54 FPS, cutscenes 30.
+
+**Estimate for the tester's PC:** with the same savings, 26 to 27 ms per frame in plays instead of 44, so more than 30 FPS. Not measured.

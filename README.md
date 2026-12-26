@@ -14,7 +14,7 @@ built on [ps3recomp](https://github.com/sp00nznet/ps3recomp) with a D3D12 backen
 
 ## Status
 
-**December 25, 2026 · [PerfTest-Dev](https://github.com/LtCheeseburger/NCAAFootball14-PS3Recomp/releases/tag/PerfTest-Dev) · Windows x64 · Patch 0077**
+**December 26, 2026 · [PerfTest-Dev](https://github.com/LtCheeseburger/NCAAFootball14-PS3Recomp/releases/tag/PerfTest-Dev) · Windows x64 · Patch 0079**
 
 > **Have a different PC? [Send a performance log](docs/perf-test.md).** The game writes one small text
 > file per run. It shows us what holds the frame rate back on your processor and graphics card.
@@ -32,7 +32,7 @@ from your own copy: [how that works](docs/setup-program.md).
 | Area | Latest evidence |
 |---|---|
 | Boot and menus | Official v1.02 gets past the intro. Menus run at 60 FPS. |
-| Performance | One full game on a Ryzen 9 9900X and RTX 4070 at 1280x720: plays average 59.8 FPS (slowest 1%: 45), cutscenes 29.9 (slowest 1%: 20, short stalls at scene cuts). **No other PC has been measured.** |
+| Performance | One full game on a Ryzen 9 9900X and RTX 4070 at 1280x720: plays average 59.8 FPS (slowest 1%: 45), cutscenes 29.9 (slowest 1%: 20, short stalls at scene cuts). One other PC has been measured, a Ryzen 5 2600X with a Radeon RX 5500 XT: plays 23 FPS and cutscenes 26 before patches 0078 and 0079, which nearly halve the graphics work. **Not measured there since.** |
 | Saves | The last 10 versions of each save are kept. **Saves** in the launcher puts one back, deleted ones included. |
 | Gameplay | The game and play clocks keep real time. Kicks, movement and animation speed are not compared with a console yet. |
 | Sound | No gaps in a full game on the test PC, once it has loaded. Slower PCs are not measured. |

@@ -1,0 +1,491 @@
+diff --git a/libs/video/rsx_d3d12_backend.c b/libs/video/rsx_d3d12_backend.c
+index d79a7784..e8a671a5 100644
+--- a/libs/video/rsx_d3d12_backend.c
++++ b/libs/video/rsx_d3d12_backend.c
+@@ -242,7 +242,7 @@ typedef struct {
+  * so multi-unit fragment programs see all their textures. */
+ #define DRAW_SRV_BASE 256
+ #define DRAW_SRV_STRIDE 16
+-#define SRV_HEAP_SIZE (DRAW_SRV_BASE + MAX_DRAWS * DRAW_SRV_STRIDE)
++#define SRV_HEAP_SIZE (DRAW_SRV_BASE + 2 * MAX_DRAWS * DRAW_SRV_STRIDE)     /* one set of windows per half, see gpu_overlap */
+ _Static_assert(DS_SRV_BASE + 2 * MAX_OFF_DS <= DRAW_SRV_BASE, "RT + DS SRV slots overlap the per-draw windows");
+ 
+ /* Per-frame VP texture slot: a guest texture uploaded for this frame's VP
+@@ -1700,7 +1700,20 @@ static u64 fl_tsc(void) { return fl_on() ? __rdtsc() : 0; }
+ void (*g_rsx_frame_hook)(const rsx_frame_stats* f);
+ static u64 s_fl_draw, s_fl_vtx;
+ static double s_fl_gpu;             /* ms of finished batches since the last log line */
+-static struct { ID3D12QueryHeap* heap; ID3D12Resource* buf; u64 freq; int state, open, pending; } s_gt;
++static struct { ID3D12QueryHeap* heap; ID3D12Resource* buf; u64 freq; int state, open, pending[2]; } s_gt;
++
++/* GPU_OVERLAP (on; 0 turns it off): the GPU may still draw one batch while the
++ * processor builds and records the next. What the processor writes for a batch
++ * is in two halves (vertices, indices, constants, per-draw views, texture
++ * staging, command allocator, timestamps), used in turn: vp_parity while the
++ * batch is built, s_batch_part from the start of render_frame. render_frame
++ * ends by waiting for the batch before the one it submitted, whose half comes
++ * next. Off, it starts by waiting for everything submitted, and a slow GPU
++ * adds its time to the processor's instead of running beside it. */
++static u32 s_batch_part;
++static u64 s_part_fence[2], s_batch_no = 1;
++static int gpu_overlap(void) { static int v = -1; if (v < 0) { const char* e = getenv("GPU_OVERLAP"); v = !(e && *e == '0'); } return v; }
++#define DRAW_SRV_WINDOW(d) (DRAW_SRV_BASE + (s_batch_part * MAX_DRAWS + (u32)(d)) * DRAW_SRV_STRIDE)
+ static void gpu_time_begin(void)
+ {
+     s_gt.open = 0;
+@@ -1709,10 +1722,10 @@ static void gpu_time_begin(void)
+     if (!s_gt.state) {
+         s_gt.state = -1;
+         D3D12_QUERY_HEAP_DESC qd = {0};
+-        qd.Type = D3D12_QUERY_HEAP_TYPE_TIMESTAMP; qd.Count = 2;
++        qd.Type = D3D12_QUERY_HEAP_TYPE_TIMESTAMP; qd.Count = 4;
+         D3D12_HEAP_PROPERTIES hp = {0}; hp.Type = D3D12_HEAP_TYPE_READBACK;
+         D3D12_RESOURCE_DESC rd = {0};
+-        rd.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER; rd.Width = 2 * sizeof(u64);
++        rd.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER; rd.Width = 4 * sizeof(u64);
+         rd.Height = 1; rd.DepthOrArraySize = 1; rd.MipLevels = 1; rd.SampleDesc.Count = 1;
+         rd.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+         if (FAILED(s_d3d.cmd_queue->lpVtbl->GetTimestampFrequency(s_d3d.cmd_queue, &s_gt.freq)) || !s_gt.freq ||
+@@ -1724,27 +1737,105 @@ static void gpu_time_begin(void)
+         }
+         s_gt.state = 1;
+     }
+-    s_d3d.cmd_list->lpVtbl->EndQuery(s_d3d.cmd_list, s_gt.heap, D3D12_QUERY_TYPE_TIMESTAMP, 0);
++    s_d3d.cmd_list->lpVtbl->EndQuery(s_d3d.cmd_list, s_gt.heap, D3D12_QUERY_TYPE_TIMESTAMP, s_batch_part * 2u);
+     s_gt.open = 1;
+ }
+ static void gpu_time_end(void)
+ {
+     if (!s_gt.open) return;
+-    s_d3d.cmd_list->lpVtbl->EndQuery(s_d3d.cmd_list, s_gt.heap, D3D12_QUERY_TYPE_TIMESTAMP, 1);
+-    s_d3d.cmd_list->lpVtbl->ResolveQueryData(s_d3d.cmd_list, s_gt.heap, D3D12_QUERY_TYPE_TIMESTAMP, 0, 2, s_gt.buf, 0);
+-    s_gt.pending = 1;
++    s_d3d.cmd_list->lpVtbl->EndQuery(s_d3d.cmd_list, s_gt.heap, D3D12_QUERY_TYPE_TIMESTAMP, s_batch_part * 2u + 1u);
++    s_d3d.cmd_list->lpVtbl->ResolveQueryData(s_d3d.cmd_list, s_gt.heap, D3D12_QUERY_TYPE_TIMESTAMP, s_batch_part * 2u, 2, s_gt.buf, s_batch_part * 2u * sizeof(u64));
++    s_gt.pending[s_batch_part] = 1;
+ }
+-static void gpu_time_read(void)     /* after a wait_for_gpu */
++static void gpu_time_read(void)     /* once the last batch of this half is done */
+ {
+-    u64* q = NULL;
+-    const D3D12_RANGE rr = { 0, 2 * sizeof(u64) }, none = { 0, 0 };
+-    if (!s_gt.pending) return;
+-    s_gt.pending = 0;
++    u64* q = NULL; const u32 at = s_batch_part * 2u;
++    const D3D12_RANGE rr = { at * sizeof(u64), (at + 2u) * sizeof(u64) }, none = { 0, 0 };
++    if (!s_gt.pending[s_batch_part]) return;
++    s_gt.pending[s_batch_part] = 0;
+     if (FAILED(s_gt.buf->lpVtbl->Map(s_gt.buf, 0, &rr, (void**)&q)) || !q) return;
++    q += at;
+     if (q[1] > q[0]) s_fl_gpu += (double)(q[1] - q[0]) * 1e3 / (double)s_gt.freq;
+     s_gt.buf->lpVtbl->Unmap(s_gt.buf, 0, &none);
+ }
+ 
++/* GPU_PASSES=1: GPU time of each pass, the work between two changes of render
++ * target, summed by target and written every GPU_PASSES_EVERY batches (120).
++ * One timestamp per change. Read back like the batch time above. */
++#define GP_MAX 512
++typedef struct { u32 off, w, h, draws; int nc; } gp_pass;
++static struct { ID3D12QueryHeap* heap; ID3D12Resource* buf; int state, n, pending[2]; gp_pass p[2][GP_MAX]; } s_gp;
++static struct { gp_pass k; double ms; u32 n; u64 draws; } s_gp_sum[96];
++static int s_gp_sums; static u32 s_gp_batches;
++static int gp_on(void) { static int v = -1; if (v < 0) { const char* e = getenv("GPU_PASSES"); v = e && *e == '1'; } return v; }
++static void gp_stamp(void) { s_d3d.cmd_list->lpVtbl->EndQuery(s_d3d.cmd_list, s_gp.heap, D3D12_QUERY_TYPE_TIMESTAMP, s_batch_part * (GP_MAX + 1u) + (UINT)s_gp.n); }
++static void gp_begin(void)
++{
++    s_gp.n = 0;
++    if (!gp_on() || s_gp.state < 0) return;
++    if (!s_gp.state) {
++        s_gp.state = -1;
++        D3D12_QUERY_HEAP_DESC qd = {0};
++        qd.Type = D3D12_QUERY_HEAP_TYPE_TIMESTAMP; qd.Count = 2 * (GP_MAX + 1);
++        D3D12_HEAP_PROPERTIES hp = {0}; hp.Type = D3D12_HEAP_TYPE_READBACK;
++        D3D12_RESOURCE_DESC rd = {0};
++        rd.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER; rd.Width = 2 * (GP_MAX + 1) * sizeof(u64);
++        rd.Height = 1; rd.DepthOrArraySize = 1; rd.MipLevels = 1; rd.SampleDesc.Count = 1;
++        rd.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
++        if ((!s_gt.freq && FAILED(s_d3d.cmd_queue->lpVtbl->GetTimestampFrequency(s_d3d.cmd_queue, &s_gt.freq))) ||
++            FAILED(s_d3d.device->lpVtbl->CreateQueryHeap(s_d3d.device, &qd, &IID_ID3D12QueryHeap, (void**)&s_gp.heap)) ||
++            FAILED(s_d3d.device->lpVtbl->CreateCommittedResource(s_d3d.device, &hp, D3D12_HEAP_FLAG_NONE, &rd,
++                D3D12_RESOURCE_STATE_COPY_DEST, NULL, &IID_ID3D12Resource, (void**)&s_gp.buf))) return;
++        s_gp.state = 1;
++    }
++}
++static void gp_pass_begin(u32 off, u32 w, u32 h, int nc)     /* the pass before it ends here too */
++{
++    if (s_gp.state != 1 || s_gp.n >= GP_MAX) return;
++    gp_stamp();
++    s_gp.p[s_batch_part][s_gp.n++] = (gp_pass){ off, w, h, 0, nc };
++}
++static void gp_draw(void) { if (s_gp.n) s_gp.p[s_batch_part][s_gp.n - 1].draws++; }
++static void gp_end(void)
++{
++    if (!s_gp.n) return;
++    gp_stamp();
++    s_d3d.cmd_list->lpVtbl->ResolveQueryData(s_d3d.cmd_list, s_gp.heap, D3D12_QUERY_TYPE_TIMESTAMP, s_batch_part * (GP_MAX + 1u), (UINT)s_gp.n + 1,
++                                             s_gp.buf, s_batch_part * (GP_MAX + 1u) * sizeof(u64));
++    s_gp.pending[s_batch_part] = s_gp.n;
++}
++static void gp_read(void)
++{
++    u64* q = NULL; const int n = s_gp.pending[s_batch_part]; const size_t at = s_batch_part * (GP_MAX + 1u);
++    const D3D12_RANGE rr = { at * sizeof(u64), (at + (size_t)n + 1) * sizeof(u64) }, none = { 0, 0 };
++    if (!n) return;
++    s_gp.pending[s_batch_part] = 0;
++    if (FAILED(s_gp.buf->lpVtbl->Map(s_gp.buf, 0, &rr, (void**)&q)) || !q) return;
++    q += at;
++    for (int i = 0; i < n; i++) {
++        const gp_pass* p = &s_gp.p[s_batch_part][i]; int j = 0;
++        while (j < s_gp_sums && !(s_gp_sum[j].k.off == p->off && s_gp_sum[j].k.w == p->w && s_gp_sum[j].k.h == p->h && s_gp_sum[j].k.nc == p->nc)) j++;
++        if (j == 96) continue;
++        if (j == s_gp_sums) { memset(&s_gp_sum[j], 0, sizeof s_gp_sum[j]); s_gp_sum[j].k = *p; s_gp_sums++; }
++        if (q[i + 1] > q[i]) s_gp_sum[j].ms += (double)(q[i + 1] - q[i]) * 1e3 / (double)s_gt.freq;
++        s_gp_sum[j].n++; s_gp_sum[j].draws += p->draws;
++    }
++    s_gp.buf->lpVtbl->Unmap(s_gp.buf, 0, &none);
++    static u32 every; if (!every) { const char* e = getenv("GPU_PASSES_EVERY"); every = e && atoi(e) > 0 ? (u32)atoi(e) : 120; }
++    if (++s_gp_batches < every) return;
++    double all = 0; for (int j = 0; j < s_gp_sums; j++) all += s_gp_sum[j].ms;
++    fprintf(stderr, "[GPUPASS] %.3f ms per batch over %u batches%c", all / s_gp_batches, s_gp_batches, 10);
++    for (int k = 0; k < s_gp_sums; k++) {
++        int m = -1; for (int j = 0; j < s_gp_sums; j++) if (s_gp_sum[j].ms >= 0 && (m < 0 || s_gp_sum[j].ms > s_gp_sum[m].ms)) m = j;
++        if (m < 0) break;
++        fprintf(stderr, "[GPUPASS]   %.3f ms  %s 0x%08X %ux%u  %.1f passes  %.1f draws%c", s_gp_sum[m].ms / s_gp_batches,
++                s_gp_sum[m].k.nc ? "depth" : "color", s_gp_sum[m].k.off, s_gp_sum[m].k.w, s_gp_sum[m].k.h,
++                (double)s_gp_sum[m].n / s_gp_batches, (double)s_gp_sum[m].draws / s_gp_batches, 10);
++        s_gp_sum[m].ms = -1;
++    }
++    s_gp_sums = 0; s_gp_batches = 0;
++}
++
+ /* A host can set this to be told once when the graphics device is lost: every
+  * D3D12 call fails from then on and the picture stops, while the game runs on. */
+ void (*g_rsx_device_lost_hook)(const char* where, long reason);
+@@ -1760,15 +1851,18 @@ static void device_lost_check(const char* where)
+     if (g_rsx_device_lost_hook) g_rsx_device_lost_hook(where, (long)rr);
+ }
+ 
+-static void wait_for_gpu(void)
++/* A fence value the GPU reaches once it has done everything submitted so far. */
++static u64 gpu_signal(void)
+ {
+-    u32 fi = s_d3d.frame_index;
+-    s_d3d.fence_values[fi]++;
+-    s_d3d.cmd_queue->lpVtbl->Signal(s_d3d.cmd_queue, s_d3d.fence, s_d3d.fence_values[fi]);
++    const u64 v = ++s_d3d.fence_values[s_d3d.frame_index];
++    s_d3d.cmd_queue->lpVtbl->Signal(s_d3d.cmd_queue, s_d3d.fence, v);
++    return v;
++}
+ 
+-    if (s_d3d.fence->lpVtbl->GetCompletedValue(s_d3d.fence) < s_d3d.fence_values[fi]) {
+-        s_d3d.fence->lpVtbl->SetEventOnCompletion(
+-            s_d3d.fence, s_d3d.fence_values[fi], s_d3d.fence_event);
++static void wait_for_fence(u64 want)
++{
++    if (s_d3d.fence->lpVtbl->GetCompletedValue(s_d3d.fence) < want) {
++        s_d3d.fence->lpVtbl->SetEventOnCompletion(s_d3d.fence, want, s_d3d.fence_event);
+         /* NEVER wait unbounded here: this runs on the vblank ticker, which also
+          * drives the guest's vblank handlers, the FIFO drain, and the fence
+          * publication. A device removal (TDR) leaves the D3D12 fence unsignaled
+@@ -1784,7 +1878,7 @@ static void wait_for_gpu(void)
+             HRESULT rr = s_d3d.device->lpVtbl->GetDeviceRemovedReason(s_d3d.device);
+             printf("[D3D12] wait_for_gpu STUCK %ds: want %llu got %llu removed=0x%08lX\n",
+                    2 * (tries + 1),
+-                   (unsigned long long)s_d3d.fence_values[fi],
++                   (unsigned long long)want,
+                    (unsigned long long)s_d3d.fence->lpVtbl->GetCompletedValue(s_d3d.fence),
+                    (long)rr);
+             fflush(stdout);
+@@ -1795,21 +1889,17 @@ static void wait_for_gpu(void)
+         }
+     }
+ }
++static void wait_for_gpu(void) { wait_for_fence(gpu_signal()); }
+ 
+ /* Pipelines evicted from the FP cache while command lists that bind them may
+  * still be recorded or in flight. Releasing them at eviction freed shader
+  * memory the GPU then executed: "Shader Program Header Error" TDRs (nvlddmkm
+- * 13/153) a few minutes into NCAA 14. Each waits for a fence value signalled
+- * after the batch that evicted it. */
++ * 13/153) a few minutes into NCAA 14. Each waits until the batch that evicted
++ * it is done, by the batch's number: a fence value would not do, as a wait in
++ * the middle of recording passes it before the batch is submitted. */
+ #define PSO_GRAVE_MAX 32768
+ static struct { ID3D12PipelineState* pso; u64 tag; } s_pso_grave[PSO_GRAVE_MAX];
+ static u32 s_pso_grave_n;
+-static u64 fence_next_tag(void)
+-{
+-    u64 m = 0;
+-    for (int i = 0; i < FRAME_COUNT; i++) if (s_d3d.fence_values[i] > m) m = s_d3d.fence_values[i];
+-    return m + 1;
+-}
+ static void pso_retire(ID3D12PipelineState* p)
+ {
+     if (!p) return;
+@@ -1818,13 +1908,29 @@ static void pso_retire(ID3D12PipelineState* p)
+         for (u32 i = 0; i < s_pso_grave_n; i++) s_pso_grave[i].pso->lpVtbl->Release(s_pso_grave[i].pso);
+         s_pso_grave_n = 0;
+     }
+-    s_pso_grave[s_pso_grave_n].pso = p; s_pso_grave[s_pso_grave_n].tag = fence_next_tag(); s_pso_grave_n++;
++    s_pso_grave[s_pso_grave_n].pso = p; s_pso_grave[s_pso_grave_n].tag = s_batch_no; s_pso_grave_n++;
+ }
+-static void pso_grave_collect(void)
++/* The same for textures and their upload buffers, which the batch before may still read. */
++static struct { ID3D12Resource* res; u64 tag; } *s_res_grave; static u32 s_res_grave_n, s_res_grave_cap;
++static void res_retire(ID3D12Resource* r)
++{
++    if (!r) return;
++    if (s_res_grave_n == s_res_grave_cap) {
++        const u32 cap = s_res_grave_cap ? s_res_grave_cap * 2u : 256u;
++        void* m = realloc(s_res_grave, cap * sizeof *s_res_grave);
++        if (!m) { wait_for_gpu(); r->lpVtbl->Release(r); return; }
++        s_res_grave = m; s_res_grave_cap = cap;
++    }
++    s_res_grave[s_res_grave_n].res = r; s_res_grave[s_res_grave_n++].tag = s_batch_no;
++}
++static void grave_collect(u64 done)      /* done: the last batch the GPU has finished */
+ {
+-    if (!s_pso_grave_n) return;
+-    const u64 done = s_d3d.fence->lpVtbl->GetCompletedValue(s_d3d.fence);
+     u32 w = 0;
++    for (u32 i = 0; i < s_res_grave_n; i++) {
++        if (s_res_grave[i].tag <= done) s_res_grave[i].res->lpVtbl->Release(s_res_grave[i].res);
++        else s_res_grave[w++] = s_res_grave[i];
++    }
++    s_res_grave_n = w; w = 0;
+     for (u32 i = 0; i < s_pso_grave_n; i++) {
+         if (s_pso_grave[i].tag <= done) s_pso_grave[i].pso->lpVtbl->Release(s_pso_grave[i].pso);
+         else s_pso_grave[w++] = s_pso_grave[i];
+@@ -1837,9 +1943,12 @@ static void move_to_next_frame(void)
+     u64 current_fence = s_d3d.fence_values[s_d3d.frame_index];
+     s_d3d.cmd_queue->lpVtbl->Signal(s_d3d.cmd_queue, s_d3d.fence, current_fence);
+ 
++    const u32 was = s_d3d.frame_index;
+     s_d3d.frame_index = s_d3d.swap_chain->lpVtbl->GetCurrentBackBufferIndex(s_d3d.swap_chain);
+ 
+-    if (s_d3d.fence->lpVtbl->GetCompletedValue(s_d3d.fence) < s_d3d.fence_values[s_d3d.frame_index]) {
++    /* Nothing was presented: the value is this batch's own, and nothing needs it done yet. */
++    if (!(gpu_overlap() && s_d3d.frame_index == was) &&
++        s_d3d.fence->lpVtbl->GetCompletedValue(s_d3d.fence) < s_d3d.fence_values[s_d3d.frame_index]) {
+         s_d3d.fence->lpVtbl->SetEventOnCompletion(
+             s_d3d.fence, s_d3d.fence_values[s_d3d.frame_index], s_d3d.fence_event);
+         if (WaitForSingleObject(s_d3d.fence_event, 2000) == WAIT_TIMEOUT) {
+@@ -1853,7 +1962,7 @@ static void move_to_next_frame(void)
+     }
+ 
+     s_d3d.fence_values[s_d3d.frame_index] = current_fence + 1;
+-    pso_grave_collect();
++    grave_collect(s_batch_no - 1u); s_batch_no++;
+ }
+ 
+ /* ---------------------------------------------------------------------------
+@@ -2071,6 +2180,7 @@ static void cap_readback_write(ID3D12Resource* res, u32 w, u32 h, u32 dxgi,
+     rb->lpVtbl->Release(rb);
+ }
+ 
++static int mesh_on(void);
+ static void rsx_capture_frame(u32 fi, u32 ndraws, u32 capidx)
+ {
+     char dir[300]; const char* base = getenv("RSX_CAP_DIR");
+@@ -2109,8 +2219,9 @@ static void rsx_capture_frame(u32 fi, u32 ndraws, u32 capidx)
+                 if (r->vs_idx >= 0 && r->vs_idx < s_d3d.vp_vs_n)
+                     fprintf(mf, "      vshash=%08X\n", s_d3d.vp_vs[r->vs_idx].hash);
+                 /* Position bounds of the CPU-expanded vertices (attribute 0, first float4 of each record):
+-                 * zero or NaN positions rasterize nothing, whatever the pipeline state. */
+-                if (s_d3d.vp_vb_mapped && r->is_vp && !r->gpufetch && r->vertex_count && r->vertex_count <= 65536) {
++                 * zero or NaN positions rasterize nothing, whatever the pipeline state. Only with MESH_CACHE=0:
++                 * a kept mesh is in another buffer, and the record's mark is gone by now. */
++                if (s_d3d.vp_vb_mapped && r->is_vp && !r->gpufetch && !mesh_on() && r->vertex_count && r->vertex_count <= 65536) {
+                     const u8* vb = (const u8*)s_d3d.vp_vb_mapped +
+                         (u64)(s_d3d.vp_parity ^ 1) * MAX_VERTICES * VP_VERT_STRIDE + r->vb_byte_offset;
+                     float mn[4] = {1e30f, 1e30f, 1e30f, 1e30f}, mx[4] = {-1e30f, -1e30f, -1e30f, -1e30f};
+@@ -4197,8 +4308,8 @@ static int vp_upload_tex_slot(u32 off, u32 w, u32 h, u32 fmt, int cube, u32 mips
+      * cube path copies 6 subresources and writes a 6x upload buffer -- which
+      * crashes. */
+     if (t->res && (t->w != w || t->h != h || t->fmt != fmt || t->cube != cube || t->vol != vol || t->pitch != pitch_arg || t->mips != mips)) {
+-        t->res->lpVtbl->Release(t->res); t->res = NULL;
+-        if (t->up) { t->up->lpVtbl->Release(t->up); t->up = NULL; }
++        res_retire(t->res); t->res = NULL;
++        res_retire(t->up); t->up = NULL;
+     }
+     if (!t->res) {
+         D3D12_HEAP_PROPERTIES hp = {0}; hp.Type = D3D12_HEAP_TYPE_DEFAULT;
+@@ -4212,7 +4323,7 @@ static int vp_upload_tex_slot(u32 off, u32 w, u32 h, u32 fmt, int cube, u32 mips
+     }
+     /* Stage the decoded image in the ring, or in the slot's own upload
+      * buffer when the ring is full or could not be made. */
+-    const u32 fi = s_d3d.frame_index;
++    const u32 fi = s_batch_part;
+     if (!s_d3d.tex_ring) {
+         D3D12_HEAP_PROPERTIES hu = {0}; hu.Type = D3D12_HEAP_TYPE_UPLOAD;
+         D3D12_RESOURCE_DESC bd = {0};
+@@ -4238,6 +4349,7 @@ static int vp_upload_tex_slot(u32 off, u32 w, u32 h, u32 fmt, int cube, u32 mips
+         up_base = (u64)fi * TEX_RING_PART + ring_at;
+         s_d3d.tex_ring_used[fi] = ring_at + up_bytes;
+     } else {
++        if (gpu_overlap()) { res_retire(t->up); t->up = NULL; }      /* the batch before may still copy from it */
+         if (!t->up) {
+             D3D12_HEAP_PROPERTIES hu = {0}; hu.Type = D3D12_HEAP_TYPE_UPLOAD;
+             D3D12_RESOURCE_DESC bd = {0};
+@@ -5929,6 +6041,7 @@ static void guest_fb_present(u32 fi)
+       /* RSX local memory is mapped at guest 0xC0000000. */
+       const u8* srow = vm_base + 0xC0000000u + off;
+       void* m = NULL; D3D12_RANGE nr = {0, 0};
++      if (gpu_overlap()) wait_for_gpu();      /* one buffer for every frame */
+       if (FAILED(up->lpVtbl->Map(up, 0, &nr, &m)) || !m) return;
+       for (u32 y = 0; y < gh; y++) {
+           const u8* s = srow + (size_t)y * gpitch;
+@@ -6006,7 +6119,7 @@ static void scanout_auto_present(u32 fi)
+     static ID3D12Resource* up = NULL;
+     static u32 up_w = 0, up_h = 0;
+     if (!up || up_w != gw || up_h != gh) {
+-        if (up) { up->lpVtbl->Release(up); up = NULL; }
++        if (up) { wait_for_gpu(); up->lpVtbl->Release(up); up = NULL; }
+         D3D12_HEAP_PROPERTIES hp = {0}; hp.Type = D3D12_HEAP_TYPE_UPLOAD;
+         D3D12_RESOURCE_DESC bd = {0};
+         bd.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+@@ -6028,6 +6141,7 @@ static void scanout_auto_present(u32 fi)
+      * as red -- TanakaDOOM title screen). */
+     { const u8* srow = vm_base + 0xC0000000u + off;
+       void* m = NULL; D3D12_RANGE nr = {0, 0};
++      if (gpu_overlap()) wait_for_gpu();      /* one buffer for every frame */
+       if (FAILED(up->lpVtbl->Map(up, 0, &nr, &m)) || !m) return;
+       for (u32 y = 0; y < gh; y++) {
+           const u8* s = srow + (size_t)y * gpitch;
+@@ -6153,11 +6267,12 @@ static void render_frame(void)
+      * vp_cb constants, per-frame texture staging): the previous frame's draws
+      * may still be reading them, and overwriting mid-flight tears geometry
+      * (gcm/cube: triangles mixing stale and new vertices -> missing/sliver
+-     * polygons). These workloads are a few draws/frame, so full serialisation
+-     * costs little. */
++     * polygons). With GPU_OVERLAP they are in halves, and the last render_frame
++     * ended by waiting for the one this batch uses. */
+     double _wstart;
+-    { double _w0 = perf_now(); wait_for_gpu(); _wstart = perf_now() - _w0; s_wt_start += _wstart; s_wt_rf0 = _w0; }
+-    gpu_time_read();
++    { double _w0 = perf_now(); if (!gpu_overlap()) wait_for_gpu(); _wstart = perf_now() - _w0; s_wt_start += _wstart; s_wt_rf0 = _w0; }
++    s_batch_part = (u32)s_d3d.vp_parity;
++    gpu_time_read(); gp_read();
+     { extern unsigned cellGcm_flip_request_count(void); s_tex_epoch = cellGcm_flip_request_count() + 1u; }
+     rdoc_frame_begin(s_d3d.draw_count);
+ 
+@@ -6194,10 +6309,10 @@ static void render_frame(void)
+     }
+ 
+     /* Reset command allocator and list */
+-    s_d3d.cmd_allocators[fi]->lpVtbl->Reset(s_d3d.cmd_allocators[fi]);
+-    s_d3d.cmd_list->lpVtbl->Reset(s_d3d.cmd_list, s_d3d.cmd_allocators[fi], NULL);
+-    gpu_time_begin();
+-    s_d3d.tex_ring_used[fi] = 0;   /* this frame index's copies are done */
++    s_d3d.cmd_allocators[s_batch_part]->lpVtbl->Reset(s_d3d.cmd_allocators[s_batch_part]);
++    s_d3d.cmd_list->lpVtbl->Reset(s_d3d.cmd_list, s_d3d.cmd_allocators[s_batch_part], NULL);
++    gpu_time_begin(); gp_begin();
++    s_d3d.tex_ring_used[s_batch_part] = 0;   /* this half's copies are done */
+     mesh_copies();
+ 
+     /* Upload the bound font atlas into an R8_UNORM texture and create its SRV.
+@@ -6213,6 +6328,7 @@ static void render_frame(void)
+         u32 w = s_d3d.tex_w, h = s_d3d.tex_h;
+         u32 pitch = (w + 255) & ~255u;   /* D3D12 requires 256-byte row pitch */
+ 
++        if (gpu_overlap()) wait_for_gpu();      /* one texture, one view */
+         if (s_d3d.tex_resource) { s_d3d.tex_resource->lpVtbl->Release(s_d3d.tex_resource); s_d3d.tex_resource = NULL; }
+         if (s_d3d.tex_upload)   { s_d3d.tex_upload->lpVtbl->Release(s_d3d.tex_upload);     s_d3d.tex_upload = NULL; }
+ 
+@@ -6564,7 +6680,7 @@ static void render_frame(void)
+         }
+         double _sv0 = perf_on() ? perf_now() : 0.0;
+         for (int _u = 0; _u < DRAW_SRV_STRIDE; _u++) {
+-            u32 wslot = DRAW_SRV_BASE + _d * DRAW_SRV_STRIDE + (u32)_u;
++            u32 wslot = DRAW_SRV_WINDOW(_d) + (u32)_u;
+             dr->tex_rt[_u] = -1;
+             dr->tex_chain[_u] = -1;
+             /* A depth surface read as a texture: its colour copy (made in the
+@@ -7019,6 +7135,7 @@ static void render_frame(void)
+                     }
+                     D3D12_RECT sc = {0, 0, (LONG)vp.Width, (LONG)vp.Height};
+                     vp_last_w = vp.Width; vp_last_h = vp.Height;
++                    gp_pass_begin(dr->no_color ? dr->zeta_off : dr->rt_off, (u32)vp.Width, (u32)vp.Height, dr->no_color);
+                     s_d3d.cmd_list->lpVtbl->OMSetRenderTargets(s_d3d.cmd_list, dr->no_color ? 0 : nrt,
+                                                                dr->no_color ? NULL : rh, FALSE, &cur_dsv);
+                     s_d3d.cmd_list->lpVtbl->RSSetViewports(s_d3d.cmd_list, 1, &vp);
+@@ -7082,6 +7199,7 @@ static void render_frame(void)
+                     cur_rt = want;
+                     for (int _m = 0; _m < 3; _m++) cur_m[_m] = wantm[_m];
+                 }
++                gp_draw();
+                 if (dr->is_clear) {
+                     D3D12_CPU_DESCRIPTOR_HANDLE rh =
+                         (cur_rt >= 0) ? off_rt_rtv(cur_rt) : rtv_handle;
+@@ -7216,13 +7334,13 @@ static void render_frame(void)
+                     int rt = dr->tex_rt[_u];
+                     if (rt >= 0 && (rt == cur_rt || rt == cur_m[0] || rt == cur_m[1] || rt == cur_m[2])) {
+                         ID3D12Resource* fc = rt_feedback_copy(rt);
+-                        if (fc) srv_write(DRAW_SRV_BASE + d * DRAW_SRV_STRIDE + (u32)_u, fc,
++                        if (fc) srv_write(DRAW_SRV_WINDOW(d) + (u32)_u, fc,
+                                           (DXGI_FORMAT)s_d3d.off_rt[rt].dxgi,
+                                           rt_srv_mapping(s_d3d.off_rt[rt].dxgi, dr->tex[_u].fmt, dr->tex[_u].ctrl1));
+                     }
+                 }
+                 D3D12_GPU_DESCRIPTOR_HANDLE gh = gh_base;
+-                gh.ptr += (u64)(DRAW_SRV_BASE + d * DRAW_SRV_STRIDE) * s_d3d.srv_inc;
++                gh.ptr += (u64)DRAW_SRV_WINDOW(d) * s_d3d.srv_inc;
+                 s_d3d.cmd_list->lpVtbl->SetGraphicsRootDescriptorTable(s_d3d.cmd_list, 1, gh);
+                 if (s_d3d.samp_heap) {
+                     D3D12_GPU_DESCRIPTOR_HANDLE sb;
+@@ -7556,6 +7674,13 @@ skip_dump_consider: ;
+       if (mind2 < 0) { const char* e = getenv("CELLMARK_DUMP_MINDRAWS");
+                        mind2 = e ? atoi(e) : 0; }
+       if (mind2 > 0 && s_dbg_last_draws < (u32)mind2) dumping = 0; }
++    /* CELLMARK_DUMP_LATE=1: save every third picture, and only once the batch
++     * after it has been built and submitted, with no other wait. A picture saved
++     * at once cannot show what GPU_OVERLAP would break: data of a batch written
++     * over while the GPU still draws it. Replay several captures in turn. */
++    static int s_late; static int late_on = -1;
++    if (late_on < 0) late_on = getenv("CELLMARK_DUMP_LATE") ? 1 : 0;
++    if (s_late) dumping = 0;
+     /* CELLMARK_DUMP_EVERY_MS=N: at most one dump per N ms of wall time, and only
+      * of a PRESENTED batch. Present rate differs ~50x between menus and
+      * in-game, so a frame-count stride samples one phase or the other. */
+@@ -7610,10 +7735,11 @@ skip_dump_consider: ;
+     }
+ 
+     /* Close and execute */
+-    gpu_time_end();
++    gp_end(); gpu_time_end();
+     s_d3d.cmd_list->lpVtbl->Close(s_d3d.cmd_list);
+     ID3D12CommandList* cmd_lists[] = {(ID3D12CommandList*)s_d3d.cmd_list};
+     s_d3d.cmd_queue->lpVtbl->ExecuteCommandLists(s_d3d.cmd_queue, 1, cmd_lists);
++    s_part_fence[s_batch_part] = gpu_signal();
+     /* VP_CB_WAIT=1: let the GPU finish this frame before any further records
+      * touch the per-draw upload slots (diagnostic for a constant-buffer race). */
+     { static int cw = -1; if (cw < 0) cw = getenv("VP_CB_WAIT") ? 1 : 0;
+@@ -7657,6 +7783,7 @@ skip_dump_consider: ;
+         dump_backbuffer_bmp();
+         s_dump_name = NULL;
+     }
++    if (dumping && late_on) { s_late = 3; dumping = 0; }
+     if (dumping) {
+         wait_for_gpu();            /* ensure the copy finished before mapping */
+         dump_backbuffer_bmp();
+@@ -7932,7 +8059,10 @@ skip_dump_consider: ;
+     rdoc_frame_end();
+     if (s_present_this_frame) s_had_midflush = 0;
+ 
+-    double _wp1 = perf_now(); s_wt_present += _wp1 - _wp0;
++    const double _wpp = perf_now(); s_wt_present += _wpp - _wp0;
++    if (gpu_overlap()) wait_for_fence(s_part_fence[s_batch_part ^ 1u]);      /* the half the next batch is written to */
++    double _wp1 = perf_now(); _wstart += _wp1 - _wpp; s_wt_start += _wp1 - _wpp;
++    if (s_late && --s_late == 1) { dump_backbuffer_bmp(); s_d3d.dump_frames_left--; }
+     move_to_next_frame();
+     { double _wp2 = perf_now(); s_wt_mtnf += _wp2 - _wp1; s_wt_total += _wp2 - s_wt_rf0; s_wt_n++;
+       /* WAIT_STATS=1: every 2 s, where render_frame blocks (the drain thread
+@@ -7964,7 +8094,7 @@ skip_dump_consider: ;
+           extern double cellGcm_acquire_wait_ms(void);
+           const double wp2 = perf_now();
+           dr += s_dbg_last_draws; bt++;
+-          w[0] += wp2 - s_wt_rf0; w[1] += _wstart; w[2] += _wp1 - _wp0; w[3] += wp2 - _wp1;
++          w[0] += wp2 - s_wt_rf0; w[1] += _wstart; w[2] += _wpp - _wp0; w[3] += wp2 - _wp1;
+           if (did_present) {
+               const double c = s_sc_vs_t + s_sc_ps_t; const unsigned n = s_sc_vs_n + s_sc_ps_n;
+               const double hold = cellGcm_acquire_wait_ms();   /* reading it clears it */
