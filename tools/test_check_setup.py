@@ -33,6 +33,7 @@ with tempfile.TemporaryDirectory() as tmp:
     exe, disc_exe, up_exe = b'\x7fELF' + b'e' * 996, b'SCE\0' + b'd' * 600, b'SCE\0' + b'u' * 500
     digest = lambda b: (len(b), c.hashlib.sha256(b).hexdigest())
     c.ELF, c.DISC_EXE, c.UPDATE_EXE = digest(exe), digest(disc_exe), digest(up_exe)
+    c.ELF_SDK = (500, exe[500:504])
     c.SNAPSHOT, c.MIRROR = os.path.join(tmp, 'run', 'setup.json'), os.path.join(tmp, 'mirror')
     elf, disc, game = os.path.join(tmp, 'EBOOT.ELF'), os.path.join(tmp, 'disc'), os.path.join(tmp, 'game')
     usr = os.path.join(disc, 'PS3_GAME', 'USRDIR')
@@ -58,8 +59,15 @@ with tempfile.TemporaryDirectory() as tmp:
         assert code == 1 and errors.count(' | ') == 0 and all(w in errors for w in words), (words, errors)
 
     expect(lambda: os.remove(elf), 'EBOOT.ELF', 'missing')
-    expect(lambda: put(elf, disc_exe), 'EBOOT.ELF', 'still encrypted')
-    expect(lambda: put(elf, exe[:-1] + b'!'), 'EBOOT.ELF', 'wrong contents')
+    expect(lambda: put(elf, disc_exe), 'EBOOT.ELF', 'still the encrypted')
+    expect(lambda: put(elf, b'MZ' + exe[2:]), 'EBOOT.ELF', 'not a PS3 program')
+    for other in (exe[:-1] + b'!', exe + b'more', exe[:499] + b'!' + exe[500:], exe[:504] + b'!' + exe[505:]):
+        expect(lambda: put(elf, other), 'EBOOT.ELF', 'not the v1.02 program')
+    good(); put(elf, exe[:500] + b'\0\x34\0\1' + exe[504:])                       # signed again, another SDK number
+    assert run(tmp) == (0, '', ''), run(tmp)
+    good(); put(os.path.join(usr, 'EBOOT.BIN'), b'another'); code, errors, notes = run(tmp)   # not used by the game
+    assert code == 0 and 'disc EBOOT.BIN is not the original' in notes, (errors, notes)
+    good(); run(tmp)
     expect(lambda: os.remove(os.path.join(usr, 'qkl_misc.ast')), 'qkl_misc.ast', 'missing')
     expect(lambda: put(os.path.join(usr, 'qkl_boot.ast'), b''), 'qkl_boot.ast', 'empty')
     expect(lambda: put(os.path.join(usr, 'qkl_patch.ast'), b'PK\3\4junk'), 'qkl_patch.ast', 'not a game archive')

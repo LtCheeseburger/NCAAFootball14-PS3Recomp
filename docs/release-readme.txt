@@ -15,6 +15,9 @@ Decrypt the program
   1. Copy EBOOT.BIN from dev_hdd0\game\BLUS31159\USRDIR to another folder.
   2. In RPCS3 choose Utilities > Decrypt PS3 Binaries and pick that copy.
   3. RPCS3 writes EBOOT.elf beside it.
+  If RPCS3 cannot decrypt it, or setup says it is not the v1.02 program, a mod
+  has changed your EBOOT.BIN. Install the v1.02 update again and repeat this.
+  An update that was only signed again for modified consoles is fine.
 
 Set up and play
   1. Extract the whole ZIP to a folder of your own, not Program Files.

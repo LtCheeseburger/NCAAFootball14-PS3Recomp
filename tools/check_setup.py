@@ -15,6 +15,9 @@ MIRROR = os.path.join(ROOT, 'run', 'dev_hdd0', 'game', 'BLUS31159')
 TITLE = 'BLUS31159'
 # Official files (docs/inputs.md): name -> size, SHA-256
 ELF = (30077256, '7e91ba62d99f61e5da2aa05c3cd8879ad85ceaf5d464e3c42cf082fc238ca2ec')
+# Where the program names the SDK it was made with, and what the official file says. Tools that sign the update again
+# for modified consoles write another number here. Nothing reads it, so it is left out of the comparison.
+ELF_SDK = (0x1BB268C, bytes.fromhex('00330001'))
 DISC_EXE = (12985984, '27fb330ac0134ed94ae3a7eb4f0096fc398e8752ed6d23ee41b32aa3cefe117a')
 UPDATE_EXE = (12971120, '5b7c8350b12d45f78e3a419e3e2f7ed587406412a4a45d334e1faca39c441ddb')
 ARCHIVES = ('qkl_boot.ast', 'qkl_fe2ig.ast', 'qkl_interface.ast', 'qkl_misc.ast', 'qkl_patch.ast', 'qkl_stream.ast')
@@ -82,18 +85,12 @@ def find(folder, name):
     return None
 
 
-def exact(path, want, label, fix):
-    size, digest = want
-    if not path or not os.path.isfile(path):
-        return bad(f'{label} is missing', fix)
-    if os.path.getsize(path) != size:
-        with open(path, 'rb') as f:
-            magic = f.read(4)
-        hint = ' (still encrypted)' if magic == b'SCE\0' and digest == ELF[1] else ''
-        return bad(f'{path}: {os.path.getsize(path):,} bytes{hint}, expected {size:,}', fix)
-    if sha256(path) != digest:
-        return bad(f'{path}: right size, wrong contents (SHA-256 differs)', fix)
-    ok(label)
+def unused(path, want, label):
+    """A file the game does not read, so another version of it is only worth a note."""
+    if path and os.path.getsize(path) == want[0] and sha256(path) == want[1]:
+        ok(f'{label} is the original')
+    else:
+        note(f'{label} is not the original. It is not used: the game runs EBOOT.ELF')
 
 
 def check_tools():
@@ -140,8 +137,24 @@ def check_tools():
 def check_exe():
     print('Game program')
     elf = os.environ.get('NCAA_ELF') or os.path.join(ROOT, 'inputs', 'EBOOT.ELF')
-    exact(elf, ELF, 'inputs/EBOOT.ELF is the official v1.02 program',
-          'decrypt USRDIR\\EBOOT.BIN of the v1.02 update with RPCS3 (docs/inputs.md) and save it as inputs\\EBOOT.ELF')
+    fix = ('in RPCS3 choose Utilities > Decrypt PS3 Binaries and pick EBOOT.BIN in dev_hdd0\\game\\BLUS31159\\USRDIR. '
+           'RPCS3 writes EBOOT.elf beside it: use that file. If RPCS3 cannot decrypt it, a mod changed it: '
+           'install the v1.02 update again first')
+    original = 'a mod changed this program, or it is another version. Install the v1.02 update again, then ' + fix.split('. If ')[0]
+    if not os.path.isfile(elf):
+        return bad(f'{elf} is missing', fix)
+    with open(elf, 'rb') as f:
+        data = f.read()
+    if data[:4] == b'SCE\0':
+        return bad(f'{elf}: this is still the encrypted EBOOT.BIN', fix)
+    if data[:4] != b'\x7fELF':
+        return bad(f'{elf}: this is not a PS3 program', fix)
+    at, sdk = ELF_SDK
+    same = data[:at] + sdk + data[at + len(sdk):]
+    if len(data) != ELF[0] or hashlib.sha256(same).hexdigest() != ELF[1]:
+        found = hashlib.sha256(data).hexdigest()[:12]
+        return bad(f'{elf}: not the v1.02 program ({len(data):,} bytes, SHA-256 {found}...)', original)
+    ok('EBOOT.ELF is the official v1.02 program' + ('' if same == data else ', signed again: that is fine'))
 
 
 def check_disc():
@@ -155,7 +168,7 @@ def check_disc():
     if not os.path.isdir(usr):
         return bad(f'{usr} does not exist', 'set NCAA14_DISC to the folder that contains PS3_GAME')
     title(os.path.join(disc, 'PS3_GAME', 'PARAM.SFO'), None)
-    exact(find(usr, 'EBOOT.BIN'), DISC_EXE, 'disc EBOOT.BIN is the original', 'copy EBOOT.BIN from your disc again')
+    unused(find(usr, 'EBOOT.BIN'), DISC_EXE, 'the disc EBOOT.BIN')
     for name in ARCHIVES:
         header(find(usr, name), os.path.join(usr, name), b'BGFA', 'copy it from your disc, or install the mod again')
     for name in SPEECH:
@@ -196,12 +209,7 @@ def check_update():
     if not os.path.isdir(os.path.join(game, 'USRDIR')):
         return bad(f'{game} has no USRDIR', 'set NCAA14_GAME to ...\\dev_hdd0\\game\\BLUS31159')
     title(os.path.join(game, 'PARAM.SFO'), '01.02')
-    # The program that runs is inputs/EBOOT.ELF. A mod may replace this one, and that does no harm.
-    exe = find(os.path.join(game, 'USRDIR'), 'EBOOT.BIN')
-    if exe and os.path.getsize(exe) == UPDATE_EXE[0] and sha256(exe) == UPDATE_EXE[1]:
-        ok('update EBOOT.BIN is the original')
-    else:
-        note('the update folder has another EBOOT.BIN. It is not used: the game runs inputs/EBOOT.ELF')
+    unused(find(os.path.join(game, 'USRDIR'), 'EBOOT.BIN'), UPDATE_EXE, 'the update EBOOT.BIN')
     if os.path.isdir(MIRROR):
         check_mirror(game)
     return game

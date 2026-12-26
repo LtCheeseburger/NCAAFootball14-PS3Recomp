@@ -38,5 +38,10 @@ This repo does not handle keys. Use RPCS3:
 2. RPCS3 → **Utilities → Decrypt PS3 Binaries**, select that file.
 3. Rename the resulting `inputs\EBOOT_v102.elf` to `inputs\EBOOT.ELF` and check its SHA-256 matches the one above.
 
+An update that was signed again for modified consoles gives a file with one other byte: the SDK number at file offset
+`0x1BB268C` (`00340001` instead of `00330001`, SHA-256 `144dee9040da9cb1e8337844fbb685a0f06e560b8fee8d9ba1eac87b9e300c1c`
+for the copy we have seen). The code is the same and nothing reads that number, so `tools/check_setup.py` accepts it.
+A program that a gameplay mod changed is refused.
+
 Disc data must be **unmodified**; `python -I tools/inventory.py` hashes your folders
 (`NCAA14_DISC`, `NCAA14_GAME` env vars).
