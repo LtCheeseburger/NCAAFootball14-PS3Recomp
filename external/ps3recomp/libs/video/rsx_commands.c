@@ -454,6 +454,16 @@ int rsx_process_vp_run(rsx_state* state, u32 method, const u8* src, u32 count)
     if (tr || !count) return 0;
     const u32 end = method + count * 4;
     if (method >= NV4097_SET_TRANSFORM_PROGRAM && end <= NV4097_SET_TRANSFORM_PROGRAM + 32 * 4) {
+        /* Mostly the microcode that is there already. */
+        const u32 at = state->vp_ucode_write;
+        if (at <= state->vp_ucode_bytes && count * 4 <= state->vp_ucode_bytes - at) {
+            u32 diff = 0;
+            for (u32 i = 0; i < count; i++) {
+                u32 v, o; memcpy(&v, src + i * 4, 4); memcpy(&o, &state->vp_ucode[at + i * 4], 4);
+                diff |= __builtin_bswap32(v) ^ o;
+            }
+            if (!diff) { state->vp_ucode_write = at + count * 4; return 1; }
+        }
         for (u32 i = 0; i < count; i++) {
             u32 v; memcpy(&v, src + i * 4, 4);
             rsx_vp_ucode_word(state, __builtin_bswap32(v));
@@ -469,6 +479,23 @@ int rsx_process_vp_run(rsx_state* state, u32 method, const u8* src, u32 count)
             i = 1;
         } else if (method < NV4097_SET_TRANSFORM_CONSTANT) {
             return 0;
+        }
+        static int dbg = -1; if (dbg < 0) dbg = getenv("TCONST_DBG") || getenv("SEQ_DBG") ? 1 : 0;
+        if (!dbg) {
+            const u32 lanes = RSX_MAX_VERTEX_CONSTANTS * 4;
+            if (state->transform_constant_load >= RSX_MAX_VERTEX_CONSTANTS || i == count) return 1;
+            const u32 at = state->transform_constant_load * 4 + (method + i * 4 - NV4097_SET_TRANSFORM_CONSTANT) / 4;
+            if (at >= lanes) return 1;
+            const u32 n = count - i < lanes - at ? count - i : lanes - at;
+            u8* const to = (u8*)&state->vertex_constants[0][0] + at * 4;
+            for (u32 k = 0; k < n; k++) {
+                u32 v; memcpy(&v, src + (i + k) * 4, 4); v = __builtin_bswap32(v); memcpy(to + k * 4, &v, 4);
+            }
+            const u32 lo = at / 4, hi = (at + n - 1) / 4;
+            if (!state->vertex_constants_dirty || lo < state->vertex_constants_lo) state->vertex_constants_lo = lo;
+            if (!state->vertex_constants_dirty || hi > state->vertex_constants_hi) state->vertex_constants_hi = hi;
+            state->vertex_constants_dirty = 1;
+            return 1;
         }
         for (; i < count; i++) {
             u32 v; memcpy(&v, src + i * 4, 4);
@@ -508,6 +535,12 @@ int rsx_process_method(rsx_state* state, u32 method, u32 data)
         rsx_vp_ucode_word(state, data);
         return 0;
     }
+    /* Then textures and vertex formats, most of the rest: nothing before their usual place below is about them. */
+    if (method >= 0x1A00 && method < 0x1A00 + RSX_MAX_TEXTURES * 0x20)
+        return process_texture_method(state, method, data);
+    if ((method >= 0x1740 && method < 0x1740 + RSX_MAX_VERTEX_ATTRIBS * 4) ||
+        (method >= 0x1680 && method < 0x1680 + RSX_MAX_VERTEX_ATTRIBS * 4))
+        return process_vertex_attrib_method(state, method, data);
     if (method == NV4097_SET_TRANSFORM_CONSTANT_LOAD) {
         { static int _n=0, _e=-1; if (_e < 0) _e = getenv("LOAD_DBG") ? 1 : 0; if (_e && PS3_LOG_FIRST(_n, 200))
             fprintf(stderr, "[LOAD] transform_constant_load = %u\n", data); }
