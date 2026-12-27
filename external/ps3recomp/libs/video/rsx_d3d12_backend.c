@@ -7349,8 +7349,12 @@ static void render_frame(void)
                         if (dr->tex_rt[_u] >= 0 && (sampled & (1u << _u)) && dr_reads_low(dr, _u)) rt_low_refresh(s_d3d.cmd_list, dr->tex_rt[_u]);
                 for (int _u = 0; _u < 16; _u++) {
                     const int ds = dr->tex_ds[_u];
-                    if (ds < 0 || dr->tex_rt[_u] < 0 || ds == cur_z || s_d3d.off_ds[ds].conv_gen == s_d3d.off_ds[ds].gen)
+                    if (ds < 0 || dr->tex_rt[_u] < 0 || s_d3d.off_ds[ds].conv_gen == s_d3d.off_ds[ds].gen)
                         continue;
+                    /* The surface the last pass had bound changes with nearly every draw, and most draws only have it left
+                     * on a unit. One that does read it needs it as it is now: NCAA 14's focus blur runs right after the
+                     * scene and took a copy made after an earlier clear, so everything was far away and out of focus. */
+                    if (ds == cur_z && !(sampled & (1u << _u))) continue;
                     ds_convert(ds, dr->tex_rt[_u]);
                     s_d3d.cmd_list->lpVtbl->SetGraphicsRootSignature(s_d3d.cmd_list, s_d3d.vp_root_sig);
                     { ID3D12DescriptorHeap* hp2[] = { s_d3d.srv_heap, s_d3d.samp_heap };
