@@ -1,0 +1,784 @@
+diff --git a/libs/video/rsx_d3d12_backend.c b/libs/video/rsx_d3d12_backend.c
+index fc02f98f..80e15b2c 100644
+--- a/libs/video/rsx_d3d12_backend.c
++++ b/libs/video/rsx_d3d12_backend.c
+@@ -26,6 +26,7 @@
+ #include "rsx_vertex_fetch.h"
+ #include "rsx_texture_layout.h"
+ #include "rsx_enhance.h"
++#include "rsx_light.h"
+ #include <stdio.h>
+ #include <string.h>
+ #include <stdlib.h>
+@@ -190,6 +191,7 @@ typedef struct {
+     ID3D12PipelineState* pso;
+     u32   pso_gen;
+     int   pso_pending;              /* asked for, not built yet */
++    u32   light;                    /* reads the stadium's shadow map (gx_light_record) */
+     u32   fp_scan_at, fp_scan_id;   /* fp_scan's entry for the bytes at fp_snap; good while the entry has this id */
+ } D3D12DrawRecord;
+ /* An indexed run (upload_tris_vp_ix) may take the next batch; cleared with the records. */
+@@ -2009,6 +2011,7 @@ static D3D12_CPU_DESCRIPTOR_HANDLE off_rt_rtv(int slot);
+ static void off_rt_transition(int slot, D3D12_RESOURCE_STATES to);
+ static u64 s_rt_wseq[MAX_OFF_RTS];   /* write sequence of the last draw, clear or copy into each target */
+ static void rt_note_write(int rt);
++static int mip_chain_base(int c);
+ #include "rsx_d3d12_enhance.h"
+ 
+ /* ---------------------------------------------------------------------------
+@@ -4900,6 +4903,7 @@ static void vp_record_cb(u32 slot, int vs_idx, const D3D12DrawRecord* dr)
+ {
+     const rsx_state* st = s_d3d.current_rsx_state;
+     if (!s_d3d.vp_cb_mapped || !st || slot >= MAX_DRAWS) return;
++    if (dr && gx_light_on()) gx_light_record(slot, dr, st);
+     /* FP texcoord scale (b1): 1/size for UNnormalized textures (fmt bit
+      * 0x40 -- wave samples everything in texel space), 1.0 otherwise. */
+     if (s_d3d.vp_fpcb_mapped) {
+@@ -5682,6 +5686,7 @@ typedef struct {
+     u32 used_flip;   /* last guest flip that bound it (eviction) */
+ } MipChain;
+ static MipChain s_mipch[MIPCHAIN_MAX];
++static int mip_chain_base(int c) { return s_mipch[c].lv[0]; }     /* the surface its largest level is copied from */
+ static u32 mip_chain_levels_of(int c) { return (c >= 0 && c < MIPCHAIN_MAX && s_mipch[c].res) ? s_mipch[c].levels : 0u; }
+ 
+ static int mip_chain_bind(const D3D12DrawRecord* dr, int u, int rt0)
+@@ -11048,6 +11053,7 @@ static void d3d12_draw_arrays(void* ud, u32 primitive, u32 first, u32 count)
+     d3d12_flush_if_full(primitive == RSX_PRIMITIVE_QUADS && !gpu_vtx_on() ? count / 2u + 1u : count);   /* six per quad at most */
+     const u64 fl_t0 = fl_tsc();
+     vtx_mask_update();
++    if (primitive == RSX_PRIMITIVE_QUADS && gx_light_on() && s_d3d.current_rsx_state) gx_lamp_quads(s_d3d.current_rsx_state, first, count);
+     const u32 n0 = s_d3d.draw_count, vc0 = (n0 && n0 <= MAX_DRAWS) ? s_d3d.draws[n0 - 1].vertex_count : 0;
+     d3d12_draw_arrays_impl(ud, primitive, first, count);
+     s_fl_draw += fl_tsc() - fl_t0;
+diff --git a/libs/video/rsx_d3d12_enhance.h b/libs/video/rsx_d3d12_enhance.h
+index 4e09caad..918315b5 100644
+--- a/libs/video/rsx_d3d12_enhance.h
++++ b/libs/video/rsx_d3d12_enhance.h
+@@ -25,21 +25,24 @@
+ 
+ #define GX_PARTS   3        /* a part per batch in flight, and one for readbacks, which wait for the GPU */
+ #define GX_VIEWS   3072     /* descriptors a part has: three per pass */
++#define GX_CBS     16       /* one per scene: more than the frames in flight */
++#define GX_CB_SIZE 2048u
+ enum { GX_POINT, GX_LINEAR, GX_BOX, GX_CUBIC, GX_FXAA, GX_SMAA_EDGE, GX_SMAA_WEIGHT, GX_SMAA_BLEND, GX_SHARPEN,
+-       GX_EASU, GX_RCAS, GX_BLACK, GX_AO, GX_AO_BLUR, GX_AO_APPLY, GX_GAIN, GX_GLOW, GX_EXTRA, GX_HDR,
++       GX_EASU, GX_RCAS, GX_BLACK, GX_AO, GX_AO_BLUR, GX_AO_APPLY, GX_GAIN, GX_GLOW, GX_EXTRA, GX_HDR, GX_FOG, GX_FOG_BLUR, GX_FOG_ADD,
+        GX_OUT_POINT, GX_OUT_BOX, GX_OUT_CUBIC, GX_OUT_RCAS,     /* the same passes with FINISH defined */
+        GX_PROGRAMS };
+ static const char* const s_gx_entry[GX_PROGRAMS] = {
+     "point_ps", "linear_ps", "box_ps", "cubic_ps", "fxaa_ps", "smaa_edge_ps", "smaa_weight_ps", "smaa_blend_ps", "sharpen_ps",
+-    "easu_ps", "rcas_ps", "black_ps", "ao_ps", "ao_blur_ps", "ao_apply_ps", "gain_ps", "glow_ps", "extra_ps", "hdr_ps",
++    "easu_ps", "rcas_ps", "black_ps", "ao_ps", "ao_blur_ps", "ao_apply_ps", "gain_ps", "glow_ps", "extra_ps", "hdr_ps", "fog_ps", "fog_blur_ps", "fog_add_ps",
+     "point_ps", "box_ps", "cubic_ps", "rcas_ps" };
+ /* How a pass meets what its target holds. */
+-enum { GX_SET, GX_MIX /* colours only: the pass at `mix`, the target at 1 - mix */, GX_TIMES /* colours only */, GX_ALPHA /* alpha only */ };
++enum { GX_SET, GX_MIX /* colours only: the pass at `mix`, the target at 1 - mix */, GX_TIMES /* colours only */, GX_ALPHA /* alpha only */, GX_ADD /* colours only */ };
+ static struct {
+     int state;                          /* 0 = not made yet, 1 = ready, -1 = failed */
+     ID3D12RootSignature* rs;
+     ID3DBlob *vs, *ps[GX_PROGRAMS];
+     struct { int prog, blend; DXGI_FORMAT fmt; ID3D12PipelineState* pso; } pso[64]; int psos;
++    ID3D12Resource* cb; u8* cb_at; u32 cb_next;     /* constants of fog_ps: GX_CBS blocks of GX_CB_SIZE, used in turn */
+     ID3D12DescriptorHeap* views;        /* shader-visible */
+     ID3D12DescriptorHeap* rtvs;         /* one per OffRT (its reduced copy), then the GX_TEX ones */
+     u32 part, used[GX_PARTS], rtv_inc;
+@@ -48,7 +51,7 @@ static struct {
+ 
+ /* Textures of our own. */
+ enum { GX_TEX_POST, GX_TEX_EDGES, GX_TEX_WEIGHTS, GX_TEX_GUEST, GX_TEX_UP, GX_TEX_AO, GX_TEX_AO2, GX_TEX_GAIN, GX_TEX_GAIN2, GX_TEX_EXTRA,
+-       GX_TEX_HDR, GX_TEX_SHOT, GX_TEXES };
++       GX_TEX_HDR, GX_TEX_SHOT, GX_TEX_FOG, GX_TEX_FOG2, GX_TEX_DUMP, GX_TEXES };
+ static struct { ID3D12Resource* res; u32 w, h; DXGI_FORMAT fmt; D3D12_RESOURCE_STATES st; } s_gxt[GX_TEXES];
+ 
+ /* The window's side (see gx_out_begin). */
+@@ -156,20 +159,22 @@ static int gx_init(void)
+     if (s_gx.state) return s_gx.state > 0;
+     s_gx.state = -1;
+     /* What the settings may use, so that nothing is compiled during a game. */
+-    const int ao = s_gfx.ao > 0, fade = s_gfx.bloom < 1 || s_gfx.glare < 1 || s_gfx.dof < 1, end = s_gfx.hdr || rsx_enhance_grades(&s_gfx);
++    const int ao = s_gfx.ao > 0, fog = s_gfx.fog > 0, fade = s_gfx.bloom < 1 || s_gfx.glare < 1 || s_gfx.dof < 1, end = s_gfx.hdr || rsx_enhance_grades(&s_gfx);
+     const int want[GX_PROGRAMS] = { 1, 1, 1, 1, s_gfx.aa == RSX_AA_FXAA, s_gfx.aa == RSX_AA_SMAA, s_gfx.aa == RSX_AA_SMAA,
+         s_gfx.aa == RSX_AA_SMAA, s_gfx.sharpen > 0, s_gfx.fsr, s_gfx.fsr, fade || s_gfx.hdr, ao, ao, ao, s_gfx.hdr, s_gfx.hdr, s_gfx.hdr, s_gfx.hdr,
+-        end, end, end, end && s_gfx.fsr };
++        fog, fog, fog, end, end, end, end && s_gfx.fsr };
+     for (int i = -1; i < GX_PROGRAMS; i++) if ((i < 0 || want[i]) && !gx_compile(i)) return 0;
+     D3D12_DESCRIPTOR_RANGE rg = {0};
+     rg.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV; rg.NumDescriptors = 3;
+-    D3D12_ROOT_PARAMETER rp[2] = {0};
++    D3D12_ROOT_PARAMETER rp[3] = {0};
+     rp[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
+     rp[0].Constants.Num32BitValues = 20;
+     rp[0].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
+     rp[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
+     rp[1].DescriptorTable.NumDescriptorRanges = 1; rp[1].DescriptorTable.pDescriptorRanges = &rg;
+     rp[1].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
++    rp[2].ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV; rp[2].Descriptor.ShaderRegister = 1;
++    rp[2].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
+     D3D12_STATIC_SAMPLER_DESC sm[2] = {0};
+     for (u32 i = 0; i < 2; i++) {
+         sm[i].Filter = i ? D3D12_FILTER_MIN_MAG_MIP_POINT : D3D12_FILTER_MIN_MAG_LINEAR_MIP_POINT;
+@@ -179,7 +184,7 @@ static int gx_init(void)
+         sm[i].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
+     }
+     D3D12_ROOT_SIGNATURE_DESC rd = {0};
+-    rd.NumParameters = 2; rd.pParameters = rp; rd.NumStaticSamplers = 2; rd.pStaticSamplers = sm;
++    rd.NumParameters = fog ? 3 : 2; rd.pParameters = rp; rd.NumStaticSamplers = 2; rd.pStaticSamplers = sm;
+     ID3DBlob *sig = NULL, *err = NULL;
+     if (FAILED(D3D12SerializeRootSignature(&rd, D3D_ROOT_SIGNATURE_VERSION_1, &sig, &err)) ||
+         FAILED(s_d3d.device->lpVtbl->CreateRootSignature(s_d3d.device, 0, sig->lpVtbl->GetBufferPointer(sig),
+@@ -192,6 +197,15 @@ static int gx_init(void)
+     hd.Type = D3D12_DESCRIPTOR_HEAP_TYPE_RTV; hd.NumDescriptors = MAX_OFF_RTS + GX_TEXES + FRAME_COUNT;
+     hd.Flags = D3D12_DESCRIPTOR_HEAP_FLAG_NONE;
+     if (FAILED(s_d3d.device->lpVtbl->CreateDescriptorHeap(s_d3d.device, &hd, &IID_ID3D12DescriptorHeap, (void**)&s_gx.rtvs))) return 0;
++    if (fog) {
++        D3D12_HEAP_PROPERTIES hp = {0}; hp.Type = D3D12_HEAP_TYPE_UPLOAD;
++        D3D12_RESOURCE_DESC bd = {0}; const D3D12_RANGE none = { 0, 0 };
++        bd.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER; bd.Width = GX_CBS * GX_CB_SIZE; bd.Height = 1; bd.DepthOrArraySize = 1;
++        bd.MipLevels = 1; bd.SampleDesc.Count = 1; bd.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
++        if (FAILED(s_d3d.device->lpVtbl->CreateCommittedResource(s_d3d.device, &hp, D3D12_HEAP_FLAG_NONE, &bd, D3D12_RESOURCE_STATE_GENERIC_READ,
++                                                                 NULL, &IID_ID3D12Resource, (void**)&s_gx.cb)) ||
++            FAILED(s_gx.cb->lpVtbl->Map(s_gx.cb, 0, &none, (void**)&s_gx.cb_at))) return 0;
++    }
+     s_gx.rtv_inc = s_d3d.device->lpVtbl->GetDescriptorHandleIncrementSize(s_d3d.device, D3D12_DESCRIPTOR_HEAP_TYPE_RTV);
+     s_gx.state = 1;
+     return 1;
+@@ -214,10 +228,10 @@ static ID3D12PipelineState* gx_pso(int prog, DXGI_FORMAT fmt, int blend)
+     D3D12_RENDER_TARGET_BLEND_DESC* bd = &pd.BlendState.RenderTarget[0];
+     bd->RenderTargetWriteMask = blend == GX_SET ? D3D12_COLOR_WRITE_ENABLE_ALL : blend == GX_ALPHA ? D3D12_COLOR_WRITE_ENABLE_ALPHA :
+                                 D3D12_COLOR_WRITE_ENABLE_RED | D3D12_COLOR_WRITE_ENABLE_GREEN | D3D12_COLOR_WRITE_ENABLE_BLUE;
+-    if (blend == GX_MIX || blend == GX_TIMES) {
++    if (blend == GX_MIX || blend == GX_TIMES || blend == GX_ADD) {
+         bd->BlendEnable = TRUE;
+-        bd->SrcBlend  = blend == GX_MIX ? D3D12_BLEND_BLEND_FACTOR : D3D12_BLEND_ZERO;
+-        bd->DestBlend = blend == GX_MIX ? D3D12_BLEND_INV_BLEND_FACTOR : D3D12_BLEND_SRC_COLOR;
++        bd->SrcBlend  = blend == GX_MIX ? D3D12_BLEND_BLEND_FACTOR : blend == GX_ADD ? D3D12_BLEND_ONE : D3D12_BLEND_ZERO;
++        bd->DestBlend = blend == GX_MIX ? D3D12_BLEND_INV_BLEND_FACTOR : blend == GX_ADD ? D3D12_BLEND_ONE : D3D12_BLEND_SRC_COLOR;
+         bd->BlendOp = bd->BlendOpAlpha = D3D12_BLEND_OP_ADD;
+         bd->SrcBlendAlpha = D3D12_BLEND_ZERO; bd->DestBlendAlpha = D3D12_BLEND_ONE;
+     }
+@@ -238,6 +252,7 @@ typedef struct {
+     float more[8];                      /* c3, c4 */
+     int blend; float mix;               /* GX_SET ... */
+     ID3D12Resource* c;                  /* t2 */
++    u64 cb;                             /* fog_ps: its constants */
+ } gx_input;
+ 
+ /* The view of a resource a pass samples. Of a depth surface: its depth. */
+@@ -288,6 +303,7 @@ static int gx_draw(ID3D12GraphicsCommandList* cl, int prog, D3D12_CPU_DESCRIPTOR
+     cl->lpVtbl->SetDescriptorHeaps(cl, 1, &s_gx.views);
+     cl->lpVtbl->SetGraphicsRoot32BitConstants(cl, 0, 20, c, 0);
+     cl->lpVtbl->SetGraphicsRootDescriptorTable(cl, 1, gh);
++    if (in->cb) cl->lpVtbl->SetGraphicsRootConstantBufferView(cl, 2, in->cb);
+     cl->lpVtbl->IASetPrimitiveTopology(cl, D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+     const float mix[4] = { in->mix, in->mix, in->mix, in->mix }, one[4] = { 1, 1, 1, 1 };
+     if (in->blend == GX_MIX) cl->lpVtbl->OMSetBlendFactor(cl, mix);
+@@ -351,7 +367,8 @@ static struct {
+     int gain, extra;                    /* the texture that holds this frame's gain (0 = none); GX_TEX_EXTRA is this frame's */
+ } s_fx;
+ static void off_ds_transition(int i, D3D12_RESOURCE_STATES to);
+-static int gx_fx_on(void) { return s_gfx.bloom < 1 || s_gfx.glare < 1 || s_gfx.dof < 1 || s_gfx.ao > 0 || s_out.hdr; }
++static int gx_light_on(void);
++static int gx_fx_on(void) { return s_gfx.bloom < 1 || s_gfx.glare < 1 || s_gfx.dof < 1 || s_gfx.ao > 0 || s_out.hdr || gx_light_on(); }
+ 
+ /* Keep this much of what a surface holds. */
+ static void gx_fade(int slot, float keep, const char* what)
+@@ -422,6 +439,217 @@ static void gx_ao(int slot, int ds)
+     off_ds_transition(ds, zwas);
+ }
+ 
++/* ---------------------------------------------------------------------------
++ * The camera, the sun and the lamps (rsx_light.h)
++ *
++ * Read while the title's draws are recorded, when its constants are in ordinary memory. A frame's scene, its lamps and
++ * its tone curve pass are recorded in that order and drawn before the next frame's, so the last ones read are the ones
++ * the tone curve pass belongs to.
++ * -----------------------------------------------------------------------*/
++static struct {
++    rsx_light l;
++    float last[56];                     /* the constants l was read from */
++    u32 lamps;                          /* vertices of the lamps' draw taken so far */
++    int map_tex, map_rt; u64 map_uid;   /* the stadium's shadow map: a VPTexSlot or an OffRT, -1 = not seen in this frame */
++} s_lit = { .map_tex = -1, .map_rt = -1 };
++
++/* RSX_LIGHT_DUMP=folder[,first[,every[,count]]]: a file per scene with what was read and the scene's depth and colours,
++ * for tools/check_light.py. Scenes are counted from 0. */
++static struct {
++    int on; u32 first, every, left, scenes, n; char dir[400];
++    ID3D12Resource* buf[3]; u32 w[3], h[3], pitch[3], bytes[3]; int waiting; rsx_light l;
++} s_ld = { .on = -1 };
++static int gx_dump_on(void)
++{
++    if (s_ld.on < 0) {
++        const char* e = getenv("RSX_LIGHT_DUMP");
++        s_ld.on = e && *e; s_ld.first = 2; s_ld.every = 1; s_ld.left = 1;
++        if (s_ld.on) {
++            snprintf(s_ld.dir, sizeof s_ld.dir, "%s", e);
++            char* c = strchr(s_ld.dir, ',');
++            if (c) { *c = 0; sscanf(c + 1, "%u,%u,%u", &s_ld.first, &s_ld.every, &s_ld.left); }
++            if (!s_ld.every) s_ld.every = 1;
++        }
++    }
++    return s_ld.on;
++}
++static int gx_light_on(void) { return gx_dump_on() || s_gfx.fog > 0; }
++
++static void gx_light_record(u32 slot, const D3D12DrawRecord* dr, const rsx_state* st)
++{
++    const float (*c)[4] = st->vertex_constants;
++    s_d3d.draws[slot].light = 0;
++    if (!dr->rt_off || dr->no_color || (dr->rt_fmt & 0x1Fu) != 0xBu || !gx_shown_size(dr->rt_w, dr->rt_h)) return;
++    if (memcmp(s_lit.last, c + 160, 48 * sizeof(float)) || memcmp(s_lit.last + 48, c + 204, 8 * sizeof(float))) {
++        if (!rsx_light_read(&s_lit.l, c)) return;
++        memcpy(s_lit.last, c + 160, 48 * sizeof(float)); memcpy(s_lit.last + 48, c + 204, 8 * sizeof(float));
++    }
++    if (rsx_light_ground(&s_lit.l, c)) s_d3d.draws[slot].light = 1;
++}
++
++/* The lamps: four corners each, all at the lamp's place. */
++static void gx_lamp_quads(const rsx_state* st, u32 first, u32 count)
++{
++    rsx_light* l = &s_lit.l;
++    const rsx_vertex_attrib *p = &st->vertex_attribs[0], *n = &st->vertex_attribs[8];
++    if (st->surface_clip_w != st->surface_clip_h || !p->enabled || p->size != 4 || !n->enabled || !st->blend_enable ||
++        !l->camera) return;
++    if (!rsx_light_lamps(l, st->vertex_constants)) {    /* the last step has their colour */
++        const float (*c)[4] = st->vertex_constants;
++        if (l->lamps && c[464][0] == 0.0f && c[459][3] == 1.0f && c[460][0] == l->lamp_raw && !memcmp(c + 260, c + 164, 16 * sizeof(float)) &&
++            c[459][0] >= 0 && c[459][1] >= 0 && c[459][2] >= 0 && c[459][0] <= 4 && c[459][1] <= 4 && c[459][2] <= 4)
++            memcpy(l->lamp_color, c[459], sizeof l->lamp_color);
++        return;
++    }
++    if (!first) s_lit.lamps = 0;
++    if (first != s_lit.lamps) return;
++    for (u32 v = first; v + 4 <= first + count && v / 4 < RSX_MAX_LAMPS; v += 4) {
++        float out[4];
++        rsx_fetch_attrib(st, 0, v, l->lamp[v / 4]);
++        rsx_fetch_attrib(st, 8, v, out);
++        memcpy(l->lamp_out[v / 4], out, sizeof l->lamp_out[0]);
++    }
++    s_lit.lamps = first + count;
++    l->lamps = (int)(s_lit.lamps / 4 < RSX_MAX_LAMPS ? s_lit.lamps / 4 : RSX_MAX_LAMPS);
++    l->lamp_raw = st->vertex_constants[453][0]; l->lamp_level = l->lamp_raw / 8.0f;
++    if (l->lamp_level > 1.0f) l->lamp_level = 1.0f;
++}
++
++/* A draw that reads the stadium's shadow map: which texture is it? */
++static void gx_light_map(const D3D12DrawRecord* dr, u32 sampled)
++{
++    if (s_lit.map_tex >= 0 || s_lit.map_rt >= 0) return;
++    for (int u = 0; u < 16; u++) {
++        if (!((sampled >> u) & 1u) || !dr->tex[u].set || dr->tex[u].w != 512 || dr->tex[u].h != 512 || (dr->tex[u].fmt & 0x9Fu) != 0x85u) continue;
++        /* In a match the title has drawn it, and its smaller sizes with it. In a recorded frame it comes from memory. */
++        if (dr->tex_chain[u] >= 0) { s_lit.map_rt = mip_chain_base(dr->tex_chain[u]); return; }
++        if (dr->tex_rt[u] >= 0) { s_lit.map_rt = dr->tex_rt[u]; return; }
++        for (int i = 0; i < VP_TEX_SLOTS; i++) {
++            const VPTexSlot* t = &s_d3d.vp_tex[i];
++            if (t->res && t->key == dr->tex[u].off && t->w == 512 && t->h == 512) { s_lit.map_tex = i; s_lit.map_uid = t->uid; return; }
++        }
++    }
++}
++/* That texture, readable by a pixel shader, or NULL. */
++static ID3D12Resource* gx_light_ground_map(void)
++{
++    if (s_lit.map_rt >= 0) { off_rt_transition(s_lit.map_rt, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE); return s_d3d.off_rt[s_lit.map_rt].res; }
++    if (s_lit.map_tex < 0 || s_d3d.vp_tex[s_lit.map_tex].uid != s_lit.map_uid) return NULL;
++    return s_d3d.vp_tex[s_lit.map_tex].res;
++}
++
++/* Light in the air, onto the scene. Only where the stadium is: a scene whose field reads the shadow map (a menu's
++ * helmets do not). The lamps are not drawn in every frame, so the last ones hold while the stadium does. */
++#define GX_FOG_HAZE 0.003f      /* light a yard of haze sends on, of the light that reaches it, at full strength */
++#define GX_FOG_SUN  1.6f        /* the sun on the ground, in the scene's light: turf in seven recorded frames gave 1.5 to 1.7 times 1 - night */
++#define GX_FOG_LAMP 1.4f        /* the lamps on the middle of the field. Chosen by eye in a live night match: at 50 the stands under the lamps stay clear */
++static void gx_fog(int slot, int ds)
++{
++    static rsx_lamp_bank bank[RSX_MAX_BANKS]; static float known[8]; static int banks, away;
++    OffRT* r = &s_d3d.off_rt[slot]; OffDS* z = &s_d3d.off_ds[ds]; rsx_light* l = &s_lit.l;
++    ID3D12GraphicsCommandList* cl = s_d3d.cmd_list;
++    const D3D12_RESOURCE_STATES RT = D3D12_RESOURCE_STATE_RENDER_TARGET, SRV = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
++    const DXGI_FORMAT fmt = DXGI_FORMAT_R16G16B16A16_FLOAT;
++    const D3D12_RESOURCE_STATES mwas = s_lit.map_rt >= 0 ? s_d3d.off_rt[s_lit.map_rt].st : SRV;
++    ID3D12Resource* map = gx_light_ground_map();
++    if (!map) { if (++away > 60) l->lamps = 0; return; }
++    away = 0;
++    if (!l->camera || z->w != r->w || z->h != r->h || z->s4 != r->s4 || !gx_init()) return;
++    if (l->lamps && (known[0] != (float)l->lamps || memcmp(known + 1, l->lamp[l->lamps - 1], 4 * sizeof(float)) || memcmp(known + 5, l->lamp[0], 3 * sizeof(float)))) {
++        banks = rsx_light_banks(l, bank);
++        known[0] = (float)l->lamps; memcpy(known + 1, l->lamp[l->lamps - 1], 4 * sizeof(float)); memcpy(known + 5, l->lamp[0], 3 * sizeof(float));
++        { static int n = 0; if (PS3_LOG_FIRST(n, 8)) fprintf(stderr, "[ENHANCE] light in the air: %d lamps in %d banks\n", l->lamps, banks); }
++    }
++    const u32 w = rt_hw(r), h = rt_hh(r), part = r->s4 / 2u, aw = (w + part - 1) / part, ah = (h + part - 1) / part;
++    const float lamps = l->lamps ? l->lamp_level * GX_FOG_LAMP * GX_FOG_HAZE : 0.0f, sun = l->sun ? l->day * (1.0f - l->night) * GX_FOG_SUN * GX_FOG_HAZE : 0.0f;
++    if (lamps <= 0 && sun <= 0) return;
++    struct { float world[4][4], lens[4], sun[4], color[4], more[4], lamp[4]; rsx_lamp_bank bank[RSX_MAX_BANKS]; } c = {
++        .lens = { l->lens[0], l->lens[1], 1.0f / l->lens[2], 1.0f / l->lens[3] }, .sun = { l->to_sun[0], l->to_sun[1], l->to_sun[2], sun },
++        .color = { l->color[0], l->color[1], l->color[2], (float)part }, .more = { lamps > 0 ? (float)banks : 0.0f, lamps, 260.0f, 45.0f }, .lamp = { 1, 1, 1, 50.0f } };
++    if (l->lamp_color[0] + l->lamp_color[1] + l->lamp_color[2] > 0) memcpy(c.lamp, l->lamp_color, sizeof l->lamp_color);
++    _Static_assert(sizeof c <= GX_CB_SIZE, "fog_ps constants");
++    memcpy(c.world, l->world, sizeof c.world); memcpy(c.bank, bank, sizeof c.bank);
++    const u32 at = s_gx.cb_next++ % GX_CBS * GX_CB_SIZE;
++    memcpy(s_gx.cb_at + at, &c, sizeof c);
++    const D3D12_RECT all = gx_rect(0, 0, aw, ah);
++    const D3D12_RESOURCE_STATES was = r->st, zwas = z->st;
++    gp_pass_begin(0xBEA3u, aw, ah, 0);          /* a line of its own under GPU_PASSES=1 */
++    gx_input in = { z->res, map, .cb = s_gx.cb->lpVtbl->GetGPUVirtualAddress(s_gx.cb) + at };
++    off_ds_transition(ds, SRV);
++    if (gx_tex(cl, GX_TEX_FOG, aw, ah, fmt, RT) && gx_tex(cl, GX_TEX_FOG2, aw, ah, fmt, RT) &&
++        gx_draw(cl, GX_FOG, gx_rtv(MAX_OFF_RTS + GX_TEX_FOG), fmt, all, &in)) {
++        gx_input on = { gx_tex(cl, GX_TEX_FOG, aw, ah, fmt, SRV), z->res, .more = { c.lens[0], c.lens[1], 0, 0, (float)w, (float)h, 0, (float)part } };
++        gx_draw(cl, GX_FOG_BLUR, gx_rtv(MAX_OFF_RTS + GX_TEX_FOG2), fmt, all, &on);
++        on.a = gx_tex(cl, GX_TEX_FOG2, aw, ah, fmt, SRV); on.number = 1; gx_tex(cl, GX_TEX_FOG, aw, ah, fmt, RT);
++        gx_draw(cl, GX_FOG_BLUR, gx_rtv(MAX_OFF_RTS + GX_TEX_FOG), fmt, all, &on);
++        on.a = gx_tex(cl, GX_TEX_FOG, aw, ah, fmt, SRV); on.number = s_gfx.fog; on.blend = GX_ADD;
++        off_rt_transition(slot, RT);
++        gx_draw(cl, GX_FOG_ADD, off_rt_rtv(slot), (DXGI_FORMAT)r->dxgi, gx_rect(0, 0, w, h), &on);
++        off_rt_transition(slot, was);
++        rt_note_write(slot);
++    }
++    off_ds_transition(ds, zwas);
++    if (s_lit.map_rt >= 0) off_rt_transition(s_lit.map_rt, mwas);
++}
++
++static void gx_dump_write(void)
++{
++    char path[480];
++    snprintf(path, sizeof path, "%s/light_%04u.bin", s_ld.dir, s_ld.n++);
++    FILE* f = fopen(path, "wb");
++    s_ld.waiting = 0;
++    if (!f) { fprintf(stderr, "[LIGHT] cannot write %s\n", path); s_ld.left = 0; return; }
++    const u32 head[4] = { 0x3154474Cu, (u32)sizeof(rsx_light), 3, s_ld.scenes };
++    fwrite(head, sizeof head, 1, f); fwrite(&s_ld.l, sizeof s_ld.l, 1, f);
++    for (int i = 0; i < 3; i++) {
++        const u32 size[3] = { s_ld.buf[i] ? s_ld.w[i] : 0, s_ld.h[i], s_ld.bytes[i] };
++        void* m = NULL; const D3D12_RANGE none = { 0, 0 };
++        fwrite(size, sizeof size, 1, f);
++        if (!size[0]) continue;
++        if (SUCCEEDED(s_ld.buf[i]->lpVtbl->Map(s_ld.buf[i], 0, NULL, &m)) && m) {
++            for (u32 y = 0; y < s_ld.h[i]; y++) fwrite((const u8*)m + (u64)y * s_ld.pitch[i], s_ld.bytes[i], s_ld.w[i], f);
++            s_ld.buf[i]->lpVtbl->Unmap(s_ld.buf[i], 0, &none);
++        }
++        s_ld.buf[i]->lpVtbl->Release(s_ld.buf[i]); s_ld.buf[i] = NULL;
++    }
++    fclose(f);
++}
++static void gx_dump_copy(int i, ID3D12Resource* from, D3D12_RECT part, u32 w, u32 h, DXGI_FORMAT fmt, u32 bytes)
++{
++    ID3D12GraphicsCommandList* cl = s_d3d.cmd_list;
++    s_ld.buf[i] = NULL; s_ld.w[i] = w; s_ld.h[i] = h; s_ld.bytes[i] = bytes; s_ld.pitch[i] = (w * bytes + 255u) & ~255u;
++    if (!from || !gx_tex(cl, GX_TEX_DUMP, w, h, fmt, D3D12_RESOURCE_STATE_RENDER_TARGET) ||
++        !gx_pass(cl, GX_POINT, gx_rtv(MAX_OFF_RTS + GX_TEX_DUMP), fmt, gx_rect(0, 0, w, h), from, &part, NULL, 0)) return;
++    D3D12_HEAP_PROPERTIES hp = {0}; hp.Type = D3D12_HEAP_TYPE_READBACK;
++    D3D12_RESOURCE_DESC rd = {0};
++    rd.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER; rd.Width = (u64)s_ld.pitch[i] * h; rd.Height = 1; rd.DepthOrArraySize = 1;
++    rd.MipLevels = 1; rd.SampleDesc.Count = 1; rd.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
++    if (FAILED(s_d3d.device->lpVtbl->CreateCommittedResource(s_d3d.device, &hp, D3D12_HEAP_FLAG_NONE, &rd, D3D12_RESOURCE_STATE_COPY_DEST, NULL,
++                                                             &IID_ID3D12Resource, (void**)&s_ld.buf[i]))) { s_ld.buf[i] = NULL; return; }
++    D3D12_TEXTURE_COPY_LOCATION dl = {0}, sl = {0};
++    sl.pResource = gx_tex(cl, GX_TEX_DUMP, w, h, fmt, D3D12_RESOURCE_STATE_COPY_SOURCE); sl.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
++    dl.pResource = s_ld.buf[i]; dl.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
++    dl.PlacedFootprint.Footprint.Format = fmt; dl.PlacedFootprint.Footprint.Width = w; dl.PlacedFootprint.Footprint.Height = h;
++    dl.PlacedFootprint.Footprint.Depth = 1; dl.PlacedFootprint.Footprint.RowPitch = s_ld.pitch[i];
++    cl->lpVtbl->CopyTextureRegion(cl, &dl, 0, 0, 0, &sl, NULL);
++    res_retire(s_gxt[GX_TEX_DUMP].res); s_gxt[GX_TEX_DUMP].res = NULL;      /* the next one has another format */
++}
++static void gx_dump(int slot, int ds)
++{
++    const u32 at = s_ld.scenes++;
++    if (s_ld.waiting && at >= (u32)s_ld.waiting) gx_dump_write();       /* a few frames later: the GPU is done with it */
++    if (!s_ld.left || s_ld.waiting || at < s_ld.first || (at - s_ld.first) % s_ld.every) return;
++    OffRT* r = &s_d3d.off_rt[slot]; OffDS* z = &s_d3d.off_ds[ds];
++    const D3D12_RESOURCE_STATES SRV = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, was = r->st, zwas = z->st;
++    const D3D12_RECT all = gx_rect(0, 0, rt_hw(r), rt_hh(r)), map = gx_rect(0, 0, 512, 512);
++    off_ds_transition(ds, SRV); off_rt_transition(slot, SRV);
++    gx_dump_copy(0, z->res, all, rt_hw(r), rt_hh(r), DXGI_FORMAT_R32_FLOAT, 4);
++    gx_dump_copy(1, r->res, all, rt_hw(r), rt_hh(r), DXGI_FORMAT_R16G16B16A16_FLOAT, 8);
++    gx_dump_copy(2, gx_light_ground_map(), map, 512, 512, DXGI_FORMAT_R8G8B8A8_UNORM, 4);
++    off_ds_transition(ds, zwas); off_rt_transition(slot, was);
++    s_ld.l = s_lit.l; s_ld.waiting = (int)at + 4; s_ld.left--;
++}
++
+ /* HDR: how much brighter than the title makes it each pixel should be. First from the scene, at the tone curve. */
+ static void gx_gain(int slot, int exposure, int flares)
+ {
+@@ -462,6 +690,7 @@ static void gx_before(const D3D12DrawRecord* dr, u32 sampled)
+     const OffRT* target = t >= 0 ? &s_d3d.off_rt[t] : NULL;
+     int scene = -1, depth = -1, exposure = -1, flares = -1, glow = -1;
+     if (s_gfx.ao > 0) gx_look(dr, target);
++    if (dr->light) gx_light_map(dr, sampled);
+     if (!target || dr->vertex_count != 3 || target->dxgi != (u32)DXGI_FORMAT_R8G8B8A8_UNORM || !gx_shown_size(target->w, target->h)) return;
+     for (int u = 0; u < 16; u++) {
+         const int i = dr->tex_rt[u];
+@@ -479,9 +708,13 @@ static void gx_before(const D3D12DrawRecord* dr, u32 sampled)
+         return;
+     }
+     if (flares >= 0 && s_gfx.glare < 1) gx_fade(flares, s_gfx.glare, "glare");
++    const int again = s_fx.done[scene] == s_rt_wseq[scene];
+     if (depth >= 0 && s_gfx.ao > 0) gx_ao(scene, depth);
++    if (depth >= 0 && s_gfx.fog > 0 && !again) { gx_fog(scene, depth); s_fx.done[scene] = s_rt_wseq[scene]; }
++    if (depth >= 0 && s_ld.on > 0) gx_dump(scene, depth);
+     if (exposure >= 0 && s_out.hdr) gx_gain(scene, exposure, flares);
+     s_fx.looked = s_fx.tried = 0;
++    s_lit.map_tex = s_lit.map_rt = -1;
+ }
+ 
+ /* After a draw: the glow around lights is a blur at an eighth of the display's size. Depth of field ends in a pass that
+diff --git a/libs/video/rsx_enhance.h b/libs/video/rsx_enhance.h
+index 2fc0be66..16ebe51c 100644
+--- a/libs/video/rsx_enhance.h
++++ b/libs/video/rsx_enhance.h
+@@ -19,6 +19,7 @@
+  *                   how much of the title's glow around lights, light flares and
+  *                   depth of field is kept: 0 to 100 (100 = the title's own)
+  *   RSX_AO          ambient occlusion: 1 to 100
++ *   RSX_VOLUMETRIC  light in the air, from the sun and from the lamps: 1 to 100
+  *   RSX_BRIGHTNESS, RSX_CONTRAST, RSX_SATURATION
+  *                   of the finished picture: 50 to 150 (100 = unchanged)
+  *   RSX_HDR         on: HDR output where the display has it switched on.
+@@ -49,6 +50,7 @@ typedef struct {
+     unsigned shadow4;       /* size of shadow maps, in quarters like s4 */
+     float    bloom, glare, dof;             /* 0 to 1: 1 = the title's own */
+     float    ao;            /* 0 to 1 */
++    float    fog;           /* light in the air: 0 to 1 */
+     float    brightness, contrast, saturation;      /* 1 = unchanged */
+     int      hdr;           /* RSX_HDR_* */
+     float    hdr_white, hdr_peak;           /* nits; peak 0 = the display's */
+@@ -130,6 +132,7 @@ static void rsx_enhance_parse(rsx_enhance* s, rsx_enhance_get get, char* bad, un
+     s->glare      = rsx_enhance_number(get, "RSX_GLARE", 0, 100, 100, bad, bad_size) / 100.0f;
+     s->dof        = rsx_enhance_number(get, "RSX_DOF", 0, 100, 100, bad, bad_size) / 100.0f;
+     s->ao         = rsx_enhance_number(get, "RSX_AO", 0, 100, 0, bad, bad_size) / 100.0f;
++    s->fog        = rsx_enhance_number(get, "RSX_VOLUMETRIC", 0, 100, 0, bad, bad_size) / 100.0f;
+     s->brightness = rsx_enhance_number(get, "RSX_BRIGHTNESS", 50, 150, 100, bad, bad_size) / 100.0f;
+     s->contrast   = rsx_enhance_number(get, "RSX_CONTRAST", 50, 150, 100, bad, bad_size) / 100.0f;
+     s->saturation = rsx_enhance_number(get, "RSX_SATURATION", 50, 150, 100, bad, bad_size) / 100.0f;
+@@ -468,6 +471,76 @@ static const char rsx_enhance_hlsl[] =
+ "    }\n"
+ "    return float4(lerp(1, a, c4.z).xxx, 1);\n"
+ "}\n"
++/* Light in the air. fog_ps, at a part of the scene's size: t0 the scene's depth, t1 the stadium's shadow map.
++ *   w0..w3  camera to world (rows, w3 the camera's place); fl  the projection, as c3 above
++ *   fs  direction to the sun, how much light its share is; fc  its colour, texels of depth per output pixel
++ *   fm  number of lamp banks, how much light their share is, the farthest a ray goes, height at which the haze thins out
++ *   fk  the lamps' colour, how far their beams reach
++ *   lb  each bank: place and radius; direction and strength. Units are the title's: yards.
++ * The sun: steps along the ray, each looked up in the shadow map where the sun's light through it meets the ground. The
++ * map knows the ground only: outside the field its black may be a stand or nothing, so there it is read at the field's
++ * edge. The lamps: only the part of the ray inside a bank's cone, in steps of equal angle seen from the lamps, which
++ * takes the fall-off with distance exactly and needs no noise. */
++"cbuffer F : register(b1) { float4 w0, w1, w2, w3, fl, fs, fc, fm, fk, lb[96]; };\n"
++"float forward(float c, float g) { float k = 1 + g * g - 2 * g * c; return (1 - g * g) / (k * sqrt(k)); }\n"
++"float4 fog_ps(float4 pos : SV_Position) : SV_Target {\n"
++"    int part = int(fc.w); int2 p = min(int2(pos.xy) * part + part / 2, int2(c0.xy) - 1);\n"
++"    float2 n = ((p + 0.5) * c0.zw * 2 - 1) * float2(1, -1) * fl.zw;\n"
++"    float3 D = n.x * w0.xyz + n.y * w1.xyz - w2.xyz, O = w3.xyz; float len = length(D); D /= len;\n"
++"    float end = min(fl.y / (fl.x + 1 - 2 * t0.Load(int3(p, 0)).r) * len, fm.z); float3 sum = 0;\n"
++"    if (fs.w > 0) {\n"
++"        float2 lean = -fs.xz / fs.y; float a = 0, j = noise(pos.xy), step1 = end / 32;\n"
++"        [loop] for (int i = 0; i < 32; i++) {\n"
++"            float3 P = O + D * ((i + j) * step1); float2 g = clamp(P.xz + P.y * lean, float2(-26, -59), float2(26, 59));\n"
++"            a += t1.SampleLevel(lin, g / float2(100, 200) + 0.5, 0).r * exp(-max(P.y, 0) / fm.w);\n"
++"        }\n"
++"        sum = fc.rgb * (a * step1 * fs.w * (0.35 + 0.65 * forward(dot(D, fs.xyz), 0.6)));\n"
++"    }\n"
++"    static const float C = 0.9659, C2 = C * C;\n"                              /* a cone of 15 degrees */
++"    [loop] for (int k = 0; k < int(fm.x); k++) {\n"
++"        float4 A = lb[k * 2], B = lb[k * 2 + 1]; float3 v = O - A.xyz;\n"
++"        float dd = dot(D, B.xyz), dv = dot(v, B.xyz), vd = dot(v, D), vv = dot(v, v);\n"
++"        float a = dd * dd - C2, b = dd * dv - C2 * vd, c = dv * dv - C2 * vv, q = b * b - a * c;\n"
++"        float s = 0, e = end;\n"
++"        if (q <= 0) { if (a < 0) continue; if (dv + dd * end * 0.5 < 0) continue; }\n"
++"        else {\n"
++"            q = sqrt(q); float r0 = (-b - q) / a, r1 = (-b + q) / a, lo = min(r0, r1), hi = max(r0, r1);\n"
++"            if (a < 0) { s = max(s, lo); e = min(e, hi); if (dv + dd * (lo + hi) * 0.5 < 0) continue; }\n"      /* in at lo, out at hi */
++"            else if (dd > 0) s = max(s, hi); else e = min(e, lo);\n"                                            /* one end lies in the cone */
++"        }\n"
++"        if (e <= s) continue;\n"
++"        float h = sqrt(max(vv - vd * vd, 0) + A.w * A.w), f0 = atan((s + vd) / h), f1 = atan((e + vd) / h), t = 0;\n"
++"        [unroll] for (int i = 0; i < 6; i++) {\n"
++"            float3 P = v + D * (h * tan(lerp(f0, f1, (i + 0.5) / 6)) - vd); float r = length(P), m = dot(P, B.xyz) / max(r, 1e-3);\n"
++"            float w = saturate((m - C) / (0.9976 - C)); t += w * w * (3 - 2 * w) * exp(-r / fk.w) * (0.5 + 0.5 * forward(dot(P, -D) / max(r, 1e-3), 0.5));\n"
++"        }\n"
++"        sum += fk.rgb * (t / 6 * (f1 - f0) / h * B.w * fm.y);\n"
++"    }\n"
++"    return float4(sum, 1);\n"
++"}\n"
++/* As for ambient occlusion: t0 the light, t1 the depth, c3 the projection, c4.w texels of depth per texel of t0. The
++ * light changes slowly with depth, so what counts is the difference in depth for its size. */
++"float fog_near(float a, float b) { return saturate(1 - abs(a - b) / (0.04 * min(a, b) + 0.3)); }\n"
++"float fog_z(int2 p) { return viewz(t1.Load(int3(min(p * int(c4.w) + int(c4.w) / 2, int2(c4.xy) - 1), 0)).r); }\n"
++"float4 fog_blur_ps(float4 pos : SV_Position) : SV_Target {\n"
++"    int2 p = int2(pos.xy), way = c2.z > 0 ? int2(0, 1) : int2(1, 0); float z = fog_z(p), all = 0.2; float3 sum = at(p).rgb * 0.2;\n"
++"    [unroll] for (int i = -4; i <= 4; i++) if (i != 0) {\n"
++"        int2 q = clamp(p + way * i, int2(0, 0), int2(c0.xy) - 1);\n"
++"        float k = 0.2 * exp(-i * i / 8.0) * fog_near(fog_z(q), z); sum += at(q).rgb * k; all += k;\n"
++"    }\n"
++"    return float4(sum / all, 1);\n"
++"}\n"
++/* Added to the scene. The noise keeps the last steps of the finished picture from showing as bands. */
++"float4 fog_add_ps(float4 pos : SV_Position) : SV_Target {\n"
++"    int2 p = int2(pos.xy); float z = viewz(t1.Load(int3(p, 0)).r), all = 0; float3 sum = 0;\n"
++"    float2 q = (pos.xy - 0.5 - int(c4.w) / 2) / c4.w, f = frac(q); int2 i = int2(floor(q));\n"
++"    [unroll] for (int k = 0; k < 4; k++) {\n"
++"        int2 o = int2(k & 1, k >> 1), t = clamp(i + o, int2(0, 0), int2(c0.xy) - 1);\n"
++"        float w = (o.x ? f.x : 1 - f.x) * (o.y ? f.y : 1 - f.y) * max(fog_near(fog_z(t), z), 0.0005) + 1e-7;\n"
++"        sum += at(t).rgb * w; all += w;\n"
++"    }\n"
++"    return float4(sum / all * c2.z * (0.97 + 0.06 * noise(pos.xy)), 0);\n"
++"}\n"
+ /* HDR. The title's own tone curve presses everything above ordinary white into the last steps below 1.0. The scene
+  * it is applied to still has the difference, so gain_ps finds, for each pixel, how much brighter it would be had the
+  * curve gone on straight from its knee and only levelled off at the display's peak. Values here are the square root
+diff --git a/libs/video/rsx_light.h b/libs/video/rsx_light.h
+new file mode 100644
+index 00000000..3fac682f
+--- /dev/null
++++ b/libs/video/rsx_light.h
+@@ -0,0 +1,130 @@
++/*
++ * ps3recomp - the camera, the sun and the lamps of a frame, from its vertex constants
++ *
++ * No D3D12 here (rsx_d3d12_enhance.h uses it). A title says none of this by name; what is below is where NCAA Football
++ * 14 keeps it, and every value is checked before it is believed, so that another title, or another build of this one,
++ * gives "not found" and not a wrong answer. Matrices are rows for row vectors: point * matrix.
++ *
++ *   c[160..163]  projection            c[164..167]  view (world to camera)
++ *   c[168..171]  camera to world: right, up, backwards, position          c[208]  the position again
++ *   c[204]       direction to the sun (y is up), and how much it is night: 0 to 1
++ *   c[205]       the sun's colour, and how much sun is left: 1 by day, 0.3 at night
++ *   c[466].xy    how far a point moves over the ground for each unit it is above it, along the sun's light
++ *   c[467].xy    half the size of the ground the stadium's shadow map covers: 50 x 100, centred on the field
++ *   c[453].x     in the first pass that draws the flares of the lamps: their brightness, 0 to 8
++ *
++ * World units are yards. The field lies at y = 0 with its length along z.
++ */
++#ifndef RSX_LIGHT_H
++#define RSX_LIGHT_H
++
++#include <math.h>
++#include <string.h>
++
++#define RSX_MAX_LAMPS 1024
++typedef struct {
++    int   camera, sun;          /* found */
++    float world[4][4];          /* camera to world */
++    float lens[4];              /* the projection, as rsx_enhance_projection gives it: k, c, x, y */
++    float to_sun[3], night, color[3], day;      /* day: 1, down to 0 at night */
++    float lamp_level;           /* 0 to 1 */
++    float lamp_raw, lamp_color[3];  /* as the title has it, 0 to 8; white until its draw is seen */
++    int   lamps;
++    float lamp[RSX_MAX_LAMPS][4], lamp_out[RSX_MAX_LAMPS][3];   /* place and size; the direction it faces away from */
++} rsx_light;
++
++static float rsx_dot3(const float* a, const float* b) { return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]; }
++
++/* Camera and sun from a scene draw's constants. Leaves `l` as it was and returns 0 when they do not hold together. */
++static int rsx_light_read(rsx_light* l, const float (*c)[4])
++{
++    const float (*p)[4] = c + 160, (*v)[4] = c + 164, (*w)[4] = c + 168;
++    if (!(p[0][0] > 0.2f && p[0][0] < 60.0f && p[1][1] > p[0][0] && p[1][1] < 4.0f * p[0][0]) || p[2][3] != -1.0f || p[3][3] != 0.0f ||
++        !(p[2][2] < -1.0f && p[2][2] > -1.2f && p[3][2] < -1e-3f)) return 0;
++    for (int i = 0; i < 3; i++) {
++        if (!(fabsf(rsx_dot3(w[i], w[i]) - 1.0f) <= 1e-3f) || !(fabsf(rsx_dot3(w[i], w[(i + 1) % 3])) <= 1e-3f)) return 0;
++        for (int k = 0; k < 3; k++) if (!(fabsf(w[i][k] - v[k][i]) <= 1e-4f)) return 0;
++        if (!(fabsf(w[3][i]) < 1e4f) || !(fabsf(w[3][i] - c[208][i]) <= 1e-3f)) return 0;
++    }
++    memcpy(l->world, w, sizeof l->world);
++    l->lens[0] = -p[2][2]; l->lens[1] = -p[3][2]; l->lens[2] = p[0][0]; l->lens[3] = p[1][1];
++    l->camera = 1;
++    l->sun = fabsf(rsx_dot3(c[204], c[204]) - 1.0f) < 1e-3f && c[204][1] > 0.02f && c[204][3] >= 0.0f && c[204][3] <= 1.0f;
++    if (l->sun) { memcpy(l->to_sun, c[204], sizeof l->to_sun); l->night = c[204][3]; memcpy(l->color, c[205], sizeof l->color);
++                  l->day = (c[205][3] - 0.3f) / 0.7f; l->day = l->day > 1.0f ? 1.0f : l->day > 0.0f ? l->day : 0.0f; }
++    return 1;
++}
++
++/* Does this draw look up the stadium's shadow map with the sun that rsx_light_read found? */
++static int rsx_light_ground(const rsx_light* l, const float (*c)[4])
++{
++    return l->sun && c[467][0] == 50.0f && c[467][1] == 100.0f && fabsf(c[466][0] * l->to_sun[1] + l->to_sun[0]) < 1e-3f &&
++           fabsf(c[466][1] * l->to_sun[1] + l->to_sun[2]) < 1e-3f;
++}
++
++/* Does this draw of quads hold the lamps? It is drawn from the scene's camera, in world space, once for each step of the
++ * flares; the first is meant. */
++static int rsx_light_lamps(const rsx_light* l, const float (*c)[4])
++{
++    if (!l->camera || c[464][0] != 1.0f || !(c[453][0] >= 0.0f && c[453][0] <= 64.0f)) return 0;
++    for (int i = 0; i < 4; i++) for (int k = 0; k < 4; k++) if (c[256 + i][k] != (i == k ? 1.0f : 0.0f)) return 0;
++    return !memcmp(c + 260, c + 164, 16 * sizeof(float));
++}
++
++/* Lamps that hang together, as one light: place and radius, direction, and share of the light on the middle of the field. */
++#define RSX_MAX_BANKS 48
++typedef struct { float at[4], aim[4]; } rsx_lamp_bank;
++static int rsx_light_banks(const rsx_light* l, rsx_lamp_bank* b)
++{
++    unsigned char of[RSX_MAX_LAMPS];
++    int n = 0, left;
++    for (float reach = 8.0f; ; reach *= 1.2f) {         /* wider until they are few enough */
++        n = 0; left = 0;
++        for (int i = 0; i < l->lamps; i++) {
++            float best = reach * reach; int k = -1;
++            for (int j = 0; j < n; j++) {
++                const float d[3] = { l->lamp[i][0] - b[j].at[0], l->lamp[i][1] - b[j].at[1], l->lamp[i][2] - b[j].at[2] };
++                if (rsx_dot3(d, d) < best) { best = rsx_dot3(d, d); k = j; }
++            }
++            if (k < 0) { if (n == RSX_MAX_BANKS) { left = 1; break; } k = n++; memcpy(b[k].at, l->lamp[i], 3 * sizeof(float)); }
++            of[i] = (unsigned char)k;
++        }
++        if (!left) break;
++    }
++    for (int turn = 0; turn < 4; turn++) {              /* even them out: each lamp to the nearest middle */
++        int count[RSX_MAX_BANKS] = { 0 };
++        memset(b, 0, (size_t)n * sizeof *b);
++        for (int i = 0; i < l->lamps; i++) {
++            const int k = of[i]; count[k]++;
++            for (int a = 0; a < 3; a++) { b[k].at[a] += l->lamp[i][a]; b[k].aim[a] -= l->lamp_out[i][a]; }
++        }
++        for (int k = 0; k < n; k++) if (count[k]) for (int a = 0; a < 3; a++) b[k].at[a] /= (float)count[k];
++        if (turn == 3) { for (int k = 0; k < n; k++) b[k].aim[3] = (float)count[k]; break; }
++        for (int i = 0; i < l->lamps; i++) {
++            float best = 1e30f;
++            for (int k = 0; k < n; k++) {
++                const float d[3] = { l->lamp[i][0] - b[k].at[0], l->lamp[i][1] - b[k].at[1], l->lamp[i][2] - b[k].at[2] };
++                if (count[k] && rsx_dot3(d, d) < best) { best = rsx_dot3(d, d); of[i] = (unsigned char)k; }
++            }
++        }
++    }
++    int m = 0; float all = 0;
++    for (int k = 0; k < n; k++) {
++        const float s = sqrtf(rsx_dot3(b[k].aim, b[k].aim));
++        if (b[k].aim[3] <= 0 || s < 1e-4f || !(b[k].at[1] > 5.0f && fabsf(b[k].at[0]) < 1e3f && b[k].at[1] < 1e3f && fabsf(b[k].at[2]) < 1e3f)) continue;
++        b[m].at[3] = 0.0f;
++        for (int i = 0; i < l->lamps; i++) if (of[i] == k) {
++            const float d[3] = { l->lamp[i][0] - b[k].at[0], l->lamp[i][1] - b[k].at[1], l->lamp[i][2] - b[k].at[2] };
++            if (rsx_dot3(d, d) > b[m].at[3]) b[m].at[3] = rsx_dot3(d, d);
++        }
++        const float r = sqrtf(b[m].at[3]), count = b[k].aim[3];
++        for (int a = 0; a < 3; a++) { b[m].at[a] = b[k].at[a]; b[m].aim[a] = b[k].aim[a] / s; }
++        b[m].at[3] = r < 2.0f ? 2.0f : r; b[m].aim[3] = count;
++        all += count * b[m].at[1] / powf(rsx_dot3(b[m].at, b[m].at), 1.5f);
++        m++;
++    }
++    for (int k = 0; k < m; k++) b[k].aim[3] /= all;     /* together they light the middle of the field with 1 */
++    return m;
++}
++
++#endif
+diff --git a/libs/video/tests/test_enhance.c b/libs/video/tests/test_enhance.c
+index 5af9be66..c2bb5563 100644
+--- a/libs/video/tests/test_enhance.c
++++ b/libs/video/tests/test_enhance.c
+@@ -1,9 +1,11 @@
+ /* The picture options' settings, the projection found in vertex constants and
+- * the fitting of a picture into a window (rsx_enhance.h).
++ * the fitting of a picture into a window (rsx_enhance.h). The camera, the sun
++ * and the lamps found in them (rsx_light.h).
+  *
+  * gcc -std=gnu17 libs/video/tests/test_enhance.c -o /tmp/test_enhance
+  */
+ #include "../rsx_enhance.h"
++#include "../rsx_light.h"
+ 
+ static int bad_checks;
+ #define CHECK(c) do { if (!(c)) { printf("line %d: %s\n", __LINE__, #c); bad_checks++; } } while (0)
+@@ -25,12 +27,79 @@ static void set(const char* scale, const char* aniso, const char* aa, const char
+ static int off(void)
+ {
+     return s.s4 == 4 && !s.aniso && !s.aa && s.sharpen == 0 && !s.out_w && !s.out_h && !s.fsr && s.shadow4 == 4 && s.bloom == 1 &&
+-           s.glare == 1 && s.dof == 1 && s.ao == 0 && !rsx_enhance_grades(&s) && !s.hdr;
++           s.glare == 1 && s.dof == 1 && s.ao == 0 && s.fog == 0 && !rsx_enhance_grades(&s) && !s.hdr;
+ }
+ static int near_to(float a, float b) { return fabsf(a - b) <= 1e-4f * fabsf(b); }
+ 
++/* The constants of a scene: a camera at (10, 20, 30) turned by `turn` and looking down a little, and the sun. */
++static float c[512][4];
++static rsx_light light;
++static void scene(float turn, float down)
++{
++    const float cy = cosf(turn), sy = sinf(turn), cx = cosf(down), sx = sinf(down);
++    const float world[4][4] = { { cy, 0, -sy, 0 }, { sy * sx, cx, cy * sx, 0 }, { sy * cx, -sx, cy * cx, 0 }, { 10, 20, 30, 1 } };
++    memset(c, 0, sizeof c); memset(&light, 0, sizeof light);
++    c[160][0] = 1.2816f; c[161][1] = 2.2784f; c[162][2] = -1.0025063f; c[162][3] = -1; c[163][2] = -5.0125313f;
++    memcpy(c[168], world, sizeof world);
++    for (int i = 0; i < 3; i++) for (int k = 0; k < 3; k++) c[164 + i][k] = world[k][i];
++    for (int k = 0; k < 3; k++) c[167][k] = -rsx_dot3(world[3], world[k]);
++    c[167][3] = 1;
++    memcpy(c[208], world[3], sizeof c[208]);
++    c[204][0] = -0.6f; c[204][1] = 0.64f; c[204][2] = 0.48f; c[204][3] = 0.25f;
++    c[205][0] = 1; c[205][1] = 0.7f; c[205][2] = 0.4f; c[205][3] = 1;
++    c[466][0] = 0.6f / 0.64f; c[466][1] = -0.48f / 0.64f; c[467][0] = 50; c[467][1] = 100;
++    for (int i = 0; i < 4; i++) c[256 + i][i] = 1;
++    memcpy(c[260], c[164], 16 * sizeof(float));
++    c[464][0] = 1; c[453][0] = 8;
++}
++
++static void test_light(void)
++{
++    const float nan = strtof("nan", NULL);
++    for (int i = 0; i < 12; i++) {
++        scene(i * 0.6f, (i % 5) * 0.2f);
++        CHECK(rsx_light_read(&light, c) && light.camera && light.sun && light.world[3][0] == 10 && light.world[3][2] == 30);
++        CHECK(light.night == 0.25f && light.day > 0.999f && near_to(light.to_sun[1], 0.64f) && near_to(light.lens[2], 1.2816f));
++        CHECK(rsx_light_ground(&light, c) && rsx_light_lamps(&light, c));
++    }
++    scene(1, 0.3f); c[466][0] += 0.01f; rsx_light_read(&light, c); CHECK(!rsx_light_ground(&light, c));    /* left over from another sun */
++    scene(1, 0.3f); c[467][1] = 50; rsx_light_read(&light, c);     CHECK(!rsx_light_ground(&light, c));
++    scene(1, 0.3f); c[464][0] = 2; rsx_light_read(&light, c);      CHECK(!rsx_light_lamps(&light, c));     /* a later step of the flares */
++    scene(1, 0.3f); c[208][0] = 11;     CHECK(!rsx_light_read(&light, c));      /* not the same camera */
++    scene(1, 0.3f); c[168][0] *= 1.1f;  CHECK(!rsx_light_read(&light, c));      /* stretched */
++    scene(1, 0.3f); c[169][1] = nan;    CHECK(!rsx_light_read(&light, c));
++    scene(1, 0.3f); c[160][0] = 0;      CHECK(!rsx_light_read(&light, c));
++    memset(c, 0, sizeof c);             CHECK(!rsx_light_read(&light, c));
++
++    /* Two rows of lamps along the field, then more groups than there is room for, then nonsense. */
++    static rsx_lamp_bank b[RSX_MAX_BANKS];
++    memset(&light, 0, sizeof light);
++    for (light.lamps = 0; light.lamps < 200; light.lamps++) {
++        const int i = light.lamps; const float side = i & 1 ? 1.0f : -1.0f;
++        const float at[4] = { 90 * side, 50, (i / 2) * 1.5f - 75, 1 }, out[3] = { 0.8f * side, 0.6f, 0 };
++        memcpy(light.lamp[i], at, sizeof at); memcpy(light.lamp_out[i], out, sizeof out);
++    }
++    int n = rsx_light_banks(&light, b); float all = 0;
++    CHECK(n > 10 && n <= RSX_MAX_BANKS);
++    for (int i = 0; i < n; i++) {
++        CHECK(fabsf(fabsf(b[i].at[0]) - 90) < 1e-3f && b[i].at[1] == 50 && b[i].at[3] < 12 && b[i].at[0] * b[i].aim[0] < 0 && near_to(b[i].aim[1], -0.6f));
++        all += b[i].aim[3] * b[i].at[1] / powf(rsx_dot3(b[i].at, b[i].at), 1.5f);
++    }
++    CHECK(near_to(all, 1));
++    for (light.lamps = 0; light.lamps < RSX_MAX_LAMPS; light.lamps++) {
++        const int i = light.lamps; const float at[4] = { (i % 32) * 20.0f - 310, 40, (i / 32) * 20.0f - 310, 1 }, out[3] = { 0, 1, 0 };
++        memcpy(light.lamp[i], at, sizeof at); memcpy(light.lamp_out[i], out, sizeof out);
++    }
++    n = rsx_light_banks(&light, b); CHECK(n > 0 && n <= RSX_MAX_BANKS);
++    light.lamps = 3; light.lamp[1][0] = nan; light.lamp[2][1] = -5;
++    n = rsx_light_banks(&light, b);
++    for (int i = 0; i < n; i++) for (int k = 0; k < 4; k++) CHECK(isfinite(b[i].at[k]) && isfinite(b[i].aim[k]));
++    light.lamps = 0; CHECK(rsx_light_banks(&light, b) == 0);
++}
++
+ int main(void)
+ {
++    test_light();
+     set(NULL, NULL, NULL, NULL, NULL);          CHECK(off() && !*bad);
+     set("", "", "", "", "");                    CHECK(off() && !*bad);
+     set("1", "1", "off", "0", NULL);            CHECK(off() && !*bad);
+@@ -57,16 +126,17 @@ int main(void)
+     set("a very long value that does not fit into the list of bad ones", "another long one", "and another", "x", "y");
+     CHECK(off() && strlen(bad) < sizeof bad);
+ 
+-    SET("RSX_UPSCALE", "cubic", "RSX_SHADOWS", "1", "RSX_BLOOM", "100", "RSX_GLARE", "100", "RSX_DOF", "100", "RSX_AO", "0",
++    SET("RSX_UPSCALE", "cubic", "RSX_SHADOWS", "1", "RSX_BLOOM", "100", "RSX_GLARE", "100", "RSX_DOF", "100", "RSX_AO", "0", "RSX_VOLUMETRIC", "0",
+         "RSX_BRIGHTNESS", "100", "RSX_CONTRAST", "100", "RSX_SATURATION", "100", "RSX_HDR", "off");
+     CHECK(off() && !*bad);
+-    SET("RSX_UPSCALE", "FSR", "RSX_SHADOWS", "4", "RSX_BLOOM", "0", "RSX_GLARE", "25", "RSX_DOF", "50", "RSX_AO", "100",
++    SET("RSX_UPSCALE", "FSR", "RSX_SHADOWS", "4", "RSX_BLOOM", "0", "RSX_GLARE", "25", "RSX_DOF", "50", "RSX_AO", "100", "RSX_VOLUMETRIC", "50",
+         "RSX_BRIGHTNESS", "50", "RSX_CONTRAST", "150", "RSX_SATURATION", "75", "RSX_HDR", "on", "RSX_HDR_WHITE", "300", "RSX_HDR_PEAK", "600");
+-    CHECK(s.fsr && s.shadow4 == 16 && s.bloom == 0 && s.glare == 0.25f && s.dof == 0.5f && s.ao == 1 && !*bad);
++    CHECK(s.fsr && s.shadow4 == 16 && s.bloom == 0 && s.glare == 0.25f && s.dof == 0.5f && s.ao == 1 && s.fog == 0.5f && !*bad);
+     CHECK(rsx_enhance_grades(&s) && s.brightness == 0.5f && s.contrast == 1.5f && s.saturation == 0.75f);
+     CHECK(s.hdr == RSX_HDR_ON && s.hdr_white == 300 && s.hdr_peak == 600);
+     SET("RSX_UPSCALE", "dlss", "RSX_SHADOWS", "3", "RSX_BLOOM", "101", "RSX_AO", "-1", "RSX_BRIGHTNESS", "49");
+     CHECK(off() && strstr(bad, "RSX_UPSCALE=dlss") && strstr(bad, "RSX_SHADOWS=3") && strstr(bad, "RSX_BLOOM=101") && strstr(bad, "RSX_AO=-1"));
++    SET("RSX_VOLUMETRIC", "101"); CHECK(off() && strstr(bad, "RSX_VOLUMETRIC=101"));
+     SET("RSX_CONTRAST", "1.1", "RSX_HDR", "yes", "RSX_HDR_WHITE", "50"); CHECK(off() && s.hdr_white == 200);
+     SET("RSX_HDR", "force"); CHECK(s.hdr == RSX_HDR_FORCE && s.hdr_peak == 0 && !*bad);
+ 

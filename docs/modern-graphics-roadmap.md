@@ -137,7 +137,7 @@ Accept when, also: day, dusk and night scenes keep their brightness, and shadows
 
 | Feature | Today and limits | Proposal | Needs | C / R | Kind | Class | Order |
 |---|---|---|---|---|---|---|--:|
-| Shadow resolution, quality presets | One 1024x1024 depth map; 640x640 mask | R6, 1x-4x | B3, R3 | M / M | Host + identify | Requires profiling | 2 |
+| Shadow resolution, quality presets | 1024x1024 depth map for the players' bodies, 640x640 with their shadows on the field, 512x512 for the stadium's ([what each holds](camera-and-light.md#the-shadow-maps)) | R6, 1x-4x | B3, R3 | M / M | Host + identify | Requires profiling | 2 |
 | Shadow filtering | The game's shader | Replace the mask shader with a wider filter | B3 | M / M | Host + identify | Requires reverse engineering | 3 |
 | Player and environment shadows | Which objects cast shadows is the game's choice | Only the two rows above, without game changes | - | - | Game change | Requires reverse engineering | 4 |
 | Contact shadows | None | Short screen-space ray toward the sun | B5, B6, light direction | H / M | RE | Experimental research | 4 |

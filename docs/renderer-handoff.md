@@ -56,7 +56,7 @@ they show game assets).
 - The capture's fixed display buffer may not be the one the frame rendered. `rrc.py` now selects the
   right one; before, replays came out black.
 - The writer records a target's memory only if it was not rendered earlier in the frame, so contents
-  from previous frames are missing: the 640x640 shadow mask cleared at the end of the last frame
+  from previous frames are missing: the 640x640 surface with the [players' shadows](camera-and-light.md#the-shadow-maps), cleared at the end of the last frame
   (bright, inverted shadows in frame 102), the 2048x256 crowd atlas and the jumbotron.
 
 ## Checks to rerun after a renderer change

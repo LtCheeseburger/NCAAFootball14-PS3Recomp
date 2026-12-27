@@ -430,3 +430,18 @@ scene, on the same depth surface: it read a copy made after an earlier clear, to
 The copy is now made for a draw that does sample it (`dr_sampled_units`). Seen in a cutscene before the kickoff at the original settings.
 Of 68 recorded frames, 46 stay byte-identical, one gets its focus back and in 21 single edge pixels change. GPU cost: 0.01 ms.
 Upstream candidate: yes.
+
+## Camera, sun and lamps, and light beams (patch 0087)
+
+`libs/video/rsx_light.h` reads the camera, the sun, the stadium's shadow map and the lamps out of NCAA 14's vertex constants and draws. Which constants, and how that was
+checked, is in [camera-and-light.md](camera-and-light.md). A camera counts only if the view and its inverse cancel out.
+
+- `RSX_VOLUMETRIC` (0 to 100): light in the air, in the files of 0083, just before the tone curve pass like `RSX_AO`. At about 640x360 whatever the size of the scene, so the cost hardly grows with it: 32 steps through the shadow map for
+  the sun, and for each of up to 48 banks of lamps the stretch of the ray inside its beam, with six samples spaced evenly by angle. Two blur passes and the enlarging stop at depth edges. It is
+  added to the scene's colours only.
+- The stadium's shadow map is drawn once, as a chain of smaller copies, and kept. In a live match it is therefore a drawn surface, in a recorded frame often a texture in memory.
+  Both are looked up.
+- `RSX_LIGHT_DUMP=folder[,first[,every[,count]]]` writes what was read, with depth, scene and shadow map, for `tools/check_light.py` and the [ray tracing test](ray-tracing-test.md).
+
+With neither variable set nothing is read, and the frame takes the path it took before.
+Test: `test_enhance.c`. Upstream candidate: no, the constants are this game's.
