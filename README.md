@@ -40,7 +40,7 @@ from your own copy: [how that works](docs/setup-program.md).
 | Sound | No gaps in a full game on the test PC, once it has loaded. Slower PCs are not measured. |
 | Field, players, score bar | Patches 0047 to 0050 fixed the turf, pink shoulders, torn sleeves and the score bar. |
 | Stadium | Glare, haze and night lighting still need comparison against an independent reference. Crowd and exposure differ slightly from the RPCS3 replay. |
-| Crashes and freezes | Known: a rare freeze while the stadium loads, cause not found. Each writes a report to `run\reports`. Its `.dmp` file holds game memory: do not post it. |
+| Crashes and freezes | Known: a rare freeze while the stadium loads. The cause is fixed in the source, not in the release yet. Each writes a report to `run\reports`. Its `.dmp` file holds game memory: do not post it. |
 
 RPCS3 comparisons replay frames recorded from this build. They check our graphics
 work, not the game memory behind it. No independent RPCS3 gameplay was available.

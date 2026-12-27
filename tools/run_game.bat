@@ -51,6 +51,9 @@ rem Compiled guest pixel shaders are cached here (local, git-ignored; built from
 rem game's own shaders, so never commit or share it). The in-game material set took
 rem minutes of D3DCompile per run without it.
 if not defined RSX_FP_CACHE_DIR set "RSX_FP_CACHE_DIR=%ROOT%\run\shader_cache"
+rem The pipelines the game needs, found by playing: numbers only. They are built during the intro and the menus from the
+rem programs on your disc (game/shader_programs.cpp). The shader cache keeps the ones your own games add. RSX_PIPE_AHEAD=0: off.
+if not defined NCAA_PIPELINES set "NCAA_PIPELINES=%ROOT%\tools\pipelines.txt"
 rem The in-game final composite (HUD + tone-mapped scene -> display, fp 0x0CF5FC01)
 rem arrives with colour mask 0 and the screen stayed black; until the mask state is
 rem understood, a display draw with mask 0 writes all channels (patch 0010).

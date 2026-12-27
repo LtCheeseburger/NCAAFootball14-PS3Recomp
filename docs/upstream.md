@@ -344,3 +344,31 @@ Also fixed: capturing a frame crashed when its meshes came from the mesh cache. 
 
 Results in [performance-baseline.md](performance-baseline.md). Pictures of six recorded frames, played in turns on two graphics
 chips, are identical to those before. Tests: `test_rsx_vp_run.c` and `tools/test_dynamic_texture_checksum.py`. Upstream candidate: yes.
+
+## Pipelines built ahead of time and on several threads (patch 0080)
+
+`rsx_d3d12_pipelines.c`, `rsx_d3d12_pipelines.h`, `rsx_d3d12_backend.c`. The graphics thread translated, compiled and created each new
+pipeline by itself, one after another, which stopped the picture when a scene was shown for the first time. Worker threads do it now:
+
+- **On demand:** a batch first asks for everything it misses, then waits, and builds along while it waits.
+- **Ahead of time:** from lists of keys, the ones earlier runs needed (`<shader cache>/pipelines.txt`) and lists the host adds with
+  `rsx_pipe_load`. A list holds numbers only. The programs come from the shader cache or from the host (`rsx_pipe_add_program`).
+
+`RSX_PIPE_THREADS=<n>` sets the number of workers, 0 builds in the caller. `RSX_PIPE_AHEAD=0` leaves the lists alone. Here the list is
+`tools/pipelines.txt`, and `game/shader_programs.cpp` reads the programs from the player's disc. Upstream candidate: yes.
+
+## An inline transfer writes only its size (patch 0081)
+
+`cellGcmSys.c`. `cellGcmSetInlineTransfer` sends an even number of words, so a transfer of one word has a zero behind it that the chip
+drops. It was written, and cleared the word after the destination. Pixels past `SIZE_OUT` are now left out.
+Test: `test_nv3089_engine_read.c`. Upstream candidate: yes.
+
+## What a host's reports and statistics need (patch 0082)
+
+- `spu_channels.c`: `spu_visit_contexts` calls a function for each SPU context with its position and local store, and
+  `spu_report_contexts` prints them. `game/crash_report.cpp` names the job each worker is in with it, see [stadium-freeze.md](stadium-freeze.md).
+- `ppu_loader.cpp`: the listing of guest threads shows who called each one.
+- `ppu_fs.cpp`: counts the title's file reads and the time they waited. `FS_SLOW_MS=<n>` prints the slow ones, `FS_TRACE=<file>` all.
+- `cellGcmSys.c`: counts the waits for a fence (`cellGcmFinish`) and how long they took.
+
+Upstream candidate: yes.

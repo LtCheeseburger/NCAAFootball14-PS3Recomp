@@ -41,6 +41,7 @@
 #endif
 
 extern "C" uint8_t* vm_base;
+extern "C" std::atomic<uint64_t> ps3_fs_reads, ps3_fs_bytes, ps3_fs_us, ps3_fs_worst_us;      /* ppu_fs.cpp: the game's file reads */
 
 namespace {
 
@@ -59,7 +60,7 @@ struct Sums {
     unsigned batches, gpus;        /* gpu is the sum of gpus measured batches */
     unsigned bin[BINS];            /* 0.25 ms wide up to 64 ms, 2 ms after that */
 };
-struct SlowFrame { double at, ms, render, gpuwait, compile, hold; unsigned draws, compiles; int scene; };
+struct SlowFrame { double at, ms, render, gpuwait, compile, hold, disk; unsigned draws, compiles; int scene; };
 struct Second { unsigned frames, gpus; double gpu, gpuwait; };
 struct Page { Sums s[SCENES]; SlowFrame slow[SLOW]; Second sec[SECONDS]; unsigned slows, frames; uint64_t cost; };
 
@@ -69,6 +70,7 @@ std::atomic<int> s_busy{-1};      /* the page it is in the middle of */
 std::atomic<int> s_second{0};     /* which of the page's seconds it is; the writer counts them */
 std::atomic<void*> s_device{nullptr};
 double s_first;
+std::atomic<int> s_scene{-1}; std::atomic<unsigned> s_draws{0};      /* of the last frame, for reports */
 bool s_cutscene60;
 HANDLE s_file = INVALID_HANDLE_VALUE;
 
@@ -99,6 +101,7 @@ void on_frame(const rsx_frame_stats* f)
     Page& g = s_page[p];
     const bool slow30 = limited_to_30();
     const int scene = f->draws < 500 ? MENU : slow30 ? CUTSCENE : PLAY;
+    s_scene.store(scene, std::memory_order_relaxed); s_draws.store(f->draws, std::memory_order_relaxed);
     Sums& s = g.s[scene];
     s.frames++; s.ms += ms; s.bin[bin_of(ms)]++;
     s.over25 += ms > 25; s.over38 += ms > 38; s.over50 += ms > 50; s.over100 += ms > 100;
@@ -108,8 +111,11 @@ void on_frame(const rsx_frame_stats* f)
     s.batches += f->batches; if (f->gpu > 0) { s.gpu += f->gpu; s.gpus++; }
     Second& q = g.sec[s_second.load(std::memory_order_relaxed)];
     q.frames++; q.gpuwait += f->gpuwait; if (f->gpu > 0) { q.gpu += f->gpu; q.gpus++; }
+    static uint64_t disk0;
+    const uint64_t disk = ps3_fs_us.load(std::memory_order_relaxed);
     if (ms > 50 && g.slows < SLOW)
-        g.slow[g.slows++] = { (f->t - s_first) / 1000, ms, f->render, f->gpuwait, f->compile, f->hold, f->draws, f->compiles, scene };
+        g.slow[g.slows++] = { (f->t - s_first) / 1000, ms, f->render, f->gpuwait, f->compile, f->hold, (disk - disk0) / 1000.0, f->draws, f->compiles, scene };
+    disk0 = disk;
     g.frames++; g.cost += __rdtsc() - c0;
     s_busy.store(-1);
 }
@@ -160,8 +166,9 @@ void put_sums(const char* what, double at, const char* scene, const Sums& s)
 
 /* ---- the computer ---- */
 
-void put_processor()
+std::string processor()
 {
+    char line[512]; std::string out;
     char name[49] = {}; int r[4];
     for (int i = 0; i < 3; i++) { __cpuid(r, 0x80000002 + i); memcpy(name + i * 16, r, 16); }
     std::string cpu(name); cpu.erase(0, cpu.find_first_not_of(' ')); cpu.erase(cpu.find_last_not_of(' ') + 1);
@@ -175,10 +182,10 @@ void put_processor()
             o += e->Size;
         }
     DWORD_PTR mine = 0, all = 0; GetProcessAffinityMask(GetCurrentProcess(), &mine, &all);
-    put("cpu: %s, %u cores, %u threads, usable %u", cpu.c_str(), cores, threads, (unsigned)__popcnt64(mine));
-    if (kinds.size() > 1) for (auto& k : kinds) put(", class %d: %u cores", k.first, k.second);
+    _snprintf_s(line, sizeof line, _TRUNCATE, "cpu: %s, %u cores, %u threads, usable %u", cpu.c_str(), cores, threads, (unsigned)__popcnt64(mine)); out = line;
+    if (kinds.size() > 1) for (auto& k : kinds) { _snprintf_s(line, sizeof line, _TRUNCATE, ", class %d: %u cores", k.first, k.second); out += line; }
     __cpuidex(r, 7, 0);
-    put(", avx2 %s\r\n", r[1] & (1 << 5) ? "yes" : "no");
+    return out + (r[1] & (1 << 5) ? ", avx2 yes\r\n" : ", avx2 no\r\n");
 }
 
 IDXGIAdapter3* put_graphics()
@@ -222,7 +229,7 @@ const char* drive_kind(const char* dir)
 IDXGIAdapter3* put_computer()
 {
     put("NCAA Football 14 recompilation, performance log 1\r\nbuild: %s, %d toolkit patches\r\n", NCAA_VERSION, NCAA_PATCHES);
-    put_processor();
+    put("%s", processor().c_str());
     MEMORYSTATUSEX m = { sizeof m }; GlobalMemoryStatusEx(&m);
     put("memory: %llu MB, %llu MB free at the start\r\n", m.ullTotalPhys >> 20, m.ullAvailPhys >> 20);
     IDXGIAdapter3* a = put_graphics();
@@ -339,6 +346,10 @@ void put_system(double at, double secs, IDXGIAdapter3* gpu, double frame_us)
     MEMORYSTATUSEX m = { sizeof m }; GlobalMemoryStatusEx(&m);
     put("system at=%.0f cores_busy=%.1f memory_free=%llu sound_gaps=%llu sound_dry=%llu", at, (cpu - cpu0) / secs, m.ullAvailPhys >> 20, gaps - gaps0, dry - dry0);
     cpu0 = cpu; gaps0 = gaps; dry0 = dry;
+    /* The game's file reads, all its threads together. */
+    static uint64_t reads0, bytes0, us0; const uint64_t reads = ps3_fs_reads, bytes = ps3_fs_bytes, us = ps3_fs_us;
+    put(" disk_reads=%llu disk_mb=%.1f disk_ms=%.0f disk_worst=%.1f", (unsigned long long)(reads - reads0), (bytes - bytes0) / 1048576.0, (us - us0) / 1000.0, ps3_fs_worst_us.exchange(0) / 1000.0);
+    reads0 = reads; bytes0 = bytes; us0 = us;
     struct { ULONG n, max, now, limit, a, b; } pp[256] = {};      /* PROCESSOR_POWER_INFORMATION, which no header has */
     SYSTEM_INFO si; GetSystemInfo(&si);
     const DWORD n = std::min<DWORD>(256, si.dwNumberOfProcessors);
@@ -379,8 +390,8 @@ DWORD WINAPI writer(LPVOID)
         for (int s = 0; s < SCENES; s++) if (g.s[s].frames) { put_sums("frames", at, SCENE[s], g.s[s]); add(total[s], g.s[s]); }
         for (unsigned i = 0; i < g.slows && slows < 2000; i++, slows++) {
             const SlowFrame& x = g.slow[i];
-            put("slow at=%.1f scene=%s ms=%.0f render=%.1f gpuwait=%.1f hold=%.1f shaders=%u shader_ms=%.1f draws=%u\r\n",
-                x.at, SCENE[x.scene], x.ms, x.render, x.gpuwait, x.hold, x.compiles, x.compile, x.draws);
+            put("slow at=%.1f scene=%s ms=%.0f render=%.1f gpuwait=%.1f hold=%.1f shaders=%u shader_ms=%.1f disk_ms=%.1f draws=%u\r\n",
+                x.at, SCENE[x.scene], x.ms, x.render, x.gpuwait, x.hold, x.compiles, x.compile, x.disk, x.draws);
         }
         put_clocks(at, clock, g.sec);
         put_system(at, secs, gpu, g.frames ? g.cost * us_per_tick / g.frames : 0);
@@ -395,6 +406,15 @@ DWORD WINAPI writer(LPVOID)
 
 /* crash_report.cpp: one line about a crash, a freeze or a lost graphics device. No paths. */
 extern "C" void ncaa_perf_note(const char* what) { if (s_file != INVALID_HANDLE_VALUE) put("event %s\r\n", what); }
+
+/* crash_report.cpp: the head of a report. The scene is a guess from the last frame, and needs the performance log. */
+extern "C" void ncaa_describe_run(char* to, size_t size)
+{
+    static const std::string cpu = processor();      /* made at the start: a crashed program may have no heap left */
+    const int scene = s_scene.load();
+    _snprintf_s(to, size, _TRUNCATE, "build: %s, %d toolkit patches\r\n%sscene: %s, %u draws in the last frame\r\n", NCAA_VERSION, NCAA_PATCHES,
+                cpu.c_str(), scene < 0 ? "unknown" : scene == MENU ? "menu or loading" : SCENE[scene], s_draws.load());
+}
 
 extern "C" void ncaa_perf_start(void)
 {

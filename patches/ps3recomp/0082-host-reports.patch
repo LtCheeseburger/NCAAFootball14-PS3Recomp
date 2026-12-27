@@ -1,0 +1,179 @@
+diff --git a/libs/video/cellGcmSys.c b/libs/video/cellGcmSys.c
+index 1633c943..8c954715 100644
+--- a/libs/video/cellGcmSys.c
++++ b/libs/video/cellGcmSys.c
+@@ -2163,10 +2166,22 @@ unsigned long long ps3_qpc_us(void)
+     return (unsigned long long)(n.QuadPart / (f.QuadPart / 1000000));
+ }
+ 
++/* Waits for a fence (cellGcmFinish): how many, how long, and how much of it until the walker woke up. For a host's statistics. */
++volatile long long g_gcm_finish_count, g_gcm_finish_us, g_gcm_finish_wake_us;
++static volatile LONGLONG s_finish_t0;                       /* when a reader first found no fence to publish; 0 = nobody waits */
++static long long gcm_us_since(LONGLONG t0)
++{
++    static LONGLONG f; LARGE_INTEGER n;
++    if (!f) { QueryPerformanceFrequency(&n); f = n.QuadPart; }
++    QueryPerformanceCounter(&n);
++    return (n.QuadPart - t0) * 1000000 / f;
++}
++
+ static void gcm_ref_publish_one(void)
+ {
+     u32 h = s_ref_qhead;
+     if (h == s_ref_qtail) return;
++    { const LONGLONG t0 = s_finish_t0; if (t0) { g_gcm_finish_us += gcm_us_since(t0); g_gcm_finish_count++; s_finish_t0 = 0; } }
+     vm_write32(GCM_CONTROL_GUEST_ADDR + 8, s_ref_q[h % GCM_REF_QLEN]);
+     /* stderr, deliberately: [DRAIN] uses printf and stdout is block-buffered
+      * when redirected, so its interleaving with an stderr probe is not a
+@@ -2219,7 +2234,7 @@ void cellGcm_fifo_kick_wait(unsigned ms)
+     static int on = -1;
+     if (on < 0) { const char* e = getenv("GCM_FIFO_KICK"); on = (e && *e == '0') ? 0 : 1; }
+     HANDLE ev = on ? (HANDLE)cellGcm_fifo_kick_event() : NULL;
+-    if (ev) WaitForSingleObject(ev, ms);
++    if (ev) { if (WaitForSingleObject(ev, ms) == WAIT_OBJECT_0) { const LONGLONG t0 = s_finish_t0; if (t0) g_gcm_finish_wake_us += gcm_us_since(t0); } }
+     else    Sleep(ms);
+ }
+ 
+@@ -2253,6 +2268,7 @@ void cellGcm_ref_on_poll(void)
+         gcm_ref_publish_one();
+         s_last_pub = now.QuadPart;
+         dry = (s_ref_qhead == s_ref_qtail);
++        if (dry && !s_finish_t0 && vm_read32(GCM_CONTROL_GUEST_ADDR) != vm_read32(GCM_CONTROL_GUEST_ADDR + 4)) s_finish_t0 = now.QuadPart;
+     }
+     ReleaseSRWLockExclusive(&s_ref_pub_lock);
+     if (dry && s_gcm_kick_ev)
+diff --git a/runtime/ppu/ppu_fs.cpp b/runtime/ppu/ppu_fs.cpp
+index 68149eee..195c0b83 100644
+--- a/runtime/ppu/ppu_fs.cpp
++++ b/runtime/ppu/ppu_fs.cpp
+@@ -26,6 +26,8 @@
+ #include <errno.h>
+ #include <mutex>
+ #include <atomic>
++#include <chrono>
++#include <atomic>
+ #include <sys/stat.h>
+ #include "../platform/win32_dirent.h"   /* <dirent.h>, or a Win32 stand-in */
+ #include "../platform/ps3_dev_flash.h"   /* ps3_dev_flash_path: PS3_DEV_FLASH may name several roots */
+@@ -480,6 +482,28 @@ static inline void fs_prefault(uint32_t buf, uint64_t len)
+     p[len - 1] = p[len - 1];
+ }
+ 
++/* Time spent waiting for the host's files, for a port's own statistics. FS_SLOW_MS=<n> prints every read that took longer,
++ * FS_TRACE=<file> writes all of them: seconds, microseconds waited, bytes, position, descriptor. */
++extern "C" { std::atomic<uint64_t> ps3_fs_reads{0}, ps3_fs_bytes{0}, ps3_fs_us{0}, ps3_fs_worst_us{0}; }
++static size_t fs_timed_read(void* to, size_t size, FILE* f, int fd)
++{
++    const auto a = std::chrono::steady_clock::now();
++    const size_t n = fread(to, 1, size, f);
++    const uint64_t us = (uint64_t)std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - a).count();
++    ps3_fs_reads.fetch_add(1, std::memory_order_relaxed); ps3_fs_bytes.fetch_add(n, std::memory_order_relaxed);
++    ps3_fs_us.fetch_add(us, std::memory_order_relaxed);
++    if (us > ps3_fs_worst_us.load(std::memory_order_relaxed)) ps3_fs_worst_us.store(us, std::memory_order_relaxed);
++    static const int slow = [] { const char* e = getenv("FS_SLOW_MS"); return e ? atoi(e) : -1; }();
++    static FILE* const trace = [] { const char* e = getenv("FS_TRACE"); return e && *e ? fopen(e, "w") : nullptr; }();
++    if (trace) fprintf(trace, "%.4f,%llu,%zu,%lld,%d,%s\n", std::chrono::duration<double>(a.time_since_epoch()).count(),
++                       (unsigned long long)us, n, (long long)(FS_TELL64(f) - (int64_t)n), fd, fd >= 0 && fd < 64 ? g_fd_path[fd] : "");
++    if (slow >= 0 && us >= (uint64_t)slow * 1000)
++        fprintf(stderr, "[fsslow] t=%.3f %.1f ms, %zu bytes at %lld, fd %d %s\n",
++                std::chrono::duration<double>(a.time_since_epoch()).count(), us / 1000.0, n, (long long)(FS_TELL64(f) - (int64_t)n), fd,
++                fd >= 0 && fd < 64 ? g_fd_path[fd] : "");
++    return n;
++}
++
+ static void cellFsRead(ppu_context* ctx)
+ {
+     int fd          = (int)(uint32_t)ctx->gpr[3];
+@@ -493,7 +517,7 @@ static void cellFsRead(ppu_context* ctx)
+     if (ppu_vm_size && (uint64_t)buf + nbytes > ppu_vm_size) nbytes = ppu_vm_size - buf;
+     fs_prefault(buf, nbytes);
+     fs_set_dir(fd, f, 1);
+-    size_t n = fread(vm_base + buf, 1, (size_t)nbytes, f);   /* raw bytes, no swap */
++    size_t n = fs_timed_read(vm_base + buf, (size_t)nbytes, f, fd);   /* raw bytes, no swap */
+     /* PS3_FSLOG_EOF=<fd>,<bytes>: report end-of-file past <bytes> on one descriptor.
+      * The intro cinematic is 28 seconds and this port renders it at a few frames
+      * a second, so it cannot be watched to its end -- truncating the stream makes
+@@ -1019,7 +1043,7 @@ static void cellFsAioRead(ppu_context* ctx)
+         HOST_LOCKFILE(f);
+         const int64_t pos = (int64_t)HOST_FTELL64(f);
+         if (HOST_FSEEK64(f, offset) == 0)
+-            n = fread(vm_base + buf, 1, (size_t)size, f);
++            n = fs_timed_read(vm_base + buf, (size_t)size, f, fd);
+         if (pos >= 0) HOST_FSEEK64(f, pos);
+         HOST_UNLOCKFILE(f);
+         err = CELL_OK;
+diff --git a/runtime/ppu/ppu_loader.cpp b/runtime/ppu/ppu_loader.cpp
+index 8d20c3a4..7c49f548 100644
+--- a/runtime/ppu/ppu_loader.cpp
++++ b/runtime/ppu/ppu_loader.cpp
+@@ -953,6 +953,16 @@ extern "C" void ppu_report_guest_lrs(void)
+                 (unsigned)c->thread_id, (uint32_t)c->lr,
+                 (uint32_t)c->gpr[3], (uint32_t)c->gpr[1],
+                 (uint32_t)c->gpr[13], (uint32_t)c->gpr[28], (uint32_t)c->gpr[29], (uint32_t)c->gpr[30], (uint32_t)c->gpr[31]);
++        /* Who called it: the return addresses up its stack. Only pages of a live stack are read. */
++        { uint32_t sp = (uint32_t)c->gpr[1]; int n_ra = 0;
++          for (int k = 0; k < 12 && sp >= 0x10000u && !(sp & 7u); k++) {
++              const uint32_t up = (uint32_t)vm_read64(sp);
++              if (up <= sp || up - sp > 0x100000u) break;
++              const uint32_t ra = (uint32_t)vm_read64(up + 16);
++              if (ra) fprintf(stderr, n_ra++ ? " %08X" : "[WATCHDOG]     called from %08X", ra);
++              sp = up;
++          }
++          if (n_ra) fprintf(stderr, "\n"); }
+         /* NCAA_WD_STACK=<tid>: also walk that thread's guest stack (back-chain). */
+         { /* A comma-separated list of tids. */
+           static long s_sts[16]; static int s_nst = -1;
+diff --git a/runtime/spu/spu_channels.c b/runtime/spu/spu_channels.c
+index 714b378f..a9b3fd1d 100644
+--- a/runtime/spu/spu_channels.c
++++ b/runtime/spu/spu_channels.c
+@@ -413,24 +413,33 @@ static SRWLOCK s_mfc_claim_lock = SRWLOCK_INIT;
+ /* SPU_PCSAMPLE=<secs>: every <secs>, print image and pc of every context
+  * holding an MFC slot -- i.e. every live SPU that has done DMA. Answers
+  * "which SPU task never returned, and where is it" without a debugger. */
+-static DWORD WINAPI spu_pcsample_thread(LPVOID p)
++void spu_report_contexts(void)      /* also for a host's own freeze report */
+ {
+-    const DWORD ms = (DWORD)(uintptr_t)p;
+-    for (;;) {
+-        Sleep(ms);
+-        int i = 0;
+-        AcquireSRWLockShared(&s_mfc_claim_lock);
+-        for (spu_mfc_slot* slot = s_mfc_slots; slot; slot = slot->next, i++) {
+-            spu_context* c = slot->ctx;
+-            if (c) fprintf(stderr, "[pcsample] slot=%d img=%d spu=0x%X pc=0x%05X lr=0x%05X"
+-                                   " r3=0x%08X r81=0x%08X r84=0x%X r13=0x%08X r14=0x%08X\n",
+-                           i, c->image_id, c->spu_id, (unsigned)(c->pc & SPU_LS_MASK),
+-                           (unsigned)(c->gpr[0]._u32[0] & SPU_LS_MASK), c->gpr[3]._u32[0],
+-                           c->gpr[81]._u32[0], c->gpr[84]._u32[0], c->gpr[13]._u32[0], c->gpr[14]._u32[0]);
+-        }
+-        ReleaseSRWLockShared(&s_mfc_claim_lock);
+-        fflush(stderr);
++    int i = 0;
++    AcquireSRWLockShared(&s_mfc_claim_lock);
++    for (spu_mfc_slot* slot = s_mfc_slots; slot; slot = slot->next, i++) {
++        spu_context* c = slot->ctx;
++        if (c) fprintf(stderr, "[pcsample] slot=%d img=%d spu=0x%X pc=0x%05X lr=0x%05X"
++                               " r3=0x%08X r81=0x%08X r84=0x%X r13=0x%08X r14=0x%08X\n",
++                       i, c->image_id, c->spu_id, (unsigned)(c->pc & SPU_LS_MASK),
++                       (unsigned)(c->gpr[0]._u32[0] & SPU_LS_MASK), c->gpr[3]._u32[0],
++                       c->gpr[81]._u32[0], c->gpr[84]._u32[0], c->gpr[13]._u32[0], c->gpr[14]._u32[0]);
+     }
++    ReleaseSRWLockShared(&s_mfc_claim_lock);
++    fflush(stderr);
++}
++/* For a host's report: calls `visit` for each of these contexts with its local store. Not while the list changes hands: a
++ * crashed thread may hold it for good. */
++void spu_visit_contexts(void (*visit)(void* user, uint32_t spu_id, uint32_t pc, const uint8_t* ls), void* user)
++{
++    if (!TryAcquireSRWLockShared(&s_mfc_claim_lock)) return;
++    for (spu_mfc_slot* slot = s_mfc_slots; slot; slot = slot->next)
++        if (slot->ctx) visit(user, (uint32_t)slot->ctx->spu_id, (uint32_t)(slot->ctx->pc & SPU_LS_MASK), slot->ctx->ls);
++    ReleaseSRWLockShared(&s_mfc_claim_lock);
++}
++static DWORD WINAPI spu_pcsample_thread(LPVOID p)
++{
++    for (;;) { Sleep((DWORD)(uintptr_t)p); spu_report_contexts(); }
+ }
+ 
+ /* Default-off memoization of the last virtual owner used by this host thread.

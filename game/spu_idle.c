@@ -28,6 +28,7 @@
 #include <stdint.h>
 void ncaa_spu_lap(uint32_t queue);
 void ncaa_spu_busy(int job);
+int ncaa_spu_recent(int queue, int i, uint32_t job[4], long long* ended);
 #ifdef _WIN32
 #include <windows.h>
 #include <immintrin.h>
@@ -54,6 +55,40 @@ static __thread pool* t_pool;
 static __thread int t_lookout;
 static __thread unsigned t_laps;
 static volatile LONG s_jobs, s_sleeps, s_timeouts, s_laps;
+
+/* The jobs taken last from each queue, for freeze reports (game/crash_report.cpp). Not in one list: the sound goes on in a
+ * freeze, and its job every 5 ms would push the game's out. */
+#define NOTES 32
+typedef struct { uint32_t record, program, kind, run; volatile LONG64 ended; } job_note;
+static job_note s_notes[16][NOTES];
+static volatile LONG s_noted[16];
+static __thread job_note* t_note;
+extern uint8_t* vm_base;
+
+static LONG64 ticks(void) { LARGE_INTEGER t; QueryPerformanceCounter(&t); return t.QuadPart; }
+static uint32_t guest_word(uint32_t a) { return _byteswap_ulong(*(const uint32_t*)(vm_base + a)); }
+static void note_end(void) { if (t_note) { t_note->ended = ticks(); t_note = NULL; } }
+static void note_job(uint32_t record)
+{
+    note_end();
+    if (!record || !t_pool) return;
+    const int q = (int)(t_pool - s_pools);
+    t_note = &s_notes[q][(uint32_t)InterlockedIncrement(&s_noted[q]) % NOTES];
+    t_note->ended = 0; t_note->record = record; t_note->run = guest_word(record + 8);
+    t_note->program = guest_word(record + 24); t_note->kind = guest_word(record + 28);
+}
+
+/* Place i of queue's list: a job's record, program, kind and run, and the performance counter when it ended (0: it has not).
+ * Returns 0 if there is no such place, or nothing there. */
+int ncaa_spu_recent(int queue, int i, uint32_t job[4], long long* ended)
+{
+    if (queue < 0 || queue >= 16 || i < 0 || i >= NOTES) return 0;
+    const job_note n = s_notes[queue][i];
+    if (!n.record) return 0;
+    job[0] = n.record; job[1] = n.program; job[2] = n.kind; job[3] = n.run;
+    *ended = n.ended;
+    return 1;
+}
 
 static int enabled(void)
 {
@@ -116,8 +151,9 @@ static int nap(void)
 /* A lap over the job table at `queue` ended without a job. */
 void ncaa_spu_lap(uint32_t queue)
 {
-    if (!enabled()) return;
+    note_end();
     pool* p = pool_of(queue);
+    if (!enabled()) return;
     if (!t_lookout) {
         /* Read before trying for the lookout: if the lookout leaves after we
          * fail, it changes this and the wait below returns at once. */
@@ -138,9 +174,11 @@ void ncaa_spu_lap(uint32_t queue)
     for (int i = 0; i < LAP_PAUSES; i++) _mm_pause();
 }
 
-/* This worker has a job, or is leaving the kernel. */
+/* This worker has a job, or is leaving the kernel (0). job is its record's guest address with bit 0 set. A game.dll made
+ * before December 27 passes 1. */
 void ncaa_spu_busy(int job)
 {
+    note_job((uint32_t)job & ~1u);
     if (!enabled()) return;
     t_laps = 0;
     if (job) InterlockedIncrement(&s_jobs);
@@ -155,4 +193,5 @@ void ncaa_spu_busy(int job)
 #else
 void ncaa_spu_lap(uint32_t queue) { (void)queue; }
 void ncaa_spu_busy(int job) { (void)job; }
+int ncaa_spu_recent(int queue, int i, uint32_t job[4], long long* ended) { (void)queue; (void)i; (void)job; (void)ended; return 0; }
 #endif

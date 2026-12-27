@@ -26,6 +26,9 @@
 #include <stdlib.h>
 #include <string.h>
 
+/* ppu_fs.cpp counts the game's file reads for the performance log. Nothing reads files here. */
+unsigned long long ps3_fs_reads, ps3_fs_bytes, ps3_fs_us, ps3_fs_worst_us;
+
 typedef uint8_t u8; typedef uint32_t u32; typedef uint64_t u64;
 
 u8* vm_base;

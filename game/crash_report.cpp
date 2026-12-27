@@ -4,13 +4,17 @@
  * Visual Studio or WinDbg with ncaa14.pdb). NCAA_REPORT_DIR moves the folder. The files stay on this PC. A dump
  * holds pieces of the game's memory, so do not post one publicly.
  *
- * Freeze: no new frame for NCAA_HANG_SECS seconds (30; 0 turns it off) after the first one. The game is left
- * running: it is one report per freeze, and a line is added if the frames come back.
+ * Freeze: no new frame for NCAA_HANG_SECS seconds (30; 0 turns it off), or none at all in four times that. The game
+ * is left running: it is one report per freeze, and a line is added if the frames come back. Closing the window of a
+ * game that has stood still for 5 seconds writes the report at once.
  */
 #ifdef _WIN32
+#include <atomic>
 #include <windows.h>
 #include <dbghelp.h>
+#include <tlhelp32.h>
 #include <crtdbg.h>
+#include <ctype.h>
 #include <fcntl.h>
 #include <io.h>
 #include <signal.h>
@@ -26,7 +30,12 @@ extern "C" const char* g_hle_inflight[];                /* ppu_hle.cpp, 64 entri
 extern "C" void ppu_report_guest_lrs(void);             /* ppu_loader.cpp */
 extern "C" void ncaa_dump_sync_objects(void);           /* ncaa_debug.c */
 extern "C" void ncaa_dump_watch_words(void);            /* ncaa_debug.c */
+extern "C" void spu_report_contexts(void);              /* spu_channels.c */
+extern "C" void spu_visit_contexts(void (*visit)(void* user, uint32_t spu_id, uint32_t pc, const uint8_t* ls), void* user);      /* spu_channels.c */
+extern "C" int ncaa_spu_recent(int queue, int i, uint32_t job[4], long long* ended);      /* spu_idle.c */
 extern "C" void ncaa_perf_note(const char* what);        /* perf_log.cpp */
+extern "C" void ncaa_describe_run(char* to, size_t size);        /* perf_log.cpp */
+extern "C" uint8_t* vm_base;
 extern "C" void (*g_rsx_device_lost_hook)(const char* where, long reason);   /* rsx_d3d12_backend.c, patch 0063 */
 
 extern "C" { volatile long g_ncaa_test_freeze = 0; }      /* read by frame_clock in main.cpp */
@@ -126,9 +135,86 @@ static void write_dump(HANDLE f, const char* base, EXCEPTION_POINTERS* ep)
     put(f, ok ? "dump: %s\r\n" : "dump failed: %s (error 0x%lX)\r\n", file ? file + 1 : path, err);
 }
 
+/* ---- the jobs of the game's SPU workers (v1.02) ----
+ * EA's job manager has 32 records of 16 words in front of its queue: 0 the last run that finished, 2 the last run started,
+ * 6 the program, 7 its kind (0: a function of the game's, 1 and 3: a program for a worker), 8 the record it waits for (the
+ * queue itself: none), 9 taken, 12.. what it works on. */
+static const uint32_t JOB_MANAGER = 0x01C8C85C, JOB_RECORDS = 32, JOB_RECORD = 0x80, JOB_KERNEL_LS = 0x3F000, JOB_CODE_LS = 0x80;
+static const uint32_t PROGRAMS = 0x01943C80, PROGRAMS_END = 0x01BA0000;      /* where they are, each on 128 bytes */
+
+static const uint8_t* guest(uint32_t a, uint32_t size)      /* NULL when it cannot be read */
+{
+    MEMORY_BASIC_INFORMATION m;
+    if (!vm_base || !a || !VirtualQuery(vm_base + a, &m, sizeof m) || m.State != MEM_COMMIT || (m.Protect & (PAGE_NOACCESS | PAGE_GUARD))) return NULL;
+    return vm_base + a + size <= (uint8_t*)m.BaseAddress + m.RegionSize ? vm_base + a : NULL;
+}
+static uint32_t word(const uint8_t* p, int i) { uint32_t v; memcpy(&v, p + i * 4, 4); return _byteswap_ulong(v); }
+
+/* A program's size is at 0x14. Its file name, "...ShaderPatchSPU.elf", follows it: the folders in build/gen/spu_all took
+ * the name in front of a program instead, so theirs are one off. */
+static const char* job_name(uint32_t program, uint32_t kind, char room[64])
+{
+    const uint8_t* p = guest(program, 32);
+    if (p && !kind) { _snprintf_s(room, 64, _TRUNCATE, "game function %08X", word(p, 0)); return room; }
+    const uint32_t end = program + (p ? word(p, 5) : 0);
+    if (const uint8_t* t = p && end - program < 0x40000 ? guest(end, 0x140) : NULL)
+        for (int i = 1; i < 0x13B; i++) if (!memcmp(t + i, ".elf", 5)) {
+            int a = i; while (a > 0 && i - a < 40 && (isalnum(t[a - 1]) || t[a - 1] == '_' || t[a - 1] == '-')) a--;
+            _snprintf_s(room, 64, _TRUNCATE, "%.*s", i - a, (const char*)t + a); return room;
+        }
+    _snprintf_s(room, 64, _TRUNCATE, "program %08X", program);
+    return room;
+}
+
+static void put_worker(void* user, uint32_t spu_id, uint32_t pc, const uint8_t* ls)
+{
+    if (pc >= JOB_KERNEL_LS) { put((HANDLE)user, "  worker %X: between jobs, at %05X\r\n", spu_id, pc); return; }
+    char room[64]; const char* name = "an unknown program";
+    const uint8_t* all = guest(PROGRAMS, PROGRAMS_END - PROGRAMS);
+    for (uint32_t a = 0; all && a < PROGRAMS_END - PROGRAMS; a += 0x80)
+        if (!memcmp(all + a, ls + JOB_CODE_LS, 16)) { name = job_name(PROGRAMS + a, 1, room); break; }
+    put((HANDLE)user, "  worker %X: in %s, at %05X\r\n", spu_id, name, pc);
+}
+
+static void put_jobs(HANDLE f)
+{
+    const uint8_t* m = guest(JOB_MANAGER, 4); m = m ? guest(word(m, 0), 4) : NULL;
+    const uint32_t queue = m ? word(m, 0) : 0, first = queue - JOB_RECORDS * JOB_RECORD;
+    if (!queue || !guest(first, JOB_RECORDS * JOB_RECORD)) return;
+    char a[64], b[64]; unsigned open = 0;
+    put(f, "\r\nJobs that have not finished:\r\n");
+    for (uint32_t i = 0; i < JOB_RECORDS; i++) {
+        const uint8_t* r = guest(first + i * JOB_RECORD, 64);
+        if (word(r, 0) == word(r, 2)) continue;
+        const uint8_t* on = word(r, 8) != queue ? guest(word(r, 8), 64) : NULL;
+        put(f, "  %s, run %u, %s", job_name(word(r, 6), word(r, 7), a), word(r, 2), word(r, 9) ? "taken by a worker" : on ? "waits for" : "waits for a worker");
+        if (on && !word(r, 9)) put(f, " %s (%08X)", job_name(word(on, 6), word(on, 7), b), word(r, 8));
+        put(f, ". Record %08X, works on %08X %08X %08X %08X\r\n", first + i * JOB_RECORD, word(r, 12), word(r, 13), word(r, 14), word(r, 15));
+        open++;
+    }
+    if (!open) put(f, "  none\r\n");
+    LARGE_INTEGER now, freq; QueryPerformanceCounter(&now); QueryPerformanceFrequency(&freq);
+    for (int q = 0; q < 16; q++) {
+        uint32_t job[4], found[4]; long long t, before = MAXLONGLONG;
+        for (int n = 0; n < 8; n++) {      /* the newest first */
+            long long best = 0;
+            for (int i = 0; i < 32; i++) if (ncaa_spu_recent(q, i, job, &t) && t < before && t > best) { best = t; memcpy(found, job, sizeof found); }
+            if (!best) break;
+            if (!n) put(f, "\r\nJobs that finished last, %s:\r\n", found[0] >= first && found[0] < queue ? "the game's" : "another queue's");
+            put(f, "  %.3f s ago: %s, run %u, record %08X\r\n", (double)(now.QuadPart - best) / (double)freq.QuadPart, job_name(found[1], found[2], a), found[3], found[0]);
+            before = best;
+        }
+    }
+    put(f, "\r\nWorkers:\r\n");
+    spu_visit_contexts(put_worker, f);
+}
+
 /* The toolkit's state dumps print to stderr. Point stderr at the report while they run. */
 static void put_guest_state(HANDLE f)
 {
+    char run[1024]; ncaa_describe_run(run, sizeof run);
+    put(f, "\r\n"); DWORD wrote; WriteFile(f, run, (DWORD)strlen(run), &wrote, NULL);
+    put_jobs(f);
     put(f, "\r\nGuest threads inside a system call:\r\n");
     for (unsigned t = 0; t < 64u; t++)
         if (const char* name = g_hle_inflight[t]) put(f, "  thread %-3u %s\r\n", t, name);
@@ -144,6 +230,7 @@ static void put_guest_state(HANDLE f)
         ppu_report_guest_lrs();
         ncaa_dump_sync_objects();
         ncaa_dump_watch_words();
+        spu_report_contexts();
         fflush(stderr);
         _dup2(old, 2);
         _close(old);
@@ -191,38 +278,151 @@ static void on_device_lost(const char* where, long reason)
     CloseHandle(f);
 }
 
+/* NCAA_HANG_MEM=1: the game's memory beside a freeze report, for our own tests only: it holds game data. */
+static void write_guest_memory(const char* base)
+{
+    char path[MAX_PATH]; _snprintf_s(path, sizeof path, _TRUNCATE, "%s.mem", base);
+    FILE* f = fopen(path, "wb"); if (!f) return;
+    for (uint64_t a = 0; a < 0x20000000ull; ) {      /* main memory; each part: address, size, bytes */
+        MEMORY_BASIC_INFORMATION m;
+        if (!VirtualQuery(vm_base + a, &m, sizeof m)) break;
+        const uint64_t left = m.RegionSize - (uint64_t)(vm_base + a - (uint8_t*)m.BaseAddress);
+        const uint32_t part[2] = { (uint32_t)a, (uint32_t)(left < 0x20000000ull - a ? left : 0x20000000ull - a) };
+        if (m.State == MEM_COMMIT && !(m.Protect & (PAGE_NOACCESS | PAGE_GUARD))) { fwrite(part, 1, 8, f); fwrite(vm_base + a, 1, part[1], f); }
+        a += left;
+    }
+    fclose(f);
+}
+
+extern "C" std::atomic<uint64_t> ps3_fs_reads, ps3_fs_us;      /* ppu_fs.cpp */
+extern "C" volatile long long g_gcm_finish_count, g_gcm_finish_us, g_gcm_finish_wake_us;      /* cellGcmSys.c */
+
+extern "C" uint32_t ppu_prof_resolve_host(void* ra);      /* ppu_loader.cpp */
+
+/* For NCAA_STALL_MS: which threads had the processor since the last call, their priority, and where each is now. */
+static void list_busy_threads()
+{
+    static struct { DWORD id; ULONGLONG used; } old[512]; static int n_old; static ULONGLONG t_old;
+    struct { DWORD id; ULONGLONG used; } now[512]; int n = 0;
+    const ULONGLONG t = GetTickCount64(); const double span = (double)(t - t_old) * 1e4;
+    HANDLE h = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0); if (h == INVALID_HANDLE_VALUE) return;
+    THREADENTRY32 e = { sizeof e };
+    for (BOOL ok = Thread32First(h, &e); ok && n < 512; ok = Thread32Next(h, &e)) {
+        if (e.th32OwnerProcessID != GetCurrentProcessId() || e.th32ThreadID == GetCurrentThreadId()) continue;
+        HANDLE th = OpenThread(THREAD_QUERY_INFORMATION | THREAD_GET_CONTEXT | THREAD_SUSPEND_RESUME, FALSE, e.th32ThreadID); if (!th) continue;
+        FILETIME a, b, k, u;
+        if (GetThreadTimes(th, &a, &b, &k, &u)) {
+            const ULONGLONG used = (((ULONGLONG)k.dwHighDateTime << 32) | k.dwLowDateTime) + (((ULONGLONG)u.dwHighDateTime << 32) | u.dwLowDateTime);
+            ULONGLONG was = used; for (int i = 0; i < n_old; i++) if (old[i].id == e.th32ThreadID) was = old[i].used;
+            now[n].id = e.th32ThreadID; now[n++].used = used;
+            const double share = t_old ? (double)(used - was) / span * 100 : 0;
+            if (share >= 3) {
+                PWSTR w = NULL; char name[64] = "?"; GetThreadDescription(th, &w);
+                if (w) { if (*w) WideCharToMultiByte(CP_UTF8, 0, w, -1, name, sizeof name, NULL, NULL); LocalFree(w); }
+                CONTEXT c = {}; c.ContextFlags = CONTEXT_FULL; HMODULE m = NULL; char file[MAX_PATH] = "";
+                DWORD64 stack[40]; int depth = 0;
+                if (SuspendThread(th) != (DWORD)-1) {      /* no heap use while it stands still */
+                    if (GetThreadContext(th, &c)) {
+                        CONTEXT w2 = c;
+                        while (depth < 40 && w2.Rip) {
+                            stack[depth++] = w2.Rip;
+                            DWORD64 base, frame; PVOID data; PRUNTIME_FUNCTION rf = RtlLookupFunctionEntry(w2.Rip, &base, NULL);
+                            if (rf) RtlVirtualUnwind(UNW_FLAG_NHANDLER, base, w2.Rip, rf, &w2, &data, &frame, NULL);
+                            else { w2.Rip = *(DWORD64*)w2.Rsp; w2.Rsp += 8; }
+                        }
+                    }
+                    ResumeThread(th);
+                }
+                if (GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, (LPCSTR)c.Rip, &m)) GetModuleFileNameA(m, file, sizeof file);
+                const char* s = strrchr(file, '\\');
+                fprintf(stderr, "[stall]   busy %3.0f%% prio %d \"%s\" at %s+0x%llX\n", share, GetThreadPriority(th), name, s ? s + 1 : "?", (unsigned long long)(c.Rip - (DWORD64)m));
+                if (share >= 60 && !strncmp(name, "ppu", 3)) {
+                    fprintf(stderr, "[stall]     in");
+                    for (int i = 0; i < depth; i++) {
+                        HMODULE sm = NULL; GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, (LPCSTR)stack[i], &sm);
+                        if (sm && sm == GetModuleHandleA("game.dll")) fprintf(stderr, " %08X", ppu_prof_resolve_host((void*)stack[i]));
+                        else if (sm == GetModuleHandleA(NULL)) fprintf(stderr, " +%llX", (unsigned long long)(stack[i] - (DWORD64)sm));
+                        else fprintf(stderr, " ?");
+                    }
+                    fprintf(stderr, "\n");
+                }
+            }
+        }
+        CloseHandle(th);
+    }
+    CloseHandle(h);
+    memcpy(old, now, sizeof old); n_old = n; t_old = t;
+}
+
+static std::atomic<ULONGLONG> s_last_frame{0};      /* when the newest frame came; 0 while freezes are not watched */
+static std::atomic<bool> s_frozen{false};           /* this freeze has its report */
+
+/* False if this freeze has its report already, or none could be written. */
+static bool report_freeze(char base[MAX_PATH], const char* why)
+{
+    const ULONGLONG ms = GetTickCount64() - s_last_frame;
+    if (s_frozen.exchange(true)) return false;
+    HANDLE f = open_report("freeze", base);
+    if (f == INVALID_HANDLE_VALUE) return false;
+    put(f, "no new frame for %llu s%s\r\n", ms / 1000, why);
+    write_dump(f, base, NULL);
+    put_guest_state(f);
+    CloseHandle(f);
+    const char* me = getenv("NCAA_HANG_MEM");
+    if (me && me[0] == '1') write_guest_memory(base);
+    fprintf(stderr, "[report] no new frame for %llu s: %s.txt\n", ms / 1000, base);
+    return true;
+}
+
+/* main.cpp: the player closed the window. Most do that long before NCAA_HANG_SECS. */
+extern "C" void ncaa_report_closing(void)
+{
+    char base[MAX_PATH];
+    if (s_last_frame && cellGcm_flip_request_count() && GetTickCount64() - s_last_frame >= 5000) report_freeze(base, ", then the window was closed");
+}
+
 static DWORD WINAPI watch_frames(LPVOID p)
 {
     const ULONGLONG limit = (ULONGLONG)(uintptr_t)p * 1000;
     unsigned last = 0; ULONGLONG since = GetTickCount64(); bool reported = false;
     char base[MAX_PATH] = "";
+    s_last_frame = since;
+    /* NCAA_STALL_MS=<n>: while no frame has come for n ms, print where the game's threads are, every 250 ms. */
+    const char* se = getenv("NCAA_STALL_MS");
+    const ULONGLONG stall = se && *se ? strtoul(se, NULL, 10) : 0; ULONGLONG shown = 0; uint64_t reads = 0, read_us = 0; long long fin[3] = {};
     for (;;) {
-        Sleep(1000);
+        Sleep(stall ? 100 : 1000);
         const unsigned now = cellGcm_flip_request_count();
         const ULONGLONG t = GetTickCount64();
+        if (stall && last && now == last && t - since >= stall && t - since < 15000 && t - shown >= 250) {
+            shown = t;
+            LARGE_INTEGER c, q; QueryPerformanceCounter(&c); QueryPerformanceFrequency(&q);
+            fprintf(stderr, "[stall] flip %u, %llu ms without a frame, t=%.3f, in it %llu file reads took %.0f ms, %lld waits for the graphics chip %.0f ms (%.0f until it woke)\n", now, t - since, (double)c.QuadPart / (double)q.QuadPart,
+                    (unsigned long long)(ps3_fs_reads - reads), (double)(ps3_fs_us - read_us) / 1000,
+                    g_gcm_finish_count - fin[0], (g_gcm_finish_us - fin[1]) / 1000.0, (g_gcm_finish_wake_us - fin[2]) / 1000.0);
+            for (unsigned g = 0; g < 64u; g++) if (const char* name = g_hle_inflight[g]) fprintf(stderr, "[stall]   thread %u in %s\n", g, name);
+            list_busy_threads();
+            ppu_report_guest_lrs();
+            ncaa_dump_sync_objects();
+            ncaa_dump_watch_words();
+            spu_report_contexts();
+        }
         if (now != last) {
             if (reported) {
                 char path[MAX_PATH]; _snprintf_s(path, sizeof path, _TRUNCATE, "%s.txt", base);
                 HANDLE f = CreateFileA(path, FILE_APPEND_DATA, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
                 if (f != INVALID_HANDLE_VALUE) { put(f, "\r\nframes came back after %llu s\r\n", (t - since) / 1000); CloseHandle(f); }
             }
-            last = now; since = t; reported = false;
-        } else if (last && !reported && t - since >= limit) {
-            reported = true;
-            HANDLE f = open_report("freeze", base);
-            if (f == INVALID_HANDLE_VALUE) continue;
-            put(f, "no new frame for %llu s\r\n", (t - since) / 1000);
-            write_dump(f, base, NULL);
-            put_guest_state(f);
-            CloseHandle(f);
-            fprintf(stderr, "[report] no new frame for %llu s: %s.txt\n", (t - since) / 1000, base);
-        }
+            last = now; since = t; s_last_frame = t; s_frozen = reported = false; reads = ps3_fs_reads; read_us = ps3_fs_us;
+            fin[0] = g_gcm_finish_count; fin[1] = g_gcm_finish_us; fin[2] = g_gcm_finish_wake_us;
+        } else if (limit && !s_frozen && t - since >= (last ? limit : limit * 4)) reported = report_freeze(base, last ? "" : ", the first one never came");
     }
 }
 
 extern "C" void ncaa_report_start(void)
 {
     s_start = GetTickCount64();
+    char run[1024]; ncaa_describe_run(run, sizeof run);
     const char* dir = getenv("NCAA_REPORT_DIR");
     GetFullPathNameA(dir && *dir ? dir : "run\\reports", sizeof s_dir, s_dir, NULL);
     for (char* p = s_dir + 3; *p; p++)          /* make each parent; past the drive */
@@ -256,4 +456,5 @@ extern "C" void ncaa_report_start(void)
 #else
 extern "C" { volatile long g_ncaa_test_freeze = 0; }
 extern "C" void ncaa_report_start(void) {}
+extern "C" void ncaa_report_closing(void) {}
 #endif

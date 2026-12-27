@@ -11,18 +11,22 @@ applied here, by function, with the reason, and re-applied after every lift.
    segment that starts late runs past it and overwrites the next allocation (a
    permanent listener at 0x198E7980 -> NULL calls, job stall). Take the bounded
    path instead: end = [ctx+8], the arena's real end; EA's callback then wraps.
+
+2. func_00F0EB90, func_00F0ECD8, func_00F0F0EC (LoopRender: start a shader patch
+   job): wait for the slot's last job before its control block is cleared, not
+   after. See slot_wait below. NCAA_SLOT_WAIT=0 restores the game's own order.
 """
 import glob, os, re, sys
 
 GEN = sys.argv[1] if len(sys.argv) > 1 else os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'build', 'gen', 'ppu')
 MARK = '/* ncaa14-hotfix */'
 
-def patch_function(src, fname, fn):
+def patch_function(src, fname, fn, mark=MARK):
     m = re.search(r'^void %s\(ppu_context\* ctx\) \{.*?^\}' % fname, src, re.S | re.M)
     if not m:
         return src, False
     body = m.group(0)
-    if MARK in body:
+    if mark in body:
         return src, True
     nb = fn(body)
     if nb == body:
@@ -97,6 +101,55 @@ def vt_guard(site):
         return body[:j] + ' vtg_%s: ;' % site + body[j:]
     return fn
 
+SLOT_WAIT = """/* ncaa14-hotfix-slot-wait: tools/ppu_hotfix.py, slot_wait. ctl = the shader patch controller. */
+static void ncaa_slot_wait(ppu_context* ctx, uint32_t ctl) {
+    PPU_MM_SNAP
+    static int on = -1; if (on < 0) { const char* e = getenv("NCAA_SLOT_WAIT"); on = !(e && e[0] == '0'); }
+    if (!on) return;
+    const uint32_t frame = vm_read32(ctl + 0x88), n = vm_read32(ctl + 0x124);
+    const uint32_t job = vm_read32(vm_read32(vm_read32(ctl + 0x104) + frame * 16) + n * 4);
+    const uint32_t slot = vm_read32(vm_read32(ctl + 0x114) + frame * 16) + n * 16;
+    const int late = vm_read32(slot) != 0;   /* the last job has not read its finish word: without the wait it is lost now */
+    uint64_t r[13]; memcpy(r, ctx->gpr, sizeof r);
+    const uint64_t lr = ctx->lr, ctr = ctx->ctr; const uint32_t cr = ctx->cr, xer = ctx->xer;
+    ctx->gpr[3] = job;                        /* the job's own wait: returns at once when it has finished */
+    ctx->ctr = vm_read32(vm_read32(vm_read32(job) + 0x20));
+    ps3_indirect_call(ctx); DRAIN_TRAMPOLINE(ctx);
+    memcpy(ctx->gpr, r, sizeof r); ctx->lr = lr; ctx->ctr = ctr; ctx->cr = cr; ctx->xer = xer;
+    if (late) { static int told; if (told < 20 && ++told) fprintf(stderr, "[slot-wait] frame slot %u.%u: waited for a shader patch job that had not read its finish word\\n", frame, n); }
+}
+
+"""
+
+def slot_wait(ctl, *before):
+    # Each shader patch job polls a 16-byte block {finish, start, put, -} every 100 us and ends when finish is
+    # set. The blocks belong to two frames in turn. The game clears a block and only then waits for the job that
+    # used it two frames ago, so a job that is held up for longer than a frame (a busy computer) loses its finish
+    # word, polls for good, and LoopRender waits for it for good: the freeze of 26 December. A console's SPUs are
+    # never held up. The added wait is the game's own, moved to before the clear; the one after it then has
+    # nothing left to wait for. The job never needs anything that comes after this point: its finish word was set
+    # when its frame ended (func_00F0EA34).
+    def fn(body):
+        nl = '\r\n' if '\r\n' in body else '\n'
+        for old in before:
+            old = old.replace('\n', nl)
+            if body.count(old) != 1:
+                raise SystemExit('slot wait: %d places for %r' % (body.count(old), old))
+            lead = old[:len(old) - len(old.lstrip())]
+            body = body.replace(old, lead + 'ncaa_slot_wait(ctx, (uint32_t)ctx->gpr[%d]); /* ncaa14-hotfix-slot-wait */' % ctl + nl + old)
+        return body
+    return fn
+
+def clear(block, zero):
+    return ('        vm_write32(ctx->gpr[%d] + 0x4, ctx->gpr[%d]);\n' % (block, zero) +
+            '        vm_write32(ctx->gpr[%d] + 0x8, ctx->gpr[%d]);\n' % (block, zero) +
+            '        vm_write32(ctx->gpr[%d] + 0x0, ctx->gpr[%d]);' % (block, zero))
+
+# Before the frame's first job the game also rewrites the last block through the command buffer, so wait above that.
+SLOT_WAITS = [('func_00F0EB90', slot_wait(31, '        ctx->gpr[5] = vm_read32(ctx->gpr[31] + 0x9C);\n        ctx->gpr[3] = vm_read32(ctx->gpr[3] + 0xB48);')),
+              ('func_00F0ECD8', slot_wait(31, clear(25, 3), clear(25, 8))),
+              ('func_00F0F0EC', slot_wait(30, clear(27, 3), clear(27, 7)))]
+
 FIXES = [('func_00ED5F10', bounded_segment), ('func_005D044C', frontend_arena_size), ('func_00F0F0EC', dbg_f0f0ec),
          ('func_005C31F0', dbg_5c31f0),
          ('func_006FE7FC', vt_guard('006FE858')), ('func_006FE91C', vt_guard('006FE964')),
@@ -118,6 +171,7 @@ if 'ppu_vec_st_watch' not in hs:
     print('[hotfix] vm_raw_st16 vector-store watch hook in ppu_recomp.h')
 
 done = set()
+slot_waits_done = False
 for path in sorted(glob.glob(os.path.join(GEN, 'ppu_recomp_*.cpp'))):
     src = open(path, encoding='utf-8', errors='surrogateescape', newline='').read()
     changed = False
@@ -130,11 +184,23 @@ for path in sorted(glob.glob(os.path.join(GEN, 'ppu_recomp_*.cpp'))):
             if new != src:
                 src, changed = new, True
                 print(f'[hotfix] {fname} in {os.path.basename(path)}')
+    if 'void func_00F0EB90(' in src:        # the three slot waits are in one source, with their helper
+        for fname, fn in SLOT_WAITS:
+            new, found = patch_function(src, fname, fn, '/* ncaa14-hotfix-slot-wait */')
+            if not found:
+                raise SystemExit(f'{fname} is not beside func_00F0EB90')
+            if new != src:
+                src, changed = new, True
+                print(f'[hotfix] slot wait: {fname} in {os.path.basename(path)}')
+        if 'static void ncaa_slot_wait(' not in src:
+            i = src.index('void func_00F0EB90(ppu_context* ctx) {')
+            src = src[:i] + SLOT_WAIT.replace('\n', '\r\n' if '\r\n' in src else '\n') + src[i:]
+        slot_waits_done = True
     if changed:
         open(path, 'w', encoding='utf-8', errors='surrogateescape', newline='').write(src)
-    if len(done) == len(FIXES):
+    if len(done) == len(FIXES) and slot_waits_done:
         break   # every target found: skip reading the remaining (~40 MB each) sources
-missing = [f for f, _ in FIXES if f not in done]
+missing = [f for f, _ in FIXES if f not in done] + ([] if slot_waits_done else [f for f, _ in SLOT_WAITS])
 if missing:
     raise SystemExit('hotfix targets not found: ' + ', '.join(missing))
 print('[hotfix] ok')

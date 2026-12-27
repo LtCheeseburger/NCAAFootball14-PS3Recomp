@@ -283,6 +283,7 @@ static DWORD WINAPI vblank_clock(LPVOID)
     return 0;
 }
 
+extern "C" void ncaa_report_closing(void);      /* game/crash_report.cpp: closing a frozen game writes its report */
 extern "C" volatile long g_ncaa_test_freeze;   /* game/crash_report.cpp: NCAA_REPORT_TEST=freeze */
 
 static DWORD WINAPI frame_clock(LPVOID)
@@ -391,6 +392,7 @@ static DWORD WINAPI frame_clock(LPVOID)
                 rsx_ok = 0;              /* window closed */
                 /* ...so quit, as the console's Quit Game does, instead of
                  * leaving the game running with no window. */
+                ncaa_report_closing();
                 ps3_host_quit("window closed");
                 continue;
             }
@@ -547,6 +549,7 @@ static int run_guest(uint32_t entry, uint32_t stack_top) { return ppu_run(entry,
 extern "C" void ncaa_sdl_input_start(void);  /* game/sdl_input.cpp */
 extern "C" void ncaa_report_start(void);     /* game/crash_report.cpp */
 extern "C" void ncaa_perf_start(void);       /* game/perf_log.cpp */
+extern "C" void ncaa_shaders_start(void);    /* game/shader_programs.cpp */
 extern "C" void ncaa_dump_sync_objects(void); /* game/ncaa_debug.c */
 extern "C" void ncaa_dump_watch_words(void);  /* game/ncaa_debug.c */
 extern "C" const char* g_hle_inflight[];      /* ppu_hle.cpp, 64 entries */
@@ -572,6 +575,7 @@ int main(int argc, char** argv)
 
     ncaa_report_start();      /* crash, freeze and lost graphics device reports */
     ncaa_perf_start();        /* the performance log (NCAA_PERF_LOG=0: off) */
+    ncaa_shaders_start();     /* pipelines built ahead of time, during the intro and the menus */
     ncaa_sdl_input_start();   /* SDL3 gamepads -> cellPad (game/sdl_input.cpp) */
 
     if (!alloc_guest_vm()) {

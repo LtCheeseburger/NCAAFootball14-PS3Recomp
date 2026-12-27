@@ -5,6 +5,7 @@
  *   gcc -O2 -o test_spu_idle.exe tools/test_spu_idle.c -lsynchronization -lwinmm
  *   test_spu_idle.exe          NCAA_SPU_IDLE=0 for the old polling */
 #include "../game/spu_idle.c"
+uint8_t* vm_base;      /* the game's memory: not read, no job here has a record */
 #define JOBS 4000
 static volatile LONG head, tail, stop, ran[JOBS];
 static LONGLONG queued[JOBS], lat[JOBS];

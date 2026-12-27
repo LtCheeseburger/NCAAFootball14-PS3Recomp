@@ -82,6 +82,9 @@ def show(name, log, detail):
         mean = lambda k: sum(x.get(k, 0) for x in s) / len(s)
         print(f"  cores busy {mean('cores_busy'):.1f}, CPU {mean('cpu_mhz'):.0f} MHz, sound gaps {sum(x.get('sound_gaps', 0) for x in s):.0f}, "
               f"least memory free {min(x.get('memory_free', 0) for x in s):.0f} MB")
+        if 'disk_ms' in s[0]:
+            print(f"  files: {sum(x['disk_mb'] for x in s):.0f} MB in {sum(x['disk_reads'] for x in s):.0f} reads, {sum(x['disk_ms'] for x in s) / 1000:.1f} s waited, "
+                  f"slowest read {max(x['disk_worst'] for x in s):.0f} ms")
     c = clocks(log)
     if c:
         print('  card memory clock: ' + ', '.join(f'{mhz} MHz for {n} s ({ms:.1f} ms a frame, {wait:.1f} waited)' for n, mhz, ms, wait in c))
@@ -91,7 +94,7 @@ def show(name, log, detail):
         for r in sorted(log['slow'], key=lambda r: -r['ms'])[:15]:
             other = r['ms'] - r['render'] - r['hold']
             print(f"  slow at {r['at']:7.1f} s {r['scene']:8} {r['ms']:4.0f} ms: render {r['render']:.0f} (gpu wait {r['gpuwait']:.0f}), "
-                  f"shaders {r['shaders']:.0f} in {r['shader_ms']:.0f} ms, elsewhere {max(0, other):.0f}")
+                  f"shaders {r['shaders']:.0f} in {r['shader_ms']:.0f} ms, elsewhere {max(0, other):.0f}, files {r.get('disk_ms', 0):.0f}")
         for t in log['threads'][-1:]:
             print('  threads:', ', '.join(f'{k} {v:.0f}%' for k, v in t.items() if k not in ('at', 'count')))
 
