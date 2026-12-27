@@ -1,0 +1,49 @@
+diff --git a/libs/video/rsx_d3d12_backend.c b/libs/video/rsx_d3d12_backend.c
+index a6163cd..8077893 100644
+--- a/libs/video/rsx_d3d12_backend.c
++++ b/libs/video/rsx_d3d12_backend.c
+@@ -3328,6 +3328,14 @@ static const FPScan* fp_scan(u32 off, const u8* p)
+     return e;
+ }
+ 
++/* The texture units a draw's pixel program samples; all of them when that is not known. A title leaves units of earlier
++ * passes switched on: NCAA 14 draws 20 frames of a play with the scene's own target still set, unread, on 490 draws. */
++static u32 dr_sampled_units(const D3D12DrawRecord* dr)
++{
++    const FPScan* const e = &s_fp_scan[dr->fp_scan_at];
++    return dr->fp_snap && dr->fp_scan_id && e->size && e->id == dr->fp_scan_id ? e->tex : ~0u;
++}
++
+ /* ---- A pipeline from its key, in three steps that run on any thread (rsx_d3d12_pipelines.c) ---- */
+ #define FP_TEXT_MAX RSX_FP_HLSL_BUFFER_SIZE
+ static u32 vp_hash_ucode(const u8* p, u32 n);
+@@ -7332,9 +7340,10 @@ static void render_frame(void)
+                 const D3D12DrawRecord* dr = &s_d3d.draws[d];
+                 if (d == post_at) { gp_pass_begin(0xAAu, s_d3d.hw, s_d3d.hh, 0); gx_post(post_slot); }
+                 if (!dr->is_vp) continue;
++                const u32 sampled = dr->is_clear ? 0 : dr_sampled_units(dr);
+                 if (s_gfx.s4 != 4u && !dr->is_clear)
+                     for (int _u = 0; _u < 16; _u++)
+-                        if (dr->tex_rt[_u] >= 0 && dr_reads_low(dr, _u)) rt_low_refresh(s_d3d.cmd_list, dr->tex_rt[_u]);
++                        if (dr->tex_rt[_u] >= 0 && (sampled & (1u << _u)) && dr_reads_low(dr, _u)) rt_low_refresh(s_d3d.cmd_list, dr->tex_rt[_u]);
+                 for (int _u = 0; _u < 16; _u++) {
+                     const int ds = dr->tex_ds[_u];
+                     if (ds < 0 || dr->tex_rt[_u] < 0 || ds == cur_z || s_d3d.off_ds[ds].conv_gen == s_d3d.off_ds[ds].gen)
+@@ -7620,12 +7629,14 @@ static void render_frame(void)
+                         rt != cur_m[0] && rt != cur_m[1] && rt != cur_m[2])
+                         off_rt_transition(rt, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+                 }
+-                /* A unit sampling a target this draw writes: sample a copy. */
++                /* A unit sampling a target this draw writes: sample a copy. One set but not sampled gets nothing: a copy
++                 * of the whole target for each such draw took 7 ms of a frame at 720p and 60 ms at 2160p. */
+                 for (int _u = 0; _u < 16; _u++) {
+                     int rt = dr->tex_rt[_u];
+                     if (rt >= 0 && (rt == cur_rt || rt == cur_m[0] || rt == cur_m[1] || rt == cur_m[2])) {
+-                        ID3D12Resource* fc = rt_feedback_copy(rt);
+-                        if (fc) srv_write(DRAW_SRV_WINDOW(d) + (u32)_u, fc,
++                        const int read = (sampled >> _u) & 1u;
++                        ID3D12Resource* fc = read ? rt_feedback_copy(rt) : NULL;
++                        if (fc || !read) srv_write(DRAW_SRV_WINDOW(d) + (u32)_u, fc,
+                                           (DXGI_FORMAT)s_d3d.off_rt[rt].dxgi,
+                                           rt_srv_mapping(s_d3d.off_rt[rt].dxgi, dr->tex[_u].fmt, dr->tex[_u].ctrl1));
+                     }

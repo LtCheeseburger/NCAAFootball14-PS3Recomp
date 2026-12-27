@@ -69,20 +69,22 @@ A frame at 60 FPS has 16.7 ms. The processor's share did not change: 4.1 to 4.9 
 | Direct3D debug layer, 900p to 4K | No errors, and the same two warnings as the build without the options |
 | Window dragged, maximized, minimized, restored | The picture follows. Checked in a menu |
 | Field texture read back by the game at 4K (`check_field_mips.py`) | Passes: the game's own memory is not affected |
-| Real game, 1440p, SMAA, 16x, 285 s | Intro, kickoff and the first plays look right. No crash reports. Slow stretches: see below |
+| Real game, 1440p, SMAA, 16x, 285 s | Intro, kickoff and the first plays look right. No crash reports. |
 | Real game, 4K, SMAA, sharpening, 16x, 285 s | The same |
 | Video memory, highest seen | 884 MB at the original settings, 1129 MB at 1440p, 1428 MB at 4K |
 
-**Open: slow stretches at 4K.** Plays run at 60 FPS, but at 4K the game drops to about 15 FPS for 20 frames (1.2 to 1.5 s), often where a
-cutscene hands over to a play. Two 4K runs had six each, one of the runs without any screenshots. Every one lasted 19 to 22 frames. The
-original settings and 1440p have such stretches too, but cheap enough not to matter there:
+**Fixed: the drops to 15 FPS at 4K.** At the start of many plays, 4K fell to about 15 FPS for 20 frames (over a second). For those frames the game
+leaves its scene picture set as a texture on about 490 draws whose shaders never read it. The renderer copied the whole picture before each of
+those draws, so the cost grew with the resolution. It now copies only for a shader that reads it (patch 0084). The original settings had the
+same waste, so this helps every setting:
 
-| GPU time per frame | Original | 1440p | 4K |
-|---|--:|--:|--:|
-| During the stretch | 8 to 9 ms | 18 ms | 57 to 71 ms |
-| Right after it | about 2 ms | 2 ms | 2 to 4 ms |
+| GPU time of a recorded frame from such a stretch | Before | After |
+|---|--:|--:|
+| Original, 720p | 7.9 ms | 0.6 ms |
+| 4K | 51 ms | 1.9 ms |
 
-The fixed length and the growth with the resolution point to an effect the game draws for 20 frames. It is not the card's idle clock: that
-was logged ten times a second, and it was at full speed for most of each stretch. Which effect it is has not been found yet.
+The pictures are byte-identical to those before the fix, in eight recorded frames at the original settings and one at 4K with everything on.
+In the live game at 4K with everything on, frames slower than 25 FPS after the stadium loads added up to 9.5 s in a run before the fix and 1.1 s in
+one after it, and none of the 20-frame stretches was left. The longest single frame after it was 265 ms.
 
 **Not checked:** a full game at any of these sizes, night, rain, Dynasty and Road to Glory screens, and any graphics card but the RTX 4070.

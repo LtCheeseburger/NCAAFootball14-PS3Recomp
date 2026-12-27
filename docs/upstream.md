@@ -390,3 +390,10 @@ in [picture-options.md](picture-options.md). With no variable set, the renderer 
 Limits: point sampling between surfaces of different scale is averaged first; depth read as colour is not. Shadow comparison against an enlarged depth
 surface with unnormalised coordinates would divide by the host size; NCAA 14 has none.
 Test: `test_enhance.c` (settings and window fit). Upstream candidate: yes, apart from the rule above.
+
+## A target set as a texture but not read (patch 0084)
+
+A draw that samples the surface it renders to gets a copy of it (`rt_feedback_copy`). The copy was made whenever a texture unit held the surface,
+also when the pixel program does not sample that unit. NCAA 14 leaves its 1280x720 scene set on about 490 draws for the first 20 frames of a play:
+490 copies of the whole surface, 7 ms of GPU time at 720p and 50 to 70 ms at 2160p. `dr_sampled_units` gives the units the program samples (already
+known from `fp_scan`). Other units get an empty view and no copy, and no reduced copy either (`rt_low`). Upstream candidate: yes.

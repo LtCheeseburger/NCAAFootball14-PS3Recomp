@@ -119,7 +119,7 @@ before it was built multiplied the time by the pixels and came out far too high:
 
 So 4K at 60 leaves room for new effects on that card. Slower cards are not measured.
 
-**Move on when:** the slow stretches seen at 4K are explained, and a full game at 1440p and one at 4K show no new defect. The frame costs above are measured.
+**Move on when:** a full game at 1440p and one at 4K show no new defect. The frame costs above are measured.
 
 ## Stage 4. Modern lighting
 
