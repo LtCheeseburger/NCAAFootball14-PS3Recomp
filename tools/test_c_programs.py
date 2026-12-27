@@ -11,7 +11,7 @@ bad = []
 KIT = os.path.join(os.path.dirname(HERE), 'external', 'ps3recomp')
 VIDEO = os.path.join(KIT, 'libs', 'video')
 KIT_TEST = os.path.join(VIDEO, 'tests', 'test_rsx_vp_run.c')      # patch 0079 copies such runs in one go
-ENHANCE_TEST = os.path.join(VIDEO, 'tests', 'test_enhance.c')     # patch 0083
+ENHANCE_TEST = os.path.join(VIDEO, 'tests', 'test_enhance.c')     # patches 0083 and 0085
 KIT_ARGS = [os.path.join(VIDEO, 'rsx_commands.c'), '-std=gnu17', '-I', os.path.join(KIT, 'include'), '-I', VIDEO]
 with tempfile.TemporaryDirectory() as d:
     for src in sorted(glob.glob(os.path.join(HERE, 'test_*.c'))) + [KIT_TEST, ENHANCE_TEST]:

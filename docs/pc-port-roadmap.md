@@ -126,9 +126,9 @@ So 4K at 60 leaves room for new effects on that card. Slower cards are not measu
 | # | Item | What the player gets | Needs | Size |
 |--:|---|---|---|:-:|
 | PC16 | **Find camera and light** | Nothing visible; opens the rest of this page. Follow the names above to the values in a live match and compare them with the picture | - | M |
-| PC17 | **Sharper, softer shadows** | 2x and 4x shadow maps with a wider filter | W5 | M |
-| PC18 | **Ambient occlusion** | Players and stands sit in the scene instead of floating on it | PC16, B5 | M |
-| PC19 | **HDR** | Real highlights from the sun, floodlights and helmets | B4 | L |
+| PC17 | **Sharper, softer shadows** | 2x and 4x shadow maps are built (2026-12-27, [picture options](picture-options.md)). A wider, softer filter is not | W5 | M |
+| PC18 | **Ambient occlusion** | Built 2026-12-27, off by default. It reads the projection from the vertex constants, so it did not need PC16 | - | M |
+| PC19 | **HDR** | Built 2026-12-27, off by default: highlights from the sun, floodlights and white uniforms | - | L |
 | PC20 | **DLSS, FSR and XeSS** | 4K quality at a fraction of the cost. Needs motion vectors: try the game's own previous-frame matrices first | PC16, W5 | XL |
 
 B4 (score bar separate from the scene) and B5 (readable depth) are in [modern graphics](modern-graphics-roadmap.md#shared-building-blocks).

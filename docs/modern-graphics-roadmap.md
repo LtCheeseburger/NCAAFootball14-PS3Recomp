@@ -1,6 +1,7 @@
 # Modern graphics roadmap
 
-Plan, 2026-12-15. Nothing here is built. All of it is optional and off in the *Original PS3* preset
+Plan, 2026-12-15. What has been built since is in [picture options](picture-options.md): render scale, FXAA and SMAA, sharpening, anisotropic
+filtering, FSR 1, shadow size, bloom, glare and depth-of-field strength, ambient occlusion, HDR and colour. The rest is not built. All of it is optional and off in the *Original PS3* preset
 ([graphics-settings-design.md](graphics-settings-design.md)). The order is correctness, then speed
 ([60fps-roadmap.md](60fps-roadmap.md)), then resolution
 ([resolution-scaling-roadmap.md](resolution-scaling-roadmap.md)), then this.

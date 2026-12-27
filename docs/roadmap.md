@@ -88,12 +88,12 @@ W4 and W5 are the first visible upgrades to do, then W7.
 
 | Item | Note | Size |
 |---|---|:-:|
-| Brightness, contrast, saturation | Final output pass | S |
-| Supersampling, FSR 1 upscaling | After W5 | S |
-| Sharper shadows | 2x and 4x shadow maps, after W5 | M |
-| Bloom, glare and depth-of-field controls | Each effect's draws must be identified first | M |
-| Ambient occlusion | Needs readable scene depth | M |
-| HDR output | Needs the scoreboard separated from the scene | L |
+| Brightness, contrast, saturation | Built 2026-12-27, off by default: [picture options](picture-options.md) | S |
+| Supersampling, FSR 1 upscaling | Built 2026-12-27, off by default | S |
+| Sharper shadows | 2x and 4x shadow maps built 2026-12-27, off by default | M |
+| Bloom, glare and depth-of-field controls | Built 2026-12-27, original by default | M |
+| Ambient occlusion | Built 2026-12-27, off by default | M |
+| HDR output | Built 2026-12-27, off by default. Still to be judged by eye on more than one display | L |
 | In-game settings overlay | After W3 | M |
 | Button icons for the connected controller | Probably a texture swap, after W7 | S |
 | Local multiplayer check | Up to 4 pads are supported in code; needs a real test | S |

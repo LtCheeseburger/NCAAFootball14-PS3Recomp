@@ -135,6 +135,7 @@ def main():
     lic = os.path.join(out, 'licenses')
     copy(os.path.join(ROOT, 'LICENSE'), os.path.join(lic, 'NCAA14-recompilation.txt'))
     copy(os.path.join(up, 'LICENSE'), os.path.join(lic, 'ps3recomp.txt'))
+    copy(os.path.join(ROOT, 'docs', 'licenses', 'FSR1.txt'), os.path.join(lic, 'FSR1.txt'))
     copy(os.path.join(py, 'LICENSE.txt'), os.path.join(lic, 'Python.txt'))
     with open(os.path.join(a.host, 'CMakeCache.txt'), encoding='utf-8') as f:
         sdl = re.search(r'^SDL3_SOURCE_DIR:\w+=(.+)$', f.read(), re.M).group(1)

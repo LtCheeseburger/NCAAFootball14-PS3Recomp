@@ -31,19 +31,41 @@ struct Setup {
 /// The picture options: variable, name, hint, choices (value, name). The first choice is the original PS3 picture.
 /// run_game.bat reads them from run\picture.txt.
 type Choices = &'static [(&'static str, &'static str)];
-const PICTURE: [(&str, &str, &str, Choices); 3] = [
-    ("RSX_SCALE", "Resolution", "how large the game is drawn",
+const PICTURE: [(&str, &str, &str, Choices); 6] = [
+    ("RSX_SCALE", "Resolution", "",
         &[("1", "720p (original)"), ("1080p", "1080p"), ("1440p", "1440p"), ("2160p", "4K")]),
-    ("RSX_AA", "Edge smoothing", "FXAA is softer, SMAA keeps more detail",
+    ("RSX_UPSCALE", "Upscaling", "for a window larger than that",
+        &[("cubic", "Standard"), ("fsr", "FSR 1 (sharper)")]),
+    ("RSX_AA", "Edge smoothing", "SMAA keeps more detail",
         &[("off", "Off (original)"), ("fxaa", "FXAA"), ("smaa", "SMAA")]),
-    ("RSX_ANISO", "Distant turf", "sharper yard lines and logos far down the field",
+    ("RSX_ANISO", "Distant turf", "sharper far down the field",
         &[("1", "Original"), ("16", "16x")]),
+    ("RSX_SHADOWS", "Shadows", "sharper shadow outlines",
+        &[("1", "Original"), ("2", "2x"), ("4", "4x")]),
+    ("RSX_HDR", "HDR", "HDR must be on in Windows",
+        &[("off", "Off (original)"), ("on", "On")]),
+];
+/// The sliders: variable, name, hint, lowest, highest, the original.
+const LEVELS: [(&str, &str, &str, u32, u32, u32); 9] = [
+    ("RSX_SHARPEN", "Sharpening", "0 is off", 0, 100, 0),
+    ("RSX_AO", "Contact shadows", "shade at feet and arms, 0 is off", 0, 100, 0),
+    ("RSX_BLOOM", "Glow", "the haze around stadium lights", 0, 100, 100),
+    ("RSX_GLARE", "Light flares", "the stars on the lamps", 0, 100, 100),
+    ("RSX_DOF", "Background blur", "in cutscenes and close-ups", 0, 100, 100),
+    ("RSX_BRIGHTNESS", "Brightness", "", 50, 150, 100),
+    ("RSX_CONTRAST", "Contrast", "", 50, 150, 100),
+    ("RSX_SATURATION", "Color", "", 50, 150, 100),
+    ("RSX_HDR_WHITE", "HDR white", "the score bar's, in nits", 80, 500, 200),
 ];
 
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 struct Picture {
     chosen: [usize; PICTURE.len()],
-    sharpen: u32,
+    level: [u32; LEVELS.len()],
+}
+
+impl Default for Picture {
+    fn default() -> Picture { Picture { chosen: [0; PICTURE.len()], level: LEVELS.map(|l| l.5) } }
 }
 
 impl Picture {
@@ -51,18 +73,19 @@ impl Picture {
     fn read(text: &str) -> Picture {
         let mut p = Picture::default();
         for (name, value) in text.lines().filter_map(|l| l.trim().split_once('=')) {
-            if name == "RSX_SHARPEN" { p.sharpen = value.parse().map_or(0, |v: u32| v.min(100)); }
             for (i, (var, _, _, all)) in PICTURE.iter().enumerate() {
                 if *var == name { p.chosen[i] = all.iter().position(|c| c.0 == value).unwrap_or(0); }
+            }
+            for (i, (var, _, _, lo, hi, original)) in LEVELS.iter().enumerate() {
+                if *var == name { p.level[i] = value.parse().map_or(*original, |v: u32| v.clamp(*lo, *hi)); }
             }
         }
         p
     }
 
     fn text(&self) -> String {
-        let mut t: String = PICTURE.iter().zip(self.chosen).map(|((var, _, _, all), i)| format!("{var}={}\n", all[i].0)).collect();
-        t.push_str(&format!("RSX_SHARPEN={}\n", self.sharpen));
-        t
+        let choices = PICTURE.iter().zip(self.chosen).map(|((var, _, _, all), i)| format!("{var}={}\n", all[i].0));
+        choices.chain(LEVELS.iter().zip(self.level).map(|(l, v)| format!("{}={v}\n", l.0))).collect()
     }
 }
 
@@ -366,22 +389,30 @@ impl Launcher {
             if on { b.fill(GOLD) } else { b }
         };
         ui.label(RichText::new("Picture").strong().size(19.));
-        note(ui, "The original PS3 picture is the default. Changes take effect the next time you press PLAY.");
+        note(ui, "Changes take effect the next time you press PLAY. Drag or maximize the game's window to see a higher resolution.");
+        note(ui, "If the game slows down, choose a lower one. One larger than the window makes edges smoother.");
         if busy { ui.label(RichText::new("The game keeps its picture until you start it again.").color(GOLD)); }
-        for (i, (_, name, hint, all)) in PICTURE.iter().enumerate() {
-            ui.add_space(6.);
-            ui.horizontal(|ui| { ui.label(RichText::new(*name).strong()); note(ui, hint); });
-            ui.horizontal(|ui| {
-                for (n, (_, choice)) in all.iter().enumerate() {
-                    if ui.add(mark(self.picture.chosen[i] == n, choice)).clicked() { self.picture.chosen[i] = n; }
+        ui.spacing_mut().scroll = egui::style::ScrollStyle::solid();
+        egui::ScrollArea::vertical().max_height((ui.available_height() - 62.).max(60.)).auto_shrink([false, true]).show(ui, |ui| {
+            egui::Grid::new("picture").num_columns(3).spacing([12., 5.]).show(ui, |ui| {
+                for (i, (_, name, hint, all)) in PICTURE.iter().enumerate() {
+                    ui.label(RichText::new(*name).strong());
+                    ui.horizontal(|ui| {
+                        for (n, (_, choice)) in all.iter().enumerate() {
+                            if ui.add(mark(self.picture.chosen[i] == n, choice)).clicked() { self.picture.chosen[i] = n; }
+                        }
+                    });
+                    note(ui, hint);
+                    ui.end_row();
+                }
+                for (i, (_, name, hint, lo, hi, _)) in LEVELS.iter().enumerate() {
+                    ui.label(RichText::new(*name).strong());
+                    ui.add(egui::Slider::new(&mut self.picture.level[i], *lo..=*hi));
+                    note(ui, hint);
+                    ui.end_row();
                 }
             });
-        }
-        ui.add_space(6.);
-        ui.horizontal(|ui| { ui.label(RichText::new("Sharpening").strong()); note(ui, "0 is off, and the original"); });
-        ui.add(egui::Slider::new(&mut self.picture.sharpen, 0..=100));
-        ui.add_space(6.);
-        note(ui, "Higher resolutions need a faster graphics card. If the game slows down, choose a lower one. Drag or maximize the game's window to see the extra detail.");
+        });
         ui.add_space(6.);
         ui.horizontal(|ui| {
             if ui.button("Back").clicked() { self.picture_open = false; }
@@ -559,10 +590,16 @@ mod tests {
 
     #[test]
     fn picture_options() {
+        // A file of the release that had four options.
         let p = Picture::read("RSX_SCALE=1440p\r\nRSX_AA=smaa\nRSX_ANISO=16\nRSX_SHARPEN=30\n");
-        assert_eq!(p, Picture { chosen: [2, 2, 1], sharpen: 30 });
+        assert_eq!(p, Picture { chosen: [2, 0, 2, 1, 0, 0], level: [30, 0, 100, 100, 100, 100, 100, 100, 200] });
+        assert!(Picture::read(&p.text()) == p);
+        let p = Picture::read("RSX_UPSCALE=fsr\nRSX_SHADOWS=4\nRSX_HDR=on\nRSX_BLOOM=0\nRSX_CONTRAST=900\nRSX_HDR_WHITE=1\n");
+        assert_eq!(p, Picture { chosen: [0, 1, 0, 0, 2, 1], level: [0, 0, 0, 100, 100, 100, 150, 100, 80] });
         assert!(Picture::read(&p.text()) == p);
         assert!(Picture::read("RSX_SCALE=9000p\nRSX_SHARPEN=lots\nPATH=x\n") == Picture::default());
-        assert_eq!(Picture::default().text(), "RSX_SCALE=1\nRSX_AA=off\nRSX_ANISO=1\nRSX_SHARPEN=0\n");
+        assert_eq!(Picture::default().text(), "RSX_SCALE=1\nRSX_UPSCALE=cubic\nRSX_AA=off\nRSX_ANISO=1\nRSX_SHADOWS=1\nRSX_HDR=off\n\
+            RSX_SHARPEN=0\nRSX_AO=0\nRSX_BLOOM=100\nRSX_GLARE=100\nRSX_DOF=100\nRSX_BRIGHTNESS=100\nRSX_CONTRAST=100\n\
+            RSX_SATURATION=100\nRSX_HDR_WHITE=200\n");
     }
 }

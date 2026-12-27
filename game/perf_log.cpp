@@ -243,7 +243,8 @@ IDXGIAdapter3* put_computer()
     put("settings:");
     for (const char* n : { "GCM_SEMA_ACQUIRE", "GCM_FLIP_VSYNC", "GCM_FLIP_AT", "D3D12_VSYNC", "GPU_OVERLAP", "RSX_LIVE_DRAW", "MESH_CACHE", "SHADER_READ_AHEAD",
                            "AUDIO_HOLD", "NCAA_CUTSCENE_FPS", "NCAA_SPU_IDLE", "PS3_MUTE", "PS3_NO_AUDIO", "PS3_VERBOSE",
-                           "RSX_SCALE", "RSX_ANISO", "RSX_AA", "RSX_SHARPEN" })
+                           "RSX_SCALE", "RSX_UPSCALE", "RSX_AA", "RSX_ANISO", "RSX_SHARPEN", "RSX_SHADOWS", "RSX_AO", "RSX_BLOOM", "RSX_GLARE",
+                           "RSX_DOF", "RSX_BRIGHTNESS", "RSX_CONTRAST", "RSX_SATURATION", "RSX_HDR", "RSX_HDR_WHITE", "RSX_HDR_PEAK" })
         if (const char* e = getenv(n)) if (strlen(e) <= 6 && !strpbrk(e, "/\\:")) put(" %s=%s", n, e);
     put("\r\ntimes in ms per frame. render: graphics thread, with gpuwait and present in it. hold: the game's own frame limit. gpu: graphics card.\r\nclock: a value for each second, the card's MHz.\r\n\r\n");
     return a;

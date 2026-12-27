@@ -397,3 +397,36 @@ A draw that samples the surface it renders to gets a copy of it (`rt_feedback_co
 also when the pixel program does not sample that unit. NCAA 14 leaves its 1280x720 scene set on about 490 draws for the first 20 frames of a play:
 490 copies of the whole surface, 7 ms of GPU time at 720p and 50 to 70 ms at 2160p. `dr_sampled_units` gives the units the program samples (already
 known from `fp_scan`). Other units get an empty view and no copy, and no reduced copy either (`rt_low`). Upstream candidate: yes.
+
+## Colour, FSR 1, shadow size, effect strength, ambient occlusion and HDR (patch 0085)
+
+More picture options in the files of 0083. What they do for a player is in [picture-options.md](picture-options.md). With no variable set, the
+renderer takes the paths it took before.
+
+- `RSX_BRIGHTNESS`, `RSX_CONTRAST`, `RSX_SATURATION`, `RSX_UPSCALE=fsr`: in the pass that filters the picture into the swap chain. FSR 1 is written
+  after AMD's `ffx_fsr1.h` (MIT, [licence](licenses/FSR1.txt)).
+- `RSX_SHADOWS`: a host texture 2 or 4 times as large for a shadow map. That is a square of 512 to 2048 that only depth is drawn into, or one of
+  colour whose side is not a power of two (NCAA 14 draws the players' shadows on the field into 640x640).
+- `RSX_GLARE`, `RSX_AO`: just before the pass that applies the tone curve. It is known by its shape: three vertices into an RGBA8 surface of the
+  display's size, sampling a 16-bit float surface of that size. Its other inputs are the depth, one texel of exposure and the flares.
+- `RSX_BLOOM`: after a full-screen pass between two surfaces of an eighth of the display's size. `RSX_DOF`: after one that samples the picture at
+  its full size, a half and a quarter; the full one is mixed back in.
+- `RSX_AO`: the projection is searched for in the vertex constants of the scene's first draws (`rsx_enhance_projection`), as four columns.
+  14 samples a pixel and two blur passes that stop at depth edges. It is multiplied onto the scene's colours only: the title keeps a mask in alpha.
+- `RSX_HDR`: a 16-bit float swap chain (scRGB) when the window's display is in HDR, checked again when DXGI says that something changed or the
+  window is on another display. The scene is asked how much brighter each pixel would be without the tone curve's shoulder and without the
+  cut-off at white under flares and glow. That is kept beside the picture. The HUD's draws add up their cover in the surface's alpha, so at the end
+  the extra light stays under the HUD, which is shown at `RSX_HDR_WHITE` nits.
+
+**The rules above are NCAA 14's frame.** Another title may need its own. The tone curve in `film()` is that of NCAA 14's shader.
+Tools: `RSX_HDR=force` (HDR output on any display), `RSX_HDR_DUMP=1` (saved pictures hold the HDR range, the peak at 255).
+Test: `test_enhance.c`. Upstream candidate: the output passes and shadow sizes; the rest with rules per title.
+
+## Depth read right after the pass that wrote it (patch 0086)
+
+A draw that samples a depth surface as colour reads a colour copy of it (`ds_convert`), made again when the depth has changed. It was not made
+again when the previous pass had the same surface bound, because most draws only have it left on a unit. NCAA 14's focus blur runs right after the
+scene, on the same depth surface: it read a copy made after an earlier clear, took everything for far away and blurred the player in focus too.
+The copy is now made for a draw that does sample it (`dr_sampled_units`). Seen in a cutscene before the kickoff at the original settings.
+Of 68 recorded frames, 46 stay byte-identical, one gets its focus back and in 21 single edge pixels change. GPU cost: 0.01 ms.
+Upstream candidate: yes.
