@@ -253,7 +253,7 @@ typedef struct {
     u32                   s4;          /* RSX_SCALE: the host texture is s4 / 4 times w x h */
 } OffDS;
 #define MAX_OFF_DS   12
-#define OFF_DS_USED  (s_gfx.s4 == 4u ? 6 : MAX_OFF_DS)   /* enlarged and other passes on one offset have a surface each */
+#define OFF_DS_USED  (s_gfx.s4 == 4u && s_gfx.shadow4 == 4u ? 6 : MAX_OFF_DS)   /* enlarged and other passes on one offset have a surface each */
 #define RT_SRV_BASE  5   /* SRV heap slots 5..164 hold offscreen-RT SRVs */
 #define DS_SRV_BASE  (RT_SRV_BASE + MAX_OFF_RTS + 1)  /* then depth + stencil SRVs (2 per OffDS) */
 /* Per-draw SRV windows: each VP draw gets 16 consecutive descriptors (t0-t15)
@@ -500,7 +500,7 @@ typedef struct {
 
 static D3D12State s_d3d;
 /* Picture options (rsx_enhance.h; the passes are in rsx_d3d12_enhance.h). */
-static rsx_enhance s_gfx = { 4 };
+static rsx_enhance s_gfx = { .s4 = 4, .shadow4 = 4, .bloom = 1, .glare = 1, .dof = 1, .brightness = 1, .contrast = 1, .saturation = 1 };
 static volatile LONG s_window_size;     /* the window's inside, width << 16 | height: set by its messages */
 static void gx_window_size(u32* w, u32* h);
 static int  gx_out_begin(DXGI_SWAP_CHAIN_DESC1* sc);
@@ -3344,7 +3344,7 @@ static int fp_wpos_to_guest(char* hlsl, u32 cap)
 {
     static const char* const entries[] = { "main(PSInput input) : SV_TARGET {\n", "main(PSInput input) {\n" };
     static const char line[] = "    input.position.xy *= _rsx_b1_head[4].w;\n";
-    if (s_gfx.s4 == 4u || !strstr(hlsl, "_rsx_wpos(input.position)")) return 0;
+    if (!gx_scaled() || !strstr(hlsl, "_rsx_wpos(input.position)")) return 0;
     char* body = NULL;
     for (int i = 0; i < 2 && !body; i++) { char* at = strstr(hlsl, entries[i]); if (at) body = at + strlen(entries[i]); }
     const size_t len = strlen(hlsl), n = sizeof line - 1;
@@ -4930,7 +4930,7 @@ static void vp_record_cb(u32 slot, int vs_idx, const D3D12DrawRecord* dr)
         } else {
             ts[16] = 0.0f; ts[17] = 0.0f; ts[18] = 7.0f; ts[19] = 0.0f;
         }
-        if (dr && s_gfx.s4 != 4u) ts[19] = 4.0f / (float)dr_scale(dr);     /* fp_wpos_to_guest */
+        if (dr && gx_scaled()) ts[19] = 4.0f / (float)dr_scale(dr);     /* fp_wpos_to_guest */
 
         /* fp_k[]: the program's inline fragment constants, re-read from the
          * guest ucode every draw. The decompiler emits fp_k[i] lookups instead
@@ -5392,7 +5392,7 @@ static int off_rt_get(u32 off, u32 w, u32 h, u32 rsx_fmt)
     D3D12_HEAP_PROPERTIES hp = {0}; hp.Type = D3D12_HEAP_TYPE_DEFAULT;
     D3D12_RESOURCE_DESC td = {0};
     td.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
-    r->s4 = gx_scale_of(w, h);
+    r->s4 = gx_scale_of(w, h, 0);
     td.Width = gx_len(w, r->s4); td.Height = gx_len(h, r->s4); td.DepthOrArraySize = 1; td.MipLevels = 1;
     td.Format = want_fmt; td.SampleDesc.Count = 1;
     td.Layout = D3D12_TEXTURE_LAYOUT_UNKNOWN;
@@ -5836,7 +5836,7 @@ static int off_ds_find(u32 off)
  * first: with RSX_SCALE the first is enlarged and the second is not, and they have a surface each. */
 static int off_ds_find_at(u32 off, u32 s4)
 {
-    if (s_gfx.s4 == 4u) return off_ds_find(off);
+    if (!gx_scaled()) return off_ds_find(off);
     for (int i = 0; off && i < MAX_OFF_DS; i++)
         if (s_d3d.off_ds[i].res && s_d3d.off_ds[i].off == off && s_d3d.off_ds[i].s4 == s4) return i;
     return -1;
@@ -5844,8 +5844,8 @@ static int off_ds_find_at(u32 off, u32 s4)
 /* The depth surface a texture unit reads. */
 static int ds_for_texture(const D3D12DrawRecord* dr, int u)
 {
-    const int i = off_ds_find_at(dr->tex[u].raw, gx_scale_of(dr->tex[u].w, dr->tex[u].h));
-    return i >= 0 || s_gfx.s4 == 4u ? i : off_ds_find(dr->tex[u].raw);
+    const int i = off_ds_find_at(dr->tex[u].raw, gx_scale_of(dr->tex[u].w, dr->tex[u].h, 1));
+    return i >= 0 || !gx_scaled() ? i : off_ds_find(dr->tex[u].raw);
 }
 
 static D3D12_CPU_DESCRIPTOR_HANDLE off_ds_dsv(int i)
@@ -5876,10 +5876,9 @@ static void off_ds_transition(int i, D3D12_RESOURCE_STATES to)
  * lost); a smaller one uses it as it is, so passes of two sizes sharing one
  * depth surface do not recreate it every frame. With the pool full, an entry
  * no pass bound this frame makes way. */
-static int off_ds_get(u32 off, u32 w, u32 h)
+static int off_ds_get(u32 off, u32 w, u32 h, u32 s4)
 {
     if (!off || !w || !h) return off_ds_find(off);
-    const u32 s4 = gx_scale_of(w, h);
     int i = off_ds_find_at(off, s4);
     if (i >= 0) {
         OffDS* z = &s_d3d.off_ds[i];
@@ -6829,7 +6828,7 @@ static void render_frame(void)
                 if (_s >= 0) { s_d3d.off_rt[_s].pitch = dr->rt_pitch[_m + 1]; rt_guest_snap(_s); }
             }
         if (dr->is_vp && dr->zeta_off && (dr->rt_off || dr->no_color))
-            off_ds_get(dr->zeta_off, dr->rt_w, dr->rt_h);
+            off_ds_get(dr->zeta_off, dr->rt_w, dr->rt_h, dr_scale(dr));
         for (int _u = 0; _u < 16; _u++) dr->tex_ds[_u] = dr->tex_chain[_u] = -1;   /* set below for draws */
     }
     for (u32 _d = 0; _d < s_d3d.draw_count && _d < MAX_DRAWS; _d++) {
@@ -7110,6 +7109,8 @@ static void render_frame(void)
         s_fp_ucode_override = NULL;
         if (perf_on()) s_perf_pso += perf_now() - _ps0;
     }
+    int post_slot; const u32 post_at = gx_post_at(&post_slot);
+    if (gx_hud_keys(post_at)) any_pending = 1;
     /* Everything the batch misses is being built by now, on several threads. Wait for it. */
     for (u32 d = 0; any_pending && d < s_d3d.draw_count && d < MAX_DRAWS; d++) {
         D3D12DrawRecord* dr = &s_d3d.draws[d];
@@ -7333,8 +7334,10 @@ static void render_frame(void)
             double _rec0 = perf_on() ? perf_now() : 0.0;
             int seen_small_vp = 0, captured = 0;
             u32 next_blit = 0;
-            int post_slot; const u32 post_at = gx_post_at(&post_slot);
+            const int fx = gx_fx_on();
+            const D3D12DrawRecord* fx_last = NULL; u32 fx_sampled = 0;     /* the draw before this one */
             for (u32 d = 0; d < s_d3d.draw_count && d < MAX_DRAWS; d++) {
+                if (fx_last) { gx_after(fx_last, fx_sampled); fx_last = NULL; }
                 while (next_blit < blit_count && pending_blits[next_blit].at <= d)
                     record_blit(&pending_blits[next_blit++]);
                 const D3D12DrawRecord* dr = &s_d3d.draws[d];
@@ -7355,6 +7358,7 @@ static void render_frame(void)
                     for (int _s = 0; _s < 16; _s++) samp_bound[_s] = -1;
                     force_rebind = 1;
                 }
+                if (fx && !dr->is_clear) { gx_before(dr, sampled); fx_last = dr; fx_sampled = sampled; }
                 if (s_gx.dirty) {           /* a pass of ours ran since the last draw: bind everything again */
                     ID3D12DescriptorHeap* hp2[] = { s_d3d.srv_heap, s_d3d.samp_heap };
                     s_d3d.cmd_list->lpVtbl->SetGraphicsRootSignature(s_d3d.cmd_list, s_d3d.vp_root_sig);
@@ -7757,6 +7761,7 @@ static void render_frame(void)
                             dr->vs_idx, dr->cb_slot, dr->vb_byte_offset / 256,
                             dr->cull, dr->blend, 10); } }
             }
+            if (fx_last) gx_after(fx_last, fx_sampled);
             if (perf_on()) s_perf_gpu += perf_now() - _rec0;   /* reuse: record time */
             while (next_blit < blit_count) record_blit(&pending_blits[next_blit++]);
             /* Leave the backbuffer bound for the dump/present epilogue. */
@@ -8003,15 +8008,17 @@ skip_dump_consider: ;
         if (s_every > 1) s_d3d.dump_skip_left = s_every - 1;
         rdoc_request();
     }
+    ID3D12Resource* saved = NULL;       /* with s_out.on: what the picture is saved from */
     if (s_out.on) {
         /* The display target is ours: snapshot it, filter it into the swap chain's buffer, and save that one. */
         if (!dumping) screen_copy_capture(fi);
         gx_barrier(s_d3d.cmd_list, s_d3d.render_targets[fi], D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
         if (s_present_this_frame || dumping) {
             gp_pass_begin(0xBBu, s_out.w, s_out.h, 0);
-            gx_out_draw(fi, dumping ? D3D12_RESOURCE_STATE_COPY_SOURCE : D3D12_RESOURCE_STATE_PRESENT);
+            saved = gx_out_draw(fi, dumping);
         }
         gx_barrier(s_d3d.cmd_list, s_d3d.render_targets[fi], D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_PRESENT);
+        if (dumping && !saved) dumping = 0;
         if (dumping) barrier.Transition.pResource = s_out.bb[fi];
     }
     if (dumping) {
@@ -8029,14 +8036,14 @@ skip_dump_consider: ;
         dst.PlacedFootprint.Footprint.Height   = s_dump_h;
         dst.PlacedFootprint.Footprint.Depth    = 1;
         dst.PlacedFootprint.Footprint.RowPitch = s_d3d.readback_pitch;
-        src.pResource = s_out.on ? s_out.bb[fi] : s_d3d.render_targets[fi];
+        src.pResource = s_out.on ? saved : s_d3d.render_targets[fi];
         src.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
         src.SubresourceIndex = 0;
         s_d3d.cmd_list->lpVtbl->CopyTextureRegion(s_d3d.cmd_list, &dst, 0, 0, 0, &src, NULL);
 
         barrier.Transition.StateBefore = D3D12_RESOURCE_STATE_COPY_SOURCE;
         barrier.Transition.StateAfter  = D3D12_RESOURCE_STATE_PRESENT;
-        s_d3d.cmd_list->lpVtbl->ResourceBarrier(s_d3d.cmd_list, 1, &barrier);
+        if (!s_out.on || saved == s_out.bb[fi]) s_d3d.cmd_list->lpVtbl->ResourceBarrier(s_d3d.cmd_list, 1, &barrier);
     } else if (!s_out.on) {
         /* End-of-frame fallback snapshot: used when the frame never contained a
          * reduced-viewport pass to capture mid-frame. */
@@ -11334,6 +11341,7 @@ static void d3d12_set_depth_stencil(void* ud, const rsx_state* state)
  * -----------------------------------------------------------------------*/
 
 static rsx_backend s_d3d12_backend = {0};
+static const char* gx_setting(const char* name) { return getenv(name); }
 
 /* ---------------------------------------------------------------------------
  * Public API
@@ -11345,8 +11353,7 @@ int rsx_d3d12_backend_init(u32 width, u32 height, const char* title)
     s_d3d.width = width;
     s_d3d.height = height;
     { char bad[160];
-      rsx_enhance_parse(&s_gfx, getenv("RSX_SCALE"), getenv("RSX_ANISO"), getenv("RSX_AA"), getenv("RSX_SHARPEN"),
-                        getenv("RSX_OUTPUT"), bad, sizeof bad);
+      rsx_enhance_parse(&s_gfx, gx_setting, bad, sizeof bad);
       if (bad[0]) fprintf(stderr, "[ENHANCE] not understood, left off:%s\n", bad); }
     s_d3d.hw = width * s_gfx.s4 / 4u; s_d3d.hh = height * s_gfx.s4 / 4u;
     s_d3d.clear_color[0] = 0.0f;

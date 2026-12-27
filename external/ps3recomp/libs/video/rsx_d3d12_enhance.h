@@ -7,23 +7,39 @@
  * Render size. Only surfaces of exactly the display's size are enlarged, with
  * the depth surfaces drawn beside them and the display itself: the scene, the
  * tone-mapped picture and the HUD. Shadow maps, blur chains, exposure and
- * atlases keep the title's size, so they look as they did. Every size kept in
+ * atlases keep the title's size, so they look as they did (shadow maps have
+ * RSX_SHADOWS, a scale of their own). Every size kept in
  * a record or a surface stays the title's; `s4` says how much larger the host
  * texture is. A pass of the title's size that reads an enlarged surface reads
  * its reduced copy (rt_low), which holds what the title would have drawn.
  *
  * Output. The display target is then a texture of its own, and the finished
  * picture is filtered into the swap chain, which follows the window.
+ *
+ * The title's effects. A frame has no names in it, so the passes that make the
+ * glow, the flares and the depth of field are known by their shape: a
+ * full-screen triangle, the size of its target and of the surfaces its shader
+ * samples. The pass that applies the tone curve is the one that samples the
+ * scene in 16-bit float: ambient occlusion goes onto the scene just before it.
  */
 
 #define GX_PARTS   3        /* a part per batch in flight, and one for readbacks, which wait for the GPU */
-#define GX_VIEWS   2048     /* descriptors a part has: two per pass */
-enum { GX_POINT, GX_LINEAR, GX_BOX, GX_CUBIC, GX_FXAA, GX_SMAA_EDGE, GX_SMAA_WEIGHT, GX_SMAA_BLEND, GX_SHARPEN, GX_PROGRAMS };
+#define GX_VIEWS   3072     /* descriptors a part has: three per pass */
+enum { GX_POINT, GX_LINEAR, GX_BOX, GX_CUBIC, GX_FXAA, GX_SMAA_EDGE, GX_SMAA_WEIGHT, GX_SMAA_BLEND, GX_SHARPEN,
+       GX_EASU, GX_RCAS, GX_BLACK, GX_AO, GX_AO_BLUR, GX_AO_APPLY, GX_GAIN, GX_GLOW, GX_EXTRA, GX_HDR,
+       GX_OUT_POINT, GX_OUT_BOX, GX_OUT_CUBIC, GX_OUT_RCAS,     /* the same passes with FINISH defined */
+       GX_PROGRAMS };
+static const char* const s_gx_entry[GX_PROGRAMS] = {
+    "point_ps", "linear_ps", "box_ps", "cubic_ps", "fxaa_ps", "smaa_edge_ps", "smaa_weight_ps", "smaa_blend_ps", "sharpen_ps",
+    "easu_ps", "rcas_ps", "black_ps", "ao_ps", "ao_blur_ps", "ao_apply_ps", "gain_ps", "glow_ps", "extra_ps", "hdr_ps",
+    "point_ps", "box_ps", "cubic_ps", "rcas_ps" };
+/* How a pass meets what its target holds. */
+enum { GX_SET, GX_MIX /* colours only: the pass at `mix`, the target at 1 - mix */, GX_TIMES /* colours only */, GX_ALPHA /* alpha only */ };
 static struct {
     int state;                          /* 0 = not made yet, 1 = ready, -1 = failed */
     ID3D12RootSignature* rs;
     ID3DBlob *vs, *ps[GX_PROGRAMS];
-    struct { int prog; DXGI_FORMAT fmt; ID3D12PipelineState* pso; } pso[24]; int psos;
+    struct { int prog, blend; DXGI_FORMAT fmt; ID3D12PipelineState* pso; } pso[64]; int psos;
     ID3D12DescriptorHeap* views;        /* shader-visible */
     ID3D12DescriptorHeap* rtvs;         /* one per OffRT (its reduced copy), then the GX_TEX ones */
     u32 part, used[GX_PARTS], rtv_inc;
@@ -31,26 +47,43 @@ static struct {
 } s_gx;
 
 /* Textures of our own. */
-enum { GX_TEX_POST, GX_TEX_EDGES, GX_TEX_WEIGHTS, GX_TEX_GUEST, GX_TEXES };
-static struct { ID3D12Resource* res; u32 w, h; D3D12_RESOURCE_STATES st; } s_gxt[GX_TEXES];
+enum { GX_TEX_POST, GX_TEX_EDGES, GX_TEX_WEIGHTS, GX_TEX_GUEST, GX_TEX_UP, GX_TEX_AO, GX_TEX_AO2, GX_TEX_GAIN, GX_TEX_GAIN2, GX_TEX_EXTRA,
+       GX_TEX_HDR, GX_TEX_SHOT, GX_TEXES };
+static struct { ID3D12Resource* res; u32 w, h; DXGI_FORMAT fmt; D3D12_RESOURCE_STATES st; } s_gxt[GX_TEXES];
+
+/* The window's side (see gx_out_begin). */
+static struct {
+    int on;                             /* the display target is a texture of ours */
+    int hdr;                            /* the swap chain is in HDR now */
+    float peak;                         /* nits, with hdr */
+    IDXGIFactory1* factory; HMONITOR monitor;       /* what hdr was decided on */
+    ID3D12Resource* bb[FRAME_COUNT];    /* the swap chain's buffers */
+    u32 w, h, flags;
+} s_out;
 
 static u32 gx_len(u32 v, u32 s4) { return v * s4 / 4u; }
 static u32 rt_hw(const OffRT* r) { return gx_len(r->w, r->s4); }
 static u32 rt_hh(const OffRT* r) { return gx_len(r->h, r->s4); }
-/* How much larger a surface of this size is made. */
-static u32 gx_scale_of(u32 w, u32 h)
+static int gx_shown_size(u32 w, u32 h) { return w == s_d3d.width && h == s_d3d.height; }
+/* How much larger a surface of this size is made: one of the display's size by RSX_SCALE, a shadow map by RSX_SHADOWS.
+ * A shadow map is a large square that only depth is drawn into, or one of colour (NCAA 14 draws the players' shadows
+ * on the field into 640x640) whose side is not a power of two: those hold textures the title makes. */
+static u32 gx_scale_of(u32 w, u32 h, int depth_only)
 {
-    return (!w || w == s_d3d.width) && (!h || h == s_d3d.height) ? s_gfx.s4 : 4u;
+    if ((!w || w == s_d3d.width) && (!h || h == s_d3d.height)) return s_gfx.s4;
+    return w == h && w >= 512u && w <= 2048u && (depth_only || (w & (w - 1u))) ? s_gfx.shadow4 : 4u;
 }
+static int gx_scaled(void) { return s_gfx.s4 != 4u || s_gfx.shadow4 != 4u; }
 static u32 dr_scale(const D3D12DrawRecord* dr)
 {
-    return !dr->rt_off && !dr->no_color ? s_gfx.s4 : gx_scale_of(dr->rt_w, dr->rt_h);
+    return !dr->rt_off && !dr->no_color ? s_gfx.s4 : gx_scale_of(dr->rt_w, dr->rt_h, dr->no_color);
 }
-/* A pass of the title's size reads reduced copies, but not of depth: that is packed into the colour bytes, cannot be
- * averaged, and is read one texel at a time. */
+/* A pass of the title's size reads reduced copies, but not of shadow maps, and not of depth: that is packed into the
+ * colour bytes, cannot be averaged, and is read one texel at a time. */
 static int dr_reads_low(const D3D12DrawRecord* dr, int u)
 {
-    return s_gfx.s4 != 4u && dr->tex_ds[u] < 0 && dr_scale(dr) == 4u;
+    const OffRT* r = &s_d3d.off_rt[dr->tex_rt[u]];
+    return s_gfx.s4 != 4u && dr->tex_ds[u] < 0 && dr_scale(dr) == 4u && gx_shown_size(r->w, r->h);
 }
 
 static void gx_barrier(ID3D12GraphicsCommandList* cl, ID3D12Resource* res, D3D12_RESOURCE_STATES from, D3D12_RESOURCE_STATES to)
@@ -92,11 +125,11 @@ static D3D12_CPU_DESCRIPTOR_HANDLE gx_rtv(u32 i)
 /* One of our own textures at this size, in the state asked for. */
 static ID3D12Resource* gx_tex(ID3D12GraphicsCommandList* cl, int i, u32 w, u32 h, DXGI_FORMAT fmt, D3D12_RESOURCE_STATES st)
 {
-    if (!s_gxt[i].res || s_gxt[i].w != w || s_gxt[i].h != h) {
+    if (!s_gxt[i].res || s_gxt[i].w != w || s_gxt[i].h != h || s_gxt[i].fmt != fmt) {
         res_retire(s_gxt[i].res);
         s_gxt[i].res = gx_texture(w, h, fmt, st, NULL);
         if (!s_gxt[i].res) return NULL;
-        s_gxt[i].w = w; s_gxt[i].h = h; s_gxt[i].st = st;
+        s_gxt[i].w = w; s_gxt[i].h = h; s_gxt[i].fmt = fmt; s_gxt[i].st = st;
         s_d3d.device->lpVtbl->CreateRenderTargetView(s_d3d.device, s_gxt[i].res, NULL, gx_rtv(MAX_OFF_RTS + (u32)i));
     }
     gx_barrier(cl, s_gxt[i].res, s_gxt[i].st, st);
@@ -104,26 +137,35 @@ static ID3D12Resource* gx_tex(ID3D12GraphicsCommandList* cl, int i, u32 w, u32 h
     return s_gxt[i].res;
 }
 
+static int gx_compile(int i)           /* a program, or -1 = the vertex shader */
+{
+    static const D3D_SHADER_MACRO finish[2] = { { "FINISH", "1" }, { NULL, NULL } };
+    ID3DBlob *err = NULL, **out = i < 0 ? &s_gx.vs : &s_gx.ps[i];
+    if (*out) return 1;
+    if (FAILED(D3DCompile(rsx_enhance_hlsl, sizeof rsx_enhance_hlsl - 1, "rsx_enhance", i >= GX_OUT_POINT ? finish : NULL, NULL,
+                          i < 0 ? "vs" : s_gx_entry[i], i < 0 ? "vs_5_0" : "ps_5_0", 0, 0, out, &err))) {
+        fprintf(stderr, "[ENHANCE] shader %s: %s\n", i < 0 ? "vs" : s_gx_entry[i], err ? (const char*)err->lpVtbl->GetBufferPointer(err) : "?");
+        *out = NULL;
+    }
+    if (err) err->lpVtbl->Release(err);
+    return *out != NULL;
+}
+
 static int gx_init(void)
 {
     if (s_gx.state) return s_gx.state > 0;
     s_gx.state = -1;
-    static const char* const entry[GX_PROGRAMS] = { "point_ps", "linear_ps", "box_ps", "cubic_ps", "fxaa_ps",
-                                                    "smaa_edge_ps", "smaa_weight_ps", "smaa_blend_ps", "sharpen_ps" };
-    for (int i = -1; i < GX_PROGRAMS; i++) {
-        ID3DBlob* err = NULL;
-        if (FAILED(D3DCompile(rsx_enhance_hlsl, sizeof rsx_enhance_hlsl - 1, "rsx_enhance", NULL, NULL, i < 0 ? "vs" : entry[i],
-                              i < 0 ? "vs_5_0" : "ps_5_0", 0, 0, i < 0 ? &s_gx.vs : &s_gx.ps[i], &err))) {
-            fprintf(stderr, "[ENHANCE] shader %s: %s\n", i < 0 ? "vs" : entry[i], err ? (const char*)err->lpVtbl->GetBufferPointer(err) : "?");
-            return 0;
-        }
-        if (err) err->lpVtbl->Release(err);
-    }
+    /* What the settings may use, so that nothing is compiled during a game. */
+    const int ao = s_gfx.ao > 0, fade = s_gfx.bloom < 1 || s_gfx.glare < 1 || s_gfx.dof < 1, end = s_gfx.hdr || rsx_enhance_grades(&s_gfx);
+    const int want[GX_PROGRAMS] = { 1, 1, 1, 1, s_gfx.aa == RSX_AA_FXAA, s_gfx.aa == RSX_AA_SMAA, s_gfx.aa == RSX_AA_SMAA,
+        s_gfx.aa == RSX_AA_SMAA, s_gfx.sharpen > 0, s_gfx.fsr, s_gfx.fsr, fade || s_gfx.hdr, ao, ao, ao, s_gfx.hdr, s_gfx.hdr, s_gfx.hdr, s_gfx.hdr,
+        end, end, end, end && s_gfx.fsr };
+    for (int i = -1; i < GX_PROGRAMS; i++) if ((i < 0 || want[i]) && !gx_compile(i)) return 0;
     D3D12_DESCRIPTOR_RANGE rg = {0};
-    rg.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV; rg.NumDescriptors = 2;
+    rg.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV; rg.NumDescriptors = 3;
     D3D12_ROOT_PARAMETER rp[2] = {0};
     rp[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
-    rp[0].Constants.Num32BitValues = 12;
+    rp[0].Constants.Num32BitValues = 20;
     rp[0].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
     rp[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
     rp[1].DescriptorTable.NumDescriptorRanges = 1; rp[1].DescriptorTable.pDescriptorRanges = &rg;
@@ -155,10 +197,11 @@ static int gx_init(void)
     return 1;
 }
 
-static ID3D12PipelineState* gx_pso(int prog, DXGI_FORMAT fmt)
+static ID3D12PipelineState* gx_pso(int prog, DXGI_FORMAT fmt, int blend)
 {
-    for (int i = 0; i < s_gx.psos; i++) if (s_gx.pso[i].prog == prog && s_gx.pso[i].fmt == fmt) return s_gx.pso[i].pso;
-    if (s_gx.psos == (int)(sizeof s_gx.pso / sizeof s_gx.pso[0])) return NULL;
+    for (int i = 0; i < s_gx.psos; i++)
+        if (s_gx.pso[i].prog == prog && s_gx.pso[i].fmt == fmt && s_gx.pso[i].blend == blend) return s_gx.pso[i].pso;
+    if (s_gx.psos == (int)(sizeof s_gx.pso / sizeof s_gx.pso[0]) || !gx_compile(prog)) return NULL;
     D3D12_GRAPHICS_PIPELINE_STATE_DESC pd = {0};
     pd.pRootSignature = s_gx.rs;
     pd.VS.pShaderBytecode = s_gx.vs->lpVtbl->GetBufferPointer(s_gx.vs);
@@ -168,49 +211,74 @@ static ID3D12PipelineState* gx_pso(int prog, DXGI_FORMAT fmt)
     pd.RasterizerState.FillMode = D3D12_FILL_MODE_SOLID;
     pd.RasterizerState.CullMode = D3D12_CULL_MODE_NONE;
     pd.RasterizerState.DepthClipEnable = TRUE;
-    pd.BlendState.RenderTarget[0].RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_ALL;
+    D3D12_RENDER_TARGET_BLEND_DESC* bd = &pd.BlendState.RenderTarget[0];
+    bd->RenderTargetWriteMask = blend == GX_SET ? D3D12_COLOR_WRITE_ENABLE_ALL : blend == GX_ALPHA ? D3D12_COLOR_WRITE_ENABLE_ALPHA :
+                                D3D12_COLOR_WRITE_ENABLE_RED | D3D12_COLOR_WRITE_ENABLE_GREEN | D3D12_COLOR_WRITE_ENABLE_BLUE;
+    if (blend == GX_MIX || blend == GX_TIMES) {
+        bd->BlendEnable = TRUE;
+        bd->SrcBlend  = blend == GX_MIX ? D3D12_BLEND_BLEND_FACTOR : D3D12_BLEND_ZERO;
+        bd->DestBlend = blend == GX_MIX ? D3D12_BLEND_INV_BLEND_FACTOR : D3D12_BLEND_SRC_COLOR;
+        bd->BlendOp = bd->BlendOpAlpha = D3D12_BLEND_OP_ADD;
+        bd->SrcBlendAlpha = D3D12_BLEND_ZERO; bd->DestBlendAlpha = D3D12_BLEND_ONE;
+    }
     pd.SampleMask = UINT_MAX;
     pd.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
     pd.NumRenderTargets = 1; pd.RTVFormats[0] = fmt; pd.SampleDesc.Count = 1;
     ID3D12PipelineState* p = NULL;
     if (FAILED(s_d3d.device->lpVtbl->CreateGraphicsPipelineState(s_d3d.device, &pd, &IID_ID3D12PipelineState, (void**)&p))) p = NULL;
     if (!p) fprintf(stderr, "[ENHANCE] no pipeline for pass %d, format %d\n", prog, (int)fmt);
-    s_gx.pso[s_gx.psos].prog = prog; s_gx.pso[s_gx.psos].fmt = fmt; s_gx.pso[s_gx.psos++].pso = p;
+    s_gx.pso[s_gx.psos].prog = prog; s_gx.pso[s_gx.psos].blend = blend; s_gx.pso[s_gx.psos].fmt = fmt; s_gx.pso[s_gx.psos++].pso = p;
     return p;
 }
 
-/* One pass: the rectangle `from` of texture a (texels; NULL = all of it) onto the rectangle `to` of a target.
- * a and b must be readable by a pixel shader, the target writable. */
-static int gx_pass(ID3D12GraphicsCommandList* cl, int prog, D3D12_CPU_DESCRIPTOR_HANDLE target, DXGI_FORMAT fmt, D3D12_RECT to,
-                   ID3D12Resource* a, const D3D12_RECT* from, ID3D12Resource* b, float number)
+typedef struct {
+    ID3D12Resource *a, *b;              /* t0, t1: readable by a pixel shader */
+    const D3D12_RECT* from;             /* the part of a that is read, in texels; NULL = all of it */
+    float number;                       /* c2.z */
+    float more[8];                      /* c3, c4 */
+    int blend; float mix;               /* GX_SET ... */
+    ID3D12Resource* c;                  /* t2 */
+} gx_input;
+
+/* The view of a resource a pass samples. Of a depth surface: its depth. */
+static void gx_view(ID3D12Resource* res, DXGI_FORMAT other, D3D12_CPU_DESCRIPTOR_HANDLE at)
 {
-    if (!gx_init() || !a) return 0;
-    if (s_gx.used[s_gx.part] + 2 > GX_VIEWS) {
-        static int n = 0; if (PS3_LOG_FIRST(n, 4)) fprintf(stderr, "[ENHANCE] more than %d passes in a batch: one is left out\n", GX_VIEWS / 2);
+    D3D12_SHADER_RESOURCE_VIEW_DESC sv = {0};
+    D3D12_RESOURCE_DESC rd;
+    if (res) { res->lpVtbl->GetDesc(res, &rd); other = rd.Format; }
+    sv.Format = other == DXGI_FORMAT_R24G8_TYPELESS ? DXGI_FORMAT_R24_UNORM_X8_TYPELESS : other;
+    sv.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
+    sv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING; sv.Texture2D.MipLevels = 1;
+    s_d3d.device->lpVtbl->CreateShaderResourceView(s_d3d.device, res, &sv, at);
+}
+
+/* One pass onto the rectangle `to` of a target, which must be writable. */
+static int gx_draw(ID3D12GraphicsCommandList* cl, int prog, D3D12_CPU_DESCRIPTOR_HANDLE target, DXGI_FORMAT fmt, D3D12_RECT to, const gx_input* in)
+{
+    if (!gx_init() || (!in->a && prog != GX_BLACK)) return 0;
+    if (s_gx.used[s_gx.part] + 3 > GX_VIEWS) {
+        static int n = 0; if (PS3_LOG_FIRST(n, 4)) fprintf(stderr, "[ENHANCE] more than %d passes in a batch: one is left out\n", GX_VIEWS / 3);
         return 0;
     }
-    ID3D12PipelineState* pso = gx_pso(prog, fmt);
+    ID3D12PipelineState* pso = gx_pso(prog, fmt, in->blend);
     if (!pso) return 0;
-    const u32 at = s_gx.part * GX_VIEWS + s_gx.used[s_gx.part]; s_gx.used[s_gx.part] += 2;
+    const u32 at = s_gx.part * GX_VIEWS + s_gx.used[s_gx.part]; s_gx.used[s_gx.part] += 3;
     D3D12_CPU_DESCRIPTOR_HANDLE ch; D3D12_GPU_DESCRIPTOR_HANDLE gh;
     s_gx.views->lpVtbl->GetCPUDescriptorHandleForHeapStart(s_gx.views, &ch);
     s_gx.views->lpVtbl->GetGPUDescriptorHandleForHeapStart(s_gx.views, &gh);
     ch.ptr += (SIZE_T)at * s_d3d.srv_inc; gh.ptr += (u64)at * s_d3d.srv_inc;
-    D3D12_RESOURCE_DESC rd; a->lpVtbl->GetDesc(a, &rd);
-    D3D12_SHADER_RESOURCE_VIEW_DESC sv = {0};
-    sv.Format = rd.Format; sv.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
-    sv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING; sv.Texture2D.MipLevels = 1;
-    s_d3d.device->lpVtbl->CreateShaderResourceView(s_d3d.device, a, &sv, ch);
-    ch.ptr += s_d3d.srv_inc;
-    if (b) { D3D12_RESOURCE_DESC bd; b->lpVtbl->GetDesc(b, &bd); sv.Format = bd.Format; }
-    s_d3d.device->lpVtbl->CreateShaderResourceView(s_d3d.device, b, &sv, ch);
+    D3D12_RESOURCE_DESC rd = {0}; rd.Width = rd.Height = 1; rd.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+    if (in->a) in->a->lpVtbl->GetDesc(in->a, &rd);
+    gx_view(in->a, rd.Format, ch); ch.ptr += s_d3d.srv_inc;
+    gx_view(in->b, rd.Format, ch); ch.ptr += s_d3d.srv_inc;
+    gx_view(in->c, rd.Format, ch);
     const float w = (float)rd.Width, h = (float)rd.Height;
-    const D3D12_RECT all = { 0, 0, (LONG)rd.Width, (LONG)rd.Height };
-    if (!from) from = &all;
-    const float c[12] = { w, h, 1.0f / w, 1.0f / h, (float)from->left, (float)from->top,
-                          (float)(from->right - from->left) / (float)(to.right - to.left),
-                          (float)(from->bottom - from->top) / (float)(to.bottom - to.top),
-                          (float)to.left, (float)to.top, number, 0.0f };
+    const D3D12_RECT all = { 0, 0, (LONG)rd.Width, (LONG)rd.Height }, *from = in->from ? in->from : &all;
+    float c[20] = { w, h, 1.0f / w, 1.0f / h, (float)from->left, (float)from->top,
+                    (float)(from->right - from->left) / (float)(to.right - to.left),
+                    (float)(from->bottom - from->top) / (float)(to.bottom - to.top),
+                    (float)to.left, (float)to.top, in->number, 0.0f };
+    memcpy(c + 12, in->more, sizeof in->more);
     const D3D12_VIEWPORT vp = { (float)to.left, (float)to.top, (float)(to.right - to.left), (float)(to.bottom - to.top), 0.0f, 1.0f };
     cl->lpVtbl->OMSetRenderTargets(cl, 1, &target, FALSE, NULL);
     cl->lpVtbl->RSSetViewports(cl, 1, &vp);
@@ -218,12 +286,22 @@ static int gx_pass(ID3D12GraphicsCommandList* cl, int prog, D3D12_CPU_DESCRIPTOR
     cl->lpVtbl->SetGraphicsRootSignature(cl, s_gx.rs);
     cl->lpVtbl->SetPipelineState(cl, pso);
     cl->lpVtbl->SetDescriptorHeaps(cl, 1, &s_gx.views);
-    cl->lpVtbl->SetGraphicsRoot32BitConstants(cl, 0, 12, c, 0);
+    cl->lpVtbl->SetGraphicsRoot32BitConstants(cl, 0, 20, c, 0);
     cl->lpVtbl->SetGraphicsRootDescriptorTable(cl, 1, gh);
     cl->lpVtbl->IASetPrimitiveTopology(cl, D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    const float mix[4] = { in->mix, in->mix, in->mix, in->mix }, one[4] = { 1, 1, 1, 1 };
+    if (in->blend == GX_MIX) cl->lpVtbl->OMSetBlendFactor(cl, mix);
     cl->lpVtbl->DrawInstanced(cl, 3, 1, 0, 0);
+    if (in->blend == GX_MIX) cl->lpVtbl->OMSetBlendFactor(cl, one);      /* what a command list starts with */
     s_gx.dirty = 1;
     return 1;
+}
+/* The usual one: a (the part `from`), b and a number, over what was there. */
+static int gx_pass(ID3D12GraphicsCommandList* cl, int prog, D3D12_CPU_DESCRIPTOR_HANDLE target, DXGI_FORMAT fmt, D3D12_RECT to,
+                   ID3D12Resource* a, const D3D12_RECT* from, ID3D12Resource* b, float number)
+{
+    const gx_input in = { a, b, from, number };
+    return gx_draw(cl, prog, target, fmt, to, &in);
 }
 
 static D3D12_RECT gx_rect(u32 x, u32 y, u32 w, u32 h)
@@ -264,6 +342,181 @@ static void rt_low_refresh(ID3D12GraphicsCommandList* cl, int slot)
 }
 
 /* ---------------------------------------------------------------------------
+ * The title's effects, ambient occlusion, and what HDR needs of the scene
+ * -----------------------------------------------------------------------*/
+static struct {
+    u64 done[MAX_OFF_RTS];              /* a surface's place in the write order after we changed it: not twice */
+    float lens[4]; int has_lens;        /* the scene's projection (rsx_enhance_projection) */
+    int lens_at, looked, tried;         /* the constant it was found at; this scene's is known; draws searched */
+    int gain, extra;                    /* the texture that holds this frame's gain (0 = none); GX_TEX_EXTRA is this frame's */
+} s_fx;
+static void off_ds_transition(int i, D3D12_RESOURCE_STATES to);
+static int gx_fx_on(void) { return s_gfx.bloom < 1 || s_gfx.glare < 1 || s_gfx.dof < 1 || s_gfx.ao > 0 || s_out.hdr; }
+
+/* Keep this much of what a surface holds. */
+static void gx_fade(int slot, float keep, const char* what)
+{
+    OffRT* r = &s_d3d.off_rt[slot];
+    if (s_fx.done[slot] == s_rt_wseq[slot]) return;
+    { static int n = 0; if (PS3_LOG_FIRST(n, 6)) fprintf(stderr, "[ENHANCE] %s: 0x%08X %ux%u\n", what, r->off, r->w, r->h); }
+    const D3D12_RESOURCE_STATES was = r->st;
+    off_rt_transition(slot, D3D12_RESOURCE_STATE_RENDER_TARGET);
+    const gx_input in = { .blend = GX_MIX, .mix = 1.0f - keep };
+    gx_draw(s_d3d.cmd_list, GX_BLACK, off_rt_rtv(slot), (DXGI_FORMAT)r->dxgi, gx_rect(0, 0, rt_hw(r), rt_hh(r)), &in);
+    off_rt_transition(slot, was);
+    rt_note_write(slot); s_fx.done[slot] = s_rt_wseq[slot];
+}
+
+/* The scene's projection, from the vertex constants of its first draws that write depth. They are read out of an upload
+ * buffer, which is slow: at the place found last time, then a few full searches at most. */
+static void gx_look(const D3D12DrawRecord* dr, const OffRT* target)
+{
+    if (s_fx.looked || !target || target->dxgi != (u32)DXGI_FORMAT_R16G16B16A16_FLOAT || !gx_shown_size(target->w, target->h) ||
+        dr->vertex_count <= 6 || (dr->zs_key & 3u) != 3u || !s_d3d.vp_cb_mapped) return;
+    const float* c = (const float*)((const char*)s_d3d.vp_cb_mapped + ((u64)s_d3d.vp_parity * MAX_DRAWS + dr->cb_slot) * VP_CB_STRIDE);
+    float m[RSX_MAX_VERTEX_CONSTANTS * 4], p[4];
+    if (s_fx.has_lens) {
+        memcpy(m, c + s_fx.lens_at * 4, 16 * sizeof(float));
+        if (rsx_enhance_projection(m, p)) { memcpy(s_fx.lens, p, sizeof p); s_fx.looked = 1; return; }
+    }
+    if (s_fx.tried >= 6) return;
+    s_fx.tried++;
+    memcpy(m, c, sizeof m);
+    for (int i = 0, best = 0; i + 4 <= RSX_MAX_VERTEX_CONSTANTS && best < 2; i++) {
+        const int is = rsx_enhance_projection(m + i * 4, p);
+        if (is <= best) continue;
+        memcpy(s_fx.lens, p, sizeof p); s_fx.lens_at = i; s_fx.has_lens = s_fx.looked = 1; best = is;
+    }
+    { static int n = 0; if (s_fx.looked && PS3_LOG_FIRST(n, 2))
+        fprintf(stderr, "[ENHANCE] projection at c[%d]: %.6f %.6f, lens %.4f %.4f\n", s_fx.lens_at, (double)s_fx.lens[0],
+                (double)s_fx.lens[1], (double)s_fx.lens[2], (double)s_fx.lens[3]); }
+}
+
+#define GX_AO_RADIUS 0.9f       /* in the title's units, which are yards */
+static void gx_ao(int slot, int ds)
+{
+    OffRT* r = &s_d3d.off_rt[slot]; OffDS* z = &s_d3d.off_ds[ds];
+    ID3D12GraphicsCommandList* cl = s_d3d.cmd_list;
+    const D3D12_RESOURCE_STATES RT = D3D12_RESOURCE_STATE_RENDER_TARGET, SRV = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+    const DXGI_FORMAT fmt = DXGI_FORMAT_R8_UNORM;
+    if (!s_fx.has_lens || z->w != r->w || z->h != r->h || z->s4 != r->s4 || s_fx.done[slot] == s_rt_wseq[slot]) return;
+    const u32 w = rt_hw(r), h = rt_hh(r), part = r->s4 >= 8u ? 2u : 1u, aw = (w + part - 1) / part, ah = (h + part - 1) / part;
+    const D3D12_RECT all = gx_rect(0, 0, aw, ah);
+    const D3D12_RESOURCE_STATES was = r->st, zwas = z->st;
+    gx_input in = { z->res, .more = { s_fx.lens[0], s_fx.lens[1], 1.0f / s_fx.lens[2], 1.0f / s_fx.lens[3],
+                                      GX_AO_RADIUS, GX_AO_RADIUS * s_fx.lens[2] * (float)w * 0.5f, s_gfx.ao, (float)part } };
+    off_ds_transition(ds, SRV);
+    if (gx_tex(cl, GX_TEX_AO, aw, ah, fmt, RT) && gx_tex(cl, GX_TEX_AO2, aw, ah, fmt, RT) &&
+        gx_draw(cl, GX_AO, gx_rtv(MAX_OFF_RTS + GX_TEX_AO), fmt, all, &in)) {
+        in.b = z->res;
+        in.a = gx_tex(cl, GX_TEX_AO, aw, ah, fmt, SRV); in.number = 0;
+        gx_draw(cl, GX_AO_BLUR, gx_rtv(MAX_OFF_RTS + GX_TEX_AO2), fmt, all, &in);
+        in.a = gx_tex(cl, GX_TEX_AO2, aw, ah, fmt, SRV); in.number = 1; gx_tex(cl, GX_TEX_AO, aw, ah, fmt, RT);
+        gx_draw(cl, GX_AO_BLUR, gx_rtv(MAX_OFF_RTS + GX_TEX_AO), fmt, all, &in);
+        in.a = gx_tex(cl, GX_TEX_AO, aw, ah, fmt, SRV); in.blend = GX_TIMES;
+        off_rt_transition(slot, RT);        /* colours only: the title keeps a mask of its own in the scene's alpha */
+        gx_draw(cl, GX_AO_APPLY, off_rt_rtv(slot), (DXGI_FORMAT)r->dxgi, gx_rect(0, 0, w, h), &in);
+        off_rt_transition(slot, was);
+        rt_note_write(slot); s_fx.done[slot] = s_rt_wseq[slot];
+    }
+    off_ds_transition(ds, zwas);
+}
+
+/* HDR: how much brighter than the title makes it each pixel should be. First from the scene, at the tone curve. */
+static void gx_gain(int slot, int exposure, int flares)
+{
+    OffRT *r = &s_d3d.off_rt[slot], *e = &s_d3d.off_rt[exposure], *f = flares >= 0 ? &s_d3d.off_rt[flares] : NULL;
+    ID3D12GraphicsCommandList* cl = s_d3d.cmd_list;
+    const u32 w = rt_hw(r), h = rt_hh(r);
+    const D3D12_RESOURCE_STATES SRV = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, was = r->st, ewas = e->st, fwas = f ? f->st : SRV;
+    s_fx.gain = 0;
+    if (!gx_tex(cl, GX_TEX_GAIN, w, h, DXGI_FORMAT_R16_FLOAT, D3D12_RESOURCE_STATE_RENDER_TARGET)) return;
+    off_rt_transition(slot, SRV); off_rt_transition(exposure, SRV); if (f) off_rt_transition(flares, SRV);
+    const gx_input in = { r->res, e->res, .more = { powf(s_out.peak / s_gfx.hdr_white, 1.0f / 1.1f) }, .c = f ? f->res : NULL };
+    if (gx_draw(cl, GX_GAIN, gx_rtv(MAX_OFF_RTS + GX_TEX_GAIN), DXGI_FORMAT_R16_FLOAT, gx_rect(0, 0, w, h), &in)) s_fx.gain = GX_TEX_GAIN;
+    if (f) off_rt_transition(flares, fwas);
+    off_rt_transition(exposure, ewas);
+    off_rt_transition(slot, was);
+}
+/* Then with the glow around lights, just before the title lays it over the picture in `slot`. */
+static void gx_glow(int slot, int glow)
+{
+    OffRT *r = &s_d3d.off_rt[slot], *g = &s_d3d.off_rt[glow];
+    ID3D12GraphicsCommandList* cl = s_d3d.cmd_list;
+    const u32 w = rt_hw(r), h = rt_hh(r);
+    const int from = s_fx.gain, to = from == GX_TEX_GAIN ? GX_TEX_GAIN2 : GX_TEX_GAIN;
+    const D3D12_RESOURCE_STATES SRV = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, was = r->st, gwas = g->st;
+    if (s_gxt[from].w != w || s_gxt[from].h != h || !gx_tex(cl, to, w, h, DXGI_FORMAT_R16_FLOAT, D3D12_RESOURCE_STATE_RENDER_TARGET)) return;
+    off_rt_transition(slot, SRV); off_rt_transition(glow, SRV);
+    const gx_input in = { r->res, gx_tex(cl, from, w, h, DXGI_FORMAT_R16_FLOAT, SRV), .c = g->res };
+    if (gx_draw(cl, GX_GLOW, gx_rtv(MAX_OFF_RTS + to), DXGI_FORMAT_R16_FLOAT, gx_rect(0, 0, w, h), &in)) s_fx.gain = to;
+    off_rt_transition(glow, gwas);
+    off_rt_transition(slot, was);
+}
+
+/* Before a draw: is it the one that applies the tone curve? It samples the scene, its depth, a texel of exposure, and
+ * the surface the flares were drawn into, which is a shadow map earlier in the frame. */
+static void gx_before(const D3D12DrawRecord* dr, u32 sampled)
+{
+    const int t = dr->rt_off && !dr->no_color ? off_rt_find(dr->rt_off) : -1;
+    const OffRT* target = t >= 0 ? &s_d3d.off_rt[t] : NULL;
+    int scene = -1, depth = -1, exposure = -1, flares = -1, glow = -1;
+    if (s_gfx.ao > 0) gx_look(dr, target);
+    if (!target || dr->vertex_count != 3 || target->dxgi != (u32)DXGI_FORMAT_R8G8B8A8_UNORM || !gx_shown_size(target->w, target->h)) return;
+    for (int u = 0; u < 16; u++) {
+        const int i = dr->tex_rt[u];
+        if (i < 0 || !((sampled >> u) & 1u)) continue;
+        const OffRT* r = &s_d3d.off_rt[i];
+        const int shown = gx_shown_size(r->w, r->h);
+        if (dr->tex_ds[u] >= 0) { if (shown) depth = dr->tex_ds[u]; }
+        else if (shown && r->dxgi == (u32)DXGI_FORMAT_R16G16B16A16_FLOAT) scene = i;
+        else if (r->w == 1 && r->h == 1) exposure = i;
+        else if (r->w * 8 == s_d3d.width && r->h * 8 == s_d3d.height) glow = i;
+        else if (!shown && r->w >= 64 && r->dxgi == (u32)DXGI_FORMAT_R8G8B8A8_UNORM) flares = i;
+    }
+    if (scene < 0) {
+        if (glow >= 0 && s_fx.gain && (dr->blend_key & 1u)) gx_glow(t, glow);
+        return;
+    }
+    if (flares >= 0 && s_gfx.glare < 1) gx_fade(flares, s_gfx.glare, "glare");
+    if (depth >= 0 && s_gfx.ao > 0) gx_ao(scene, depth);
+    if (exposure >= 0 && s_out.hdr) gx_gain(scene, exposure, flares);
+    s_fx.looked = s_fx.tried = 0;
+}
+
+/* After a draw: the glow around lights is a blur at an eighth of the display's size. Depth of field ends in a pass that
+ * mixes the picture with it at a half and at a quarter of its size. */
+static void gx_after(const D3D12DrawRecord* dr, u32 sampled)
+{
+    if (dr->vertex_count != 3 || !dr->rt_off || dr->no_color || (s_gfx.bloom >= 1 && s_gfx.dof >= 1)) return;
+    const int t = off_rt_find(dr->rt_off);
+    const u32 W = s_d3d.width, H = s_d3d.height;
+    int same = 0, half = 0, quarter = 0, full = -1;
+    if (t < 0 || s_d3d.off_rt[t].dxgi != (u32)DXGI_FORMAT_R8G8B8A8_UNORM) return;
+    OffRT* to = &s_d3d.off_rt[t];
+    for (int u = 0; u < 16; u++) {
+        const int i = dr->tex_rt[u];
+        if (i < 0 || i == t || dr->tex_ds[u] >= 0 || !((sampled >> u) & 1u)) continue;
+        const OffRT* r = &s_d3d.off_rt[i];
+        same    |= r->w == to->w && r->h == to->h;
+        half    |= r->w * 2 == W && r->h * 2 == H;
+        quarter |= r->w * 4 == W && r->h * 4 == H;
+        if (gx_shown_size(r->w, r->h) && r->dxgi == to->dxgi) full = i;
+    }
+    if (s_gfx.bloom < 1 && same && to->w * 8 == W && to->h * 8 == H) gx_fade(t, s_gfx.bloom, "bloom");
+    if (s_gfx.dof < 1 && half && quarter && full >= 0 && gx_shown_size(to->w, to->h)) {
+        const D3D12_RESOURCE_STATES was = to->st, fwas = s_d3d.off_rt[full].st;
+        off_rt_transition(full, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+        off_rt_transition(t, D3D12_RESOURCE_STATE_RENDER_TARGET);
+        const gx_input in = { s_d3d.off_rt[full].res, .blend = GX_MIX, .mix = 1.0f - s_gfx.dof };
+        gx_draw(s_d3d.cmd_list, GX_POINT, off_rt_rtv(t), DXGI_FORMAT_R8G8B8A8_UNORM, gx_rect(0, 0, rt_hw(to), rt_hh(to)), &in);
+        off_rt_transition(t, was);
+        off_rt_transition(full, fwas);
+        rt_note_write(t);
+    }
+}
+
+/* ---------------------------------------------------------------------------
  * Edge smoothing and sharpening of the 3D picture
  *
  * They run on the surface the display is composed from, after the last
@@ -271,6 +524,28 @@ static void rt_low_refresh(ID3D12GraphicsCommandList* cl, int slot)
  * drawn over it, so text and the scoreboard keep their own pixels.
  * -----------------------------------------------------------------------*/
 static int gx_post_on(void) { return s_gfx.aa != RSX_AA_OFF || s_gfx.sharpen > 0; }
+
+/* HDR: what it adds to the picture as it is now goes into a texture of its own, and the surface's alpha starts at 0, so
+ * that at the end it says how much of each pixel the HUD covers (gx_hud_keys). The HUD itself stays as it is. */
+static void gx_hud_begin(int slot)
+{
+    OffRT* r = &s_d3d.off_rt[slot];
+    ID3D12GraphicsCommandList* cl = s_d3d.cmd_list;
+    const u32 w = rt_hw(r), h = rt_hh(r);
+    const D3D12_RESOURCE_STATES was = r->st;
+    const int from = s_fx.gain;
+    if (!s_out.hdr || !from || s_gxt[from].w != w || s_gxt[from].h != h) return;
+    s_fx.gain = 0;
+    if (!gx_tex(cl, GX_TEX_EXTRA, w, h, DXGI_FORMAT_R16G16B16A16_FLOAT, D3D12_RESOURCE_STATE_RENDER_TARGET)) return;
+    off_rt_transition(slot, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+    ID3D12Resource* gain = gx_tex(cl, from, w, h, DXGI_FORMAT_R16_FLOAT, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+    s_fx.extra = gx_pass(cl, GX_EXTRA, gx_rtv(MAX_OFF_RTS + GX_TEX_EXTRA), DXGI_FORMAT_R16G16B16A16_FLOAT, gx_rect(0, 0, w, h), r->res, NULL, gain, 0);
+    off_rt_transition(slot, D3D12_RESOURCE_STATE_RENDER_TARGET);
+    const gx_input in = { .blend = GX_ALPHA };
+    gx_draw(cl, GX_BLACK, off_rt_rtv(slot), DXGI_FORMAT_R8G8B8A8_UNORM, gx_rect(0, 0, w, h), &in);
+    off_rt_transition(slot, was);
+    rt_note_write(slot);
+}
 
 static void gx_post(int slot)
 {
@@ -281,6 +556,7 @@ static void gx_post(int slot)
     const u32 w = rt_hw(r), h = rt_hh(r);
     const D3D12_RECT all = gx_rect(0, 0, w, h);
     if (r->dxgi != (u32)fmt || !gx_init()) return;
+    if (!gx_post_on()) { gx_hud_begin(slot); return; }
     const D3D12_RESOURCE_STATES was = r->st;
     int in_post = 0;                    /* the picture so far is in GX_TEX_POST, not in the surface */
     off_rt_transition(slot, SRV);
@@ -312,18 +588,19 @@ static void gx_post(int slot)
     rt_note_write(slot);
 out:
     off_rt_transition(slot, was);
+    gx_hud_begin(slot);
 }
 
 /* Where in this batch to run them: the draw before which, or MAX_DRAWS for not in this batch. The picture is finished
  * by the last full-screen triangle that reads another target; the HUD starts at the first draw after the clear that
  * follows it (the title clears depth for its HUD). A batch can end between the two: then the next one runs them. */
-static struct { u32 surface; int waiting; } s_post;
+static struct { u32 surface; int waiting; int hud; } s_post;
 static u32 gx_post_at(int* slot)
 {
     const u32 n = s_d3d.draw_count < MAX_DRAWS ? s_d3d.draw_count : MAX_DRAWS;
     u32 shown = MAX_DRAWS;
     *slot = -1;
-    if (!gx_post_on()) return MAX_DRAWS;
+    if (!gx_post_on() && !s_out.hdr) return MAX_DRAWS;
     for (u32 d = 0; d < n && shown == MAX_DRAWS; d++) {
         const D3D12DrawRecord* dr = &s_d3d.draws[d];
         if (!dr->is_vp || dr->is_clear || dr->rt_off || dr->no_color || dr->tex_rt[0] < 0) continue;
@@ -350,36 +627,100 @@ static u32 gx_post_at(int* slot)
     return at;
 }
 
+/* HDR: the HUD's draws add up the cover in the surface's alpha, whatever they did to it before: nothing reads it. They
+ * run from the draw gx_post_at found, perhaps an earlier batch's, to the one that shows the surface. Returns 1 when a
+ * pipeline has to be looked up again. */
+static int gx_hud_keys(u32 post_at)
+{
+    int changed = 0;
+    for (u32 d = 0; d < s_d3d.draw_count && d < MAX_DRAWS && s_out.hdr; d++) {
+        D3D12DrawRecord* dr = &s_d3d.draws[d];
+        if (d == post_at) s_post.hud = 1;
+        if (!s_post.hud || !dr->is_vp || dr->is_clear || dr->no_color) continue;
+        if (!dr->rt_off && dr->tex_rt[0] >= 0 && s_d3d.off_rt[dr->tex_rt[0]].off == s_post.surface) { s_post.hud = 0; continue; }
+        if (dr->rt_off != s_post.surface || !(dr->blend_key & 1u) || !dr->fp_addr) continue;
+        const u32 adds = ((dr->blend_key >> 6) & 0x1Fu) == (u32)D3D12_BLEND_ONE;     /* light, not cover */
+        dr->blend_key = (dr->blend_key & ~(0x1Fu << 11 | 0x1Fu << 16 | 7u << 24)) | (u32)(adds ? D3D12_BLEND_ZERO : D3D12_BLEND_ONE) << 11 |
+                        (u32)(adds ? D3D12_BLEND_ONE : D3D12_BLEND_INV_SRC_ALPHA) << 16 | (u32)D3D12_BLEND_OP_ADD << 24;
+        dr->pso_pending = 1; changed = 1;
+    }
+    return changed;
+}
+
 /* ---------------------------------------------------------------------------
  * Output: the finished picture into the swap chain
  * -----------------------------------------------------------------------*/
-static struct {
-    int on;                             /* the display target is a texture of ours */
-    ID3D12Resource* bb[FRAME_COUNT];    /* the swap chain's buffers */
-    u32 w, h, flags;
-} s_out;
+static DXGI_FORMAT gx_out_format(void) { return s_out.hdr ? DXGI_FORMAT_R16G16B16A16_FLOAT : DXGI_FORMAT_R8G8B8A8_UNORM; }
+
+/* Is the display the window is on in HDR now? It is asked again only when the window is on another one or DXGI says that
+ * something about the displays has changed. */
+static int gx_hdr_display(void)
+{
+    const HMONITOR m = MonitorFromWindow(s_d3d.hwnd, MONITOR_DEFAULTTONEAREST);
+    if (s_out.factory && m == s_out.monitor && s_out.factory->lpVtbl->IsCurrent(s_out.factory)) return s_out.hdr;
+    int hdr = 0; float peak = 0;
+    if (s_out.factory) s_out.factory->lpVtbl->Release(s_out.factory);
+    s_out.factory = NULL; s_out.monitor = m;
+    if (FAILED(CreateDXGIFactory1(&IID_IDXGIFactory1, (void**)&s_out.factory))) { s_out.factory = NULL; return 0; }
+    IDXGIAdapter1* ad = NULL;
+    for (UINT a = 0; s_out.factory->lpVtbl->EnumAdapters1(s_out.factory, a, &ad) == S_OK; a++) {
+        IDXGIOutput* o = NULL;
+        for (UINT i = 0; ad->lpVtbl->EnumOutputs(ad, i, &o) == S_OK; i++) {
+            IDXGIOutput6* o6 = NULL; DXGI_OUTPUT_DESC1 od;
+            if (SUCCEEDED(o->lpVtbl->QueryInterface(o, &IID_IDXGIOutput6, (void**)&o6))) {
+                if (SUCCEEDED(o6->lpVtbl->GetDesc1(o6, &od)) && od.Monitor == m) {
+                    hdr = od.ColorSpace == DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020; peak = od.MaxLuminance;
+                }
+                o6->lpVtbl->Release(o6);
+            }
+            o->lpVtbl->Release(o);
+        }
+        ad->lpVtbl->Release(ad);
+    }
+    if (s_gfx.hdr_peak > 0) peak = s_gfx.hdr_peak;
+    else if (peak < 400.0f || peak > 10000.0f) peak = 1000.0f;       /* not reported, or not to be believed */
+    if (peak < s_gfx.hdr_white * 1.25f) peak = s_gfx.hdr_white * 1.25f;
+    s_out.peak = peak;
+    fprintf(stderr, "[ENHANCE] HDR: the display is %sin HDR; %s\n", hdr ? "" : "not ",
+            hdr || s_gfx.hdr == RSX_HDR_FORCE ? "HDR output" : "ordinary output");
+    if (hdr || s_gfx.hdr == RSX_HDR_FORCE) fprintf(stderr, "[ENHANCE] HDR: white %.0f nits, peak %.0f\n", s_gfx.hdr_white, peak);
+    return hdr || s_gfx.hdr == RSX_HDR_FORCE;
+}
+
+/* The finished picture goes through a pass of ours on its way to the window. */
+static int gx_out_wanted(void) { return s_gfx.s4 != 4u || s_gfx.out_w || s_gfx.fsr || s_gfx.hdr || rsx_enhance_grades(&s_gfx); }
+
+static const char* gx_no_settings(const char* name) { (void)name; return NULL; }
 
 /* Before the swap chain is made. Returns 1 when the display target is to be a texture of ours. */
 static int gx_out_begin(DXGI_SWAP_CHAIN_DESC1* sc)
 {
-    if (s_gfx.s4 == 4u && !s_gfx.out_w && !gx_post_on()) return 0;
+    if (!gx_out_wanted() && !gx_post_on() && !gx_fx_on() && !gx_scaled()) return 0;
     if (!gx_init()) {
-        fprintf(stderr, "[ENHANCE] RSX_SCALE, RSX_AA, RSX_SHARPEN and RSX_OUTPUT are off: their shaders could not be made\n");
-        s_gfx.s4 = 4; s_gfx.aa = RSX_AA_OFF; s_gfx.sharpen = 0; s_gfx.out_w = s_gfx.out_h = 0;
+        char bad[8];
+        fprintf(stderr, "[ENHANCE] every picture option but RSX_ANISO is off: their shaders could not be made\n");
+        const unsigned aniso = s_gfx.aniso;
+        rsx_enhance_parse(&s_gfx, gx_no_settings, bad, sizeof bad); s_gfx.aniso = aniso;
         s_d3d.hw = s_d3d.width; s_d3d.hh = s_d3d.height;
     }
-    s_out.on = s_gfx.s4 != 4u || s_gfx.out_w;
+    s_out.on = gx_out_wanted();
     if (!s_out.on) return 0;
+    s_out.hdr = s_gfx.hdr && gx_hdr_display();
     const u32 win = (u32)s_window_size;
     s_out.w = s_gfx.out_w ? s_gfx.out_w : win >> 16 ? win >> 16 : s_d3d.hw;
     s_out.h = s_gfx.out_w ? s_gfx.out_h : win & 0xFFFFu ? win & 0xFFFFu : s_d3d.hh;
     s_out.flags = sc->Flags;
-    sc->Width = s_out.w; sc->Height = s_out.h;
+    sc->Width = s_out.w; sc->Height = s_out.h; sc->Format = gx_out_format();
     return 1;
 }
 
 static int gx_out_buffers(void)
 {
+    if (s_gfx.hdr) {                    /* 16-bit float: light, 1.0 = 80 nits; or as always */
+        const DXGI_COLOR_SPACE_TYPE cs = s_out.hdr ? DXGI_COLOR_SPACE_RGB_FULL_G10_NONE_P709 : DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709;
+        const HRESULT hr = s_d3d.swap_chain->lpVtbl->SetColorSpace1(s_d3d.swap_chain, cs);
+        if (FAILED(hr)) fprintf(stderr, "[ENHANCE] HDR: colour space %d refused (0x%08lX)\n", (int)cs, (unsigned long)hr);
+    }
     for (u32 i = 0; i < FRAME_COUNT; i++) {
         if (FAILED(s_d3d.swap_chain->lpVtbl->GetBuffer(s_d3d.swap_chain, i, &IID_ID3D12Resource, (void**)&s_out.bb[i]))) return 0;
         s_d3d.device->lpVtbl->CreateRenderTargetView(s_d3d.device, s_out.bb[i], NULL, gx_rtv(MAX_OFF_RTS + GX_TEXES + i));
@@ -397,33 +738,75 @@ static int gx_out_targets(void)
     return gx_out_buffers();
 }
 
-/* Between two frames: follow the window. */
+/* Between two frames: follow the window, and the display it is on into and out of HDR. */
 static void gx_out_resize(void)
 {
-    const u32 want = (u32)s_window_size, w = want >> 16, h = want & 0xFFFFu;
-    if (!s_out.on || s_gfx.out_w || !w || !h || (w == s_out.w && h == s_out.h)) return;
+    const u32 want = (u32)s_window_size;
+    if (!s_out.on) return;
+    const int hdr = s_gfx.hdr && gx_hdr_display();
+    const u32 w = !s_gfx.out_w && want >> 16 ? want >> 16 : s_out.w, h = !s_gfx.out_w && (want & 0xFFFFu) ? want & 0xFFFFu : s_out.h;
+    if (w == s_out.w && h == s_out.h && hdr == s_out.hdr) return;
     wait_for_gpu();
     for (u32 i = 0; i < FRAME_COUNT; i++) if (s_out.bb[i]) { s_out.bb[i]->lpVtbl->Release(s_out.bb[i]); s_out.bb[i] = NULL; }
-    const HRESULT hr = s_d3d.swap_chain->lpVtbl->ResizeBuffers(s_d3d.swap_chain, FRAME_COUNT, w, h, DXGI_FORMAT_R8G8B8A8_UNORM, s_out.flags);
+    const int before = s_out.hdr; s_out.hdr = hdr;
+    const HRESULT hr = s_d3d.swap_chain->lpVtbl->ResizeBuffers(s_d3d.swap_chain, FRAME_COUNT, w, h, gx_out_format(), s_out.flags);
     if (SUCCEEDED(hr)) { s_out.w = w; s_out.h = h; }
-    else fprintf(stderr, "[ENHANCE] the swap chain stays %ux%u, not %ux%u (0x%08lX)\n", s_out.w, s_out.h, w, h, (unsigned long)hr);
+    else {
+        s_out.hdr = before;
+        fprintf(stderr, "[ENHANCE] the swap chain stays %ux%u, not %ux%u (0x%08lX)\n", s_out.w, s_out.h, w, h, (unsigned long)hr);
+    }
+    s_fx.gain = s_fx.extra = s_post.hud = 0;
     if (!gx_out_buffers()) device_lost_check("ResizeBuffers");
 }
 
-/* The display target must be readable by a pixel shader. The buffer is left ready to be copied from (keep) or shown. */
-static void gx_out_draw(u32 fi, D3D12_RESOURCE_STATES after)
+/* The display target must be readable by a pixel shader. The buffer is left ready to be shown. With `save`, returns a
+ * texture ready to be copied from that holds the picture in 8 bits: the buffer, or in HDR one of ours. */
+static ID3D12Resource* gx_out_draw(u32 fi, int save)
 {
     static const float black[4] = { 0, 0, 0, 1 };
+    static int dump = -1; if (dump < 0) { const char* e = getenv("RSX_HDR_DUMP"); dump = e && *e == '1' ? 2 : 1; }
     ID3D12GraphicsCommandList* cl = s_d3d.cmd_list;
-    const D3D12_CPU_DESCRIPTOR_HANDLE rtv = gx_rtv(MAX_OFF_RTS + GX_TEXES + fi);
+    const D3D12_RESOURCE_STATES RT = D3D12_RESOURCE_STATE_RENDER_TARGET, SRV = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+    const DXGI_FORMAT half = DXGI_FORMAT_R16G16B16A16_FLOAT, bytes = DXGI_FORMAT_R8G8B8A8_UNORM;
+    D3D12_CPU_DESCRIPTOR_HANDLE rtv = gx_rtv(MAX_OFF_RTS + GX_TEXES + fi);
     u32 x, y, w, h;
-    if (!s_out.bb[fi]) return;
+    if (!s_out.bb[fi]) return NULL;
     rsx_enhance_fit(s_out.w, s_out.h, s_d3d.width, s_d3d.height, &x, &y, &w, &h);
-    gx_barrier(cl, s_out.bb[fi], D3D12_RESOURCE_STATE_PRESENT, D3D12_RESOURCE_STATE_RENDER_TARGET);
+    gx_input in = { s_d3d.render_targets[fi], .number = 0.87f,      /* rcas_ps: 0.2 stops below its most */
+                    .more = { exp2f((1.0f - s_gfx.brightness) * 1.5f), s_gfx.contrast, s_gfx.saturation, (float)rsx_enhance_grades(&s_gfx), 0, 1 } };
+    if (s_out.hdr) {                    /* its brightest is 1.0 until the last pass, which FSR's sharpening needs */
+        const float top = powf(s_out.peak / s_gfx.hdr_white, 1.0f / 2.2f);
+        ID3D12Resource* extra = s_fx.extra ? gx_tex(cl, GX_TEX_EXTRA, s_d3d.hw, s_d3d.hh, half, SRV) : NULL;
+        if (gx_tex(cl, GX_TEX_HDR, s_d3d.hw, s_d3d.hh, half, RT) &&
+            gx_pass(cl, GX_HDR, gx_rtv(MAX_OFF_RTS + GX_TEX_HDR), half, gx_rect(0, 0, s_d3d.hw, s_d3d.hh), in.a, NULL, extra, 1.0f / top)) {
+            in.a = gx_tex(cl, GX_TEX_HDR, s_d3d.hw, s_d3d.hh, half, SRV);
+            in.more[5] = top;
+        }
+        in.more[4] = s_gfx.hdr_white / 80.0f; in.more[6] = s_out.peak / 80.0f;
+    }
+    int prog = w == s_d3d.hw && h == s_d3d.hh ? GX_POINT : w < s_d3d.hw ? GX_BOX : GX_CUBIC;
+    if (prog == GX_CUBIC && s_gfx.fsr) {
+        const DXGI_FORMAT f = s_out.hdr ? half : bytes;
+        if (gx_tex(cl, GX_TEX_UP, w, h, f, RT) && gx_draw(cl, GX_EASU, gx_rtv(MAX_OFF_RTS + GX_TEX_UP), f, gx_rect(0, 0, w, h), &in)) {
+            in.a = gx_tex(cl, GX_TEX_UP, w, h, f, SRV); prog = GX_RCAS;
+        }
+    }
+    if (s_out.hdr || in.more[3] > 0)
+        prog = prog == GX_POINT ? GX_OUT_POINT : prog == GX_BOX ? GX_OUT_BOX : prog == GX_CUBIC ? GX_OUT_CUBIC : GX_OUT_RCAS;
+    gx_barrier(cl, s_out.bb[fi], D3D12_RESOURCE_STATE_PRESENT, RT);
     if (w != s_out.w || h != s_out.h) cl->lpVtbl->ClearRenderTargetView(cl, rtv, black, 0, NULL);
-    gx_pass(cl, w == s_d3d.hw && h == s_d3d.hh ? GX_POINT : w < s_d3d.hw ? GX_BOX : GX_CUBIC, rtv, DXGI_FORMAT_R8G8B8A8_UNORM,
-            gx_rect(x, y, w, h), s_d3d.render_targets[fi], NULL, NULL, 0);
-    gx_barrier(cl, s_out.bb[fi], D3D12_RESOURCE_STATE_RENDER_TARGET, after);
+    gx_draw(cl, prog, rtv, gx_out_format(), gx_rect(x, y, w, h), &in);
+    if (s_present_this_frame) s_fx.extra = s_post.hud = 0;
+    if (save && s_out.hdr) {
+        gx_barrier(cl, s_out.bb[fi], RT, D3D12_RESOURCE_STATE_PRESENT);
+        if (!gx_tex(cl, GX_TEX_SHOT, s_out.w, s_out.h, bytes, RT)) return NULL;
+        rtv = gx_rtv(MAX_OFF_RTS + GX_TEX_SHOT); in.more[7] = (float)dump;
+        cl->lpVtbl->ClearRenderTargetView(cl, rtv, black, 0, NULL);
+        gx_draw(cl, prog, rtv, bytes, gx_rect(x, y, w, h), &in);
+        return gx_tex(cl, GX_TEX_SHOT, s_out.w, s_out.h, bytes, D3D12_RESOURCE_STATE_COPY_SOURCE);
+    }
+    gx_barrier(cl, s_out.bb[fi], RT, save ? D3D12_RESOURCE_STATE_COPY_SOURCE : D3D12_RESOURCE_STATE_PRESENT);
+    return s_out.bb[fi];
 }
 
 /* A picture the processor made, in an upload buffer, onto an enlarged display target (which is a render target now). */
@@ -452,7 +835,7 @@ static void gx_window_size(u32* w, u32* h)
     const u32 pw = s_gfx.out_w ? s_gfx.out_w : s_d3d.hw, ph = s_gfx.out_w ? s_gfx.out_h : s_d3d.hh;
     u32 x, y;
     RECT area, frame = { 0, 0, 0, 0 };
-    if (s_gfx.s4 == 4u && !s_gfx.out_w) return;
+    if (!gx_out_wanted()) return;
     /* Real pixels, or Windows would enlarge our picture itself on a screen set to more than 100%. */
     { typedef void* (WINAPI *ctx_fn)(void*);
       ctx_fn set = (ctx_fn)(void*)GetProcAddress(GetModuleHandleA("user32.dll"), "SetThreadDpiAwarenessContext");
