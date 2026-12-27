@@ -1,9 +1,11 @@
 /* The picture options' settings, the projection found in vertex constants and
- * the fitting of a picture into a window (rsx_enhance.h).
+ * the fitting of a picture into a window (rsx_enhance.h). The camera, the sun
+ * and the lamps found in them (rsx_light.h).
  *
  * gcc -std=gnu17 libs/video/tests/test_enhance.c -o /tmp/test_enhance
  */
 #include "../rsx_enhance.h"
+#include "../rsx_light.h"
 
 static int bad_checks;
 #define CHECK(c) do { if (!(c)) { printf("line %d: %s\n", __LINE__, #c); bad_checks++; } } while (0)
@@ -25,12 +27,79 @@ static void set(const char* scale, const char* aniso, const char* aa, const char
 static int off(void)
 {
     return s.s4 == 4 && !s.aniso && !s.aa && s.sharpen == 0 && !s.out_w && !s.out_h && !s.fsr && s.shadow4 == 4 && s.bloom == 1 &&
-           s.glare == 1 && s.dof == 1 && s.ao == 0 && !rsx_enhance_grades(&s) && !s.hdr;
+           s.glare == 1 && s.dof == 1 && s.ao == 0 && s.fog == 0 && !rsx_enhance_grades(&s) && !s.hdr;
 }
 static int near_to(float a, float b) { return fabsf(a - b) <= 1e-4f * fabsf(b); }
 
+/* The constants of a scene: a camera at (10, 20, 30) turned by `turn` and looking down a little, and the sun. */
+static float c[512][4];
+static rsx_light light;
+static void scene(float turn, float down)
+{
+    const float cy = cosf(turn), sy = sinf(turn), cx = cosf(down), sx = sinf(down);
+    const float world[4][4] = { { cy, 0, -sy, 0 }, { sy * sx, cx, cy * sx, 0 }, { sy * cx, -sx, cy * cx, 0 }, { 10, 20, 30, 1 } };
+    memset(c, 0, sizeof c); memset(&light, 0, sizeof light);
+    c[160][0] = 1.2816f; c[161][1] = 2.2784f; c[162][2] = -1.0025063f; c[162][3] = -1; c[163][2] = -5.0125313f;
+    memcpy(c[168], world, sizeof world);
+    for (int i = 0; i < 3; i++) for (int k = 0; k < 3; k++) c[164 + i][k] = world[k][i];
+    for (int k = 0; k < 3; k++) c[167][k] = -rsx_dot3(world[3], world[k]);
+    c[167][3] = 1;
+    memcpy(c[208], world[3], sizeof c[208]);
+    c[204][0] = -0.6f; c[204][1] = 0.64f; c[204][2] = 0.48f; c[204][3] = 0.25f;
+    c[205][0] = 1; c[205][1] = 0.7f; c[205][2] = 0.4f; c[205][3] = 1;
+    c[466][0] = 0.6f / 0.64f; c[466][1] = -0.48f / 0.64f; c[467][0] = 50; c[467][1] = 100;
+    for (int i = 0; i < 4; i++) c[256 + i][i] = 1;
+    memcpy(c[260], c[164], 16 * sizeof(float));
+    c[464][0] = 1; c[453][0] = 8;
+}
+
+static void test_light(void)
+{
+    const float nan = strtof("nan", NULL);
+    for (int i = 0; i < 12; i++) {
+        scene(i * 0.6f, (i % 5) * 0.2f);
+        CHECK(rsx_light_read(&light, c) && light.camera && light.sun && light.world[3][0] == 10 && light.world[3][2] == 30);
+        CHECK(light.night == 0.25f && light.day > 0.999f && near_to(light.to_sun[1], 0.64f) && near_to(light.lens[2], 1.2816f));
+        CHECK(rsx_light_ground(&light, c) && rsx_light_lamps(&light, c));
+    }
+    scene(1, 0.3f); c[466][0] += 0.01f; rsx_light_read(&light, c); CHECK(!rsx_light_ground(&light, c));    /* left over from another sun */
+    scene(1, 0.3f); c[467][1] = 50; rsx_light_read(&light, c);     CHECK(!rsx_light_ground(&light, c));
+    scene(1, 0.3f); c[464][0] = 2; rsx_light_read(&light, c);      CHECK(!rsx_light_lamps(&light, c));     /* a later step of the flares */
+    scene(1, 0.3f); c[208][0] = 11;     CHECK(!rsx_light_read(&light, c));      /* not the same camera */
+    scene(1, 0.3f); c[168][0] *= 1.1f;  CHECK(!rsx_light_read(&light, c));      /* stretched */
+    scene(1, 0.3f); c[169][1] = nan;    CHECK(!rsx_light_read(&light, c));
+    scene(1, 0.3f); c[160][0] = 0;      CHECK(!rsx_light_read(&light, c));
+    memset(c, 0, sizeof c);             CHECK(!rsx_light_read(&light, c));
+
+    /* Two rows of lamps along the field, then more groups than there is room for, then nonsense. */
+    static rsx_lamp_bank b[RSX_MAX_BANKS];
+    memset(&light, 0, sizeof light);
+    for (light.lamps = 0; light.lamps < 200; light.lamps++) {
+        const int i = light.lamps; const float side = i & 1 ? 1.0f : -1.0f;
+        const float at[4] = { 90 * side, 50, (i / 2) * 1.5f - 75, 1 }, out[3] = { 0.8f * side, 0.6f, 0 };
+        memcpy(light.lamp[i], at, sizeof at); memcpy(light.lamp_out[i], out, sizeof out);
+    }
+    int n = rsx_light_banks(&light, b); float all = 0;
+    CHECK(n > 10 && n <= RSX_MAX_BANKS);
+    for (int i = 0; i < n; i++) {
+        CHECK(fabsf(fabsf(b[i].at[0]) - 90) < 1e-3f && b[i].at[1] == 50 && b[i].at[3] < 12 && b[i].at[0] * b[i].aim[0] < 0 && near_to(b[i].aim[1], -0.6f));
+        all += b[i].aim[3] * b[i].at[1] / powf(rsx_dot3(b[i].at, b[i].at), 1.5f);
+    }
+    CHECK(near_to(all, 1));
+    for (light.lamps = 0; light.lamps < RSX_MAX_LAMPS; light.lamps++) {
+        const int i = light.lamps; const float at[4] = { (i % 32) * 20.0f - 310, 40, (i / 32) * 20.0f - 310, 1 }, out[3] = { 0, 1, 0 };
+        memcpy(light.lamp[i], at, sizeof at); memcpy(light.lamp_out[i], out, sizeof out);
+    }
+    n = rsx_light_banks(&light, b); CHECK(n > 0 && n <= RSX_MAX_BANKS);
+    light.lamps = 3; light.lamp[1][0] = nan; light.lamp[2][1] = -5;
+    n = rsx_light_banks(&light, b);
+    for (int i = 0; i < n; i++) for (int k = 0; k < 4; k++) CHECK(isfinite(b[i].at[k]) && isfinite(b[i].aim[k]));
+    light.lamps = 0; CHECK(rsx_light_banks(&light, b) == 0);
+}
+
 int main(void)
 {
+    test_light();
     set(NULL, NULL, NULL, NULL, NULL);          CHECK(off() && !*bad);
     set("", "", "", "", "");                    CHECK(off() && !*bad);
     set("1", "1", "off", "0", NULL);            CHECK(off() && !*bad);
@@ -57,16 +126,17 @@ int main(void)
     set("a very long value that does not fit into the list of bad ones", "another long one", "and another", "x", "y");
     CHECK(off() && strlen(bad) < sizeof bad);
 
-    SET("RSX_UPSCALE", "cubic", "RSX_SHADOWS", "1", "RSX_BLOOM", "100", "RSX_GLARE", "100", "RSX_DOF", "100", "RSX_AO", "0",
+    SET("RSX_UPSCALE", "cubic", "RSX_SHADOWS", "1", "RSX_BLOOM", "100", "RSX_GLARE", "100", "RSX_DOF", "100", "RSX_AO", "0", "RSX_VOLUMETRIC", "0",
         "RSX_BRIGHTNESS", "100", "RSX_CONTRAST", "100", "RSX_SATURATION", "100", "RSX_HDR", "off");
     CHECK(off() && !*bad);
-    SET("RSX_UPSCALE", "FSR", "RSX_SHADOWS", "4", "RSX_BLOOM", "0", "RSX_GLARE", "25", "RSX_DOF", "50", "RSX_AO", "100",
+    SET("RSX_UPSCALE", "FSR", "RSX_SHADOWS", "4", "RSX_BLOOM", "0", "RSX_GLARE", "25", "RSX_DOF", "50", "RSX_AO", "100", "RSX_VOLUMETRIC", "50",
         "RSX_BRIGHTNESS", "50", "RSX_CONTRAST", "150", "RSX_SATURATION", "75", "RSX_HDR", "on", "RSX_HDR_WHITE", "300", "RSX_HDR_PEAK", "600");
-    CHECK(s.fsr && s.shadow4 == 16 && s.bloom == 0 && s.glare == 0.25f && s.dof == 0.5f && s.ao == 1 && !*bad);
+    CHECK(s.fsr && s.shadow4 == 16 && s.bloom == 0 && s.glare == 0.25f && s.dof == 0.5f && s.ao == 1 && s.fog == 0.5f && !*bad);
     CHECK(rsx_enhance_grades(&s) && s.brightness == 0.5f && s.contrast == 1.5f && s.saturation == 0.75f);
     CHECK(s.hdr == RSX_HDR_ON && s.hdr_white == 300 && s.hdr_peak == 600);
     SET("RSX_UPSCALE", "dlss", "RSX_SHADOWS", "3", "RSX_BLOOM", "101", "RSX_AO", "-1", "RSX_BRIGHTNESS", "49");
     CHECK(off() && strstr(bad, "RSX_UPSCALE=dlss") && strstr(bad, "RSX_SHADOWS=3") && strstr(bad, "RSX_BLOOM=101") && strstr(bad, "RSX_AO=-1"));
+    SET("RSX_VOLUMETRIC", "101"); CHECK(off() && strstr(bad, "RSX_VOLUMETRIC=101"));
     SET("RSX_CONTRAST", "1.1", "RSX_HDR", "yes", "RSX_HDR_WHITE", "50"); CHECK(off() && s.hdr_white == 200);
     SET("RSX_HDR", "force"); CHECK(s.hdr == RSX_HDR_FORCE && s.hdr_peak == 0 && !*bad);
 

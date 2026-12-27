@@ -25,21 +25,24 @@
 
 #define GX_PARTS   3        /* a part per batch in flight, and one for readbacks, which wait for the GPU */
 #define GX_VIEWS   3072     /* descriptors a part has: three per pass */
+#define GX_CBS     16       /* one per scene: more than the frames in flight */
+#define GX_CB_SIZE 2048u
 enum { GX_POINT, GX_LINEAR, GX_BOX, GX_CUBIC, GX_FXAA, GX_SMAA_EDGE, GX_SMAA_WEIGHT, GX_SMAA_BLEND, GX_SHARPEN,
-       GX_EASU, GX_RCAS, GX_BLACK, GX_AO, GX_AO_BLUR, GX_AO_APPLY, GX_GAIN, GX_GLOW, GX_EXTRA, GX_HDR,
+       GX_EASU, GX_RCAS, GX_BLACK, GX_AO, GX_AO_BLUR, GX_AO_APPLY, GX_GAIN, GX_GLOW, GX_EXTRA, GX_HDR, GX_FOG, GX_FOG_BLUR, GX_FOG_ADD,
        GX_OUT_POINT, GX_OUT_BOX, GX_OUT_CUBIC, GX_OUT_RCAS,     /* the same passes with FINISH defined */
        GX_PROGRAMS };
 static const char* const s_gx_entry[GX_PROGRAMS] = {
     "point_ps", "linear_ps", "box_ps", "cubic_ps", "fxaa_ps", "smaa_edge_ps", "smaa_weight_ps", "smaa_blend_ps", "sharpen_ps",
-    "easu_ps", "rcas_ps", "black_ps", "ao_ps", "ao_blur_ps", "ao_apply_ps", "gain_ps", "glow_ps", "extra_ps", "hdr_ps",
+    "easu_ps", "rcas_ps", "black_ps", "ao_ps", "ao_blur_ps", "ao_apply_ps", "gain_ps", "glow_ps", "extra_ps", "hdr_ps", "fog_ps", "fog_blur_ps", "fog_add_ps",
     "point_ps", "box_ps", "cubic_ps", "rcas_ps" };
 /* How a pass meets what its target holds. */
-enum { GX_SET, GX_MIX /* colours only: the pass at `mix`, the target at 1 - mix */, GX_TIMES /* colours only */, GX_ALPHA /* alpha only */ };
+enum { GX_SET, GX_MIX /* colours only: the pass at `mix`, the target at 1 - mix */, GX_TIMES /* colours only */, GX_ALPHA /* alpha only */, GX_ADD /* colours only */ };
 static struct {
     int state;                          /* 0 = not made yet, 1 = ready, -1 = failed */
     ID3D12RootSignature* rs;
     ID3DBlob *vs, *ps[GX_PROGRAMS];
     struct { int prog, blend; DXGI_FORMAT fmt; ID3D12PipelineState* pso; } pso[64]; int psos;
+    ID3D12Resource* cb; u8* cb_at; u32 cb_next;     /* constants of fog_ps: GX_CBS blocks of GX_CB_SIZE, used in turn */
     ID3D12DescriptorHeap* views;        /* shader-visible */
     ID3D12DescriptorHeap* rtvs;         /* one per OffRT (its reduced copy), then the GX_TEX ones */
     u32 part, used[GX_PARTS], rtv_inc;
@@ -48,7 +51,7 @@ static struct {
 
 /* Textures of our own. */
 enum { GX_TEX_POST, GX_TEX_EDGES, GX_TEX_WEIGHTS, GX_TEX_GUEST, GX_TEX_UP, GX_TEX_AO, GX_TEX_AO2, GX_TEX_GAIN, GX_TEX_GAIN2, GX_TEX_EXTRA,
-       GX_TEX_HDR, GX_TEX_SHOT, GX_TEXES };
+       GX_TEX_HDR, GX_TEX_SHOT, GX_TEX_FOG, GX_TEX_FOG2, GX_TEX_DUMP, GX_TEXES };
 static struct { ID3D12Resource* res; u32 w, h; DXGI_FORMAT fmt; D3D12_RESOURCE_STATES st; } s_gxt[GX_TEXES];
 
 /* The window's side (see gx_out_begin). */
@@ -156,20 +159,22 @@ static int gx_init(void)
     if (s_gx.state) return s_gx.state > 0;
     s_gx.state = -1;
     /* What the settings may use, so that nothing is compiled during a game. */
-    const int ao = s_gfx.ao > 0, fade = s_gfx.bloom < 1 || s_gfx.glare < 1 || s_gfx.dof < 1, end = s_gfx.hdr || rsx_enhance_grades(&s_gfx);
+    const int ao = s_gfx.ao > 0, fog = s_gfx.fog > 0, fade = s_gfx.bloom < 1 || s_gfx.glare < 1 || s_gfx.dof < 1, end = s_gfx.hdr || rsx_enhance_grades(&s_gfx);
     const int want[GX_PROGRAMS] = { 1, 1, 1, 1, s_gfx.aa == RSX_AA_FXAA, s_gfx.aa == RSX_AA_SMAA, s_gfx.aa == RSX_AA_SMAA,
         s_gfx.aa == RSX_AA_SMAA, s_gfx.sharpen > 0, s_gfx.fsr, s_gfx.fsr, fade || s_gfx.hdr, ao, ao, ao, s_gfx.hdr, s_gfx.hdr, s_gfx.hdr, s_gfx.hdr,
-        end, end, end, end && s_gfx.fsr };
+        fog, fog, fog, end, end, end, end && s_gfx.fsr };
     for (int i = -1; i < GX_PROGRAMS; i++) if ((i < 0 || want[i]) && !gx_compile(i)) return 0;
     D3D12_DESCRIPTOR_RANGE rg = {0};
     rg.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV; rg.NumDescriptors = 3;
-    D3D12_ROOT_PARAMETER rp[2] = {0};
+    D3D12_ROOT_PARAMETER rp[3] = {0};
     rp[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
     rp[0].Constants.Num32BitValues = 20;
     rp[0].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
     rp[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
     rp[1].DescriptorTable.NumDescriptorRanges = 1; rp[1].DescriptorTable.pDescriptorRanges = &rg;
     rp[1].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
+    rp[2].ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV; rp[2].Descriptor.ShaderRegister = 1;
+    rp[2].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
     D3D12_STATIC_SAMPLER_DESC sm[2] = {0};
     for (u32 i = 0; i < 2; i++) {
         sm[i].Filter = i ? D3D12_FILTER_MIN_MAG_MIP_POINT : D3D12_FILTER_MIN_MAG_LINEAR_MIP_POINT;
@@ -179,7 +184,7 @@ static int gx_init(void)
         sm[i].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
     }
     D3D12_ROOT_SIGNATURE_DESC rd = {0};
-    rd.NumParameters = 2; rd.pParameters = rp; rd.NumStaticSamplers = 2; rd.pStaticSamplers = sm;
+    rd.NumParameters = fog ? 3 : 2; rd.pParameters = rp; rd.NumStaticSamplers = 2; rd.pStaticSamplers = sm;
     ID3DBlob *sig = NULL, *err = NULL;
     if (FAILED(D3D12SerializeRootSignature(&rd, D3D_ROOT_SIGNATURE_VERSION_1, &sig, &err)) ||
         FAILED(s_d3d.device->lpVtbl->CreateRootSignature(s_d3d.device, 0, sig->lpVtbl->GetBufferPointer(sig),
@@ -192,6 +197,15 @@ static int gx_init(void)
     hd.Type = D3D12_DESCRIPTOR_HEAP_TYPE_RTV; hd.NumDescriptors = MAX_OFF_RTS + GX_TEXES + FRAME_COUNT;
     hd.Flags = D3D12_DESCRIPTOR_HEAP_FLAG_NONE;
     if (FAILED(s_d3d.device->lpVtbl->CreateDescriptorHeap(s_d3d.device, &hd, &IID_ID3D12DescriptorHeap, (void**)&s_gx.rtvs))) return 0;
+    if (fog) {
+        D3D12_HEAP_PROPERTIES hp = {0}; hp.Type = D3D12_HEAP_TYPE_UPLOAD;
+        D3D12_RESOURCE_DESC bd = {0}; const D3D12_RANGE none = { 0, 0 };
+        bd.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER; bd.Width = GX_CBS * GX_CB_SIZE; bd.Height = 1; bd.DepthOrArraySize = 1;
+        bd.MipLevels = 1; bd.SampleDesc.Count = 1; bd.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+        if (FAILED(s_d3d.device->lpVtbl->CreateCommittedResource(s_d3d.device, &hp, D3D12_HEAP_FLAG_NONE, &bd, D3D12_RESOURCE_STATE_GENERIC_READ,
+                                                                 NULL, &IID_ID3D12Resource, (void**)&s_gx.cb)) ||
+            FAILED(s_gx.cb->lpVtbl->Map(s_gx.cb, 0, &none, (void**)&s_gx.cb_at))) return 0;
+    }
     s_gx.rtv_inc = s_d3d.device->lpVtbl->GetDescriptorHandleIncrementSize(s_d3d.device, D3D12_DESCRIPTOR_HEAP_TYPE_RTV);
     s_gx.state = 1;
     return 1;
@@ -214,10 +228,10 @@ static ID3D12PipelineState* gx_pso(int prog, DXGI_FORMAT fmt, int blend)
     D3D12_RENDER_TARGET_BLEND_DESC* bd = &pd.BlendState.RenderTarget[0];
     bd->RenderTargetWriteMask = blend == GX_SET ? D3D12_COLOR_WRITE_ENABLE_ALL : blend == GX_ALPHA ? D3D12_COLOR_WRITE_ENABLE_ALPHA :
                                 D3D12_COLOR_WRITE_ENABLE_RED | D3D12_COLOR_WRITE_ENABLE_GREEN | D3D12_COLOR_WRITE_ENABLE_BLUE;
-    if (blend == GX_MIX || blend == GX_TIMES) {
+    if (blend == GX_MIX || blend == GX_TIMES || blend == GX_ADD) {
         bd->BlendEnable = TRUE;
-        bd->SrcBlend  = blend == GX_MIX ? D3D12_BLEND_BLEND_FACTOR : D3D12_BLEND_ZERO;
-        bd->DestBlend = blend == GX_MIX ? D3D12_BLEND_INV_BLEND_FACTOR : D3D12_BLEND_SRC_COLOR;
+        bd->SrcBlend  = blend == GX_MIX ? D3D12_BLEND_BLEND_FACTOR : blend == GX_ADD ? D3D12_BLEND_ONE : D3D12_BLEND_ZERO;
+        bd->DestBlend = blend == GX_MIX ? D3D12_BLEND_INV_BLEND_FACTOR : blend == GX_ADD ? D3D12_BLEND_ONE : D3D12_BLEND_SRC_COLOR;
         bd->BlendOp = bd->BlendOpAlpha = D3D12_BLEND_OP_ADD;
         bd->SrcBlendAlpha = D3D12_BLEND_ZERO; bd->DestBlendAlpha = D3D12_BLEND_ONE;
     }
@@ -238,6 +252,7 @@ typedef struct {
     float more[8];                      /* c3, c4 */
     int blend; float mix;               /* GX_SET ... */
     ID3D12Resource* c;                  /* t2 */
+    u64 cb;                             /* fog_ps: its constants */
 } gx_input;
 
 /* The view of a resource a pass samples. Of a depth surface: its depth. */
@@ -288,6 +303,7 @@ static int gx_draw(ID3D12GraphicsCommandList* cl, int prog, D3D12_CPU_DESCRIPTOR
     cl->lpVtbl->SetDescriptorHeaps(cl, 1, &s_gx.views);
     cl->lpVtbl->SetGraphicsRoot32BitConstants(cl, 0, 20, c, 0);
     cl->lpVtbl->SetGraphicsRootDescriptorTable(cl, 1, gh);
+    if (in->cb) cl->lpVtbl->SetGraphicsRootConstantBufferView(cl, 2, in->cb);
     cl->lpVtbl->IASetPrimitiveTopology(cl, D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
     const float mix[4] = { in->mix, in->mix, in->mix, in->mix }, one[4] = { 1, 1, 1, 1 };
     if (in->blend == GX_MIX) cl->lpVtbl->OMSetBlendFactor(cl, mix);
@@ -351,7 +367,8 @@ static struct {
     int gain, extra;                    /* the texture that holds this frame's gain (0 = none); GX_TEX_EXTRA is this frame's */
 } s_fx;
 static void off_ds_transition(int i, D3D12_RESOURCE_STATES to);
-static int gx_fx_on(void) { return s_gfx.bloom < 1 || s_gfx.glare < 1 || s_gfx.dof < 1 || s_gfx.ao > 0 || s_out.hdr; }
+static int gx_light_on(void);
+static int gx_fx_on(void) { return s_gfx.bloom < 1 || s_gfx.glare < 1 || s_gfx.dof < 1 || s_gfx.ao > 0 || s_out.hdr || gx_light_on(); }
 
 /* Keep this much of what a surface holds. */
 static void gx_fade(int slot, float keep, const char* what)
@@ -422,6 +439,217 @@ static void gx_ao(int slot, int ds)
     off_ds_transition(ds, zwas);
 }
 
+/* ---------------------------------------------------------------------------
+ * The camera, the sun and the lamps (rsx_light.h)
+ *
+ * Read while the title's draws are recorded, when its constants are in ordinary memory. A frame's scene, its lamps and
+ * its tone curve pass are recorded in that order and drawn before the next frame's, so the last ones read are the ones
+ * the tone curve pass belongs to.
+ * -----------------------------------------------------------------------*/
+static struct {
+    rsx_light l;
+    float last[56];                     /* the constants l was read from */
+    u32 lamps;                          /* vertices of the lamps' draw taken so far */
+    int map_tex, map_rt; u64 map_uid;   /* the stadium's shadow map: a VPTexSlot or an OffRT, -1 = not seen in this frame */
+} s_lit = { .map_tex = -1, .map_rt = -1 };
+
+/* RSX_LIGHT_DUMP=folder[,first[,every[,count]]]: a file per scene with what was read and the scene's depth and colours,
+ * for tools/check_light.py. Scenes are counted from 0. */
+static struct {
+    int on; u32 first, every, left, scenes, n; char dir[400];
+    ID3D12Resource* buf[3]; u32 w[3], h[3], pitch[3], bytes[3]; int waiting; rsx_light l;
+} s_ld = { .on = -1 };
+static int gx_dump_on(void)
+{
+    if (s_ld.on < 0) {
+        const char* e = getenv("RSX_LIGHT_DUMP");
+        s_ld.on = e && *e; s_ld.first = 2; s_ld.every = 1; s_ld.left = 1;
+        if (s_ld.on) {
+            snprintf(s_ld.dir, sizeof s_ld.dir, "%s", e);
+            char* c = strchr(s_ld.dir, ',');
+            if (c) { *c = 0; sscanf(c + 1, "%u,%u,%u", &s_ld.first, &s_ld.every, &s_ld.left); }
+            if (!s_ld.every) s_ld.every = 1;
+        }
+    }
+    return s_ld.on;
+}
+static int gx_light_on(void) { return gx_dump_on() || s_gfx.fog > 0; }
+
+static void gx_light_record(u32 slot, const D3D12DrawRecord* dr, const rsx_state* st)
+{
+    const float (*c)[4] = st->vertex_constants;
+    s_d3d.draws[slot].light = 0;
+    if (!dr->rt_off || dr->no_color || (dr->rt_fmt & 0x1Fu) != 0xBu || !gx_shown_size(dr->rt_w, dr->rt_h)) return;
+    if (memcmp(s_lit.last, c + 160, 48 * sizeof(float)) || memcmp(s_lit.last + 48, c + 204, 8 * sizeof(float))) {
+        if (!rsx_light_read(&s_lit.l, c)) return;
+        memcpy(s_lit.last, c + 160, 48 * sizeof(float)); memcpy(s_lit.last + 48, c + 204, 8 * sizeof(float));
+    }
+    if (rsx_light_ground(&s_lit.l, c)) s_d3d.draws[slot].light = 1;
+}
+
+/* The lamps: four corners each, all at the lamp's place. */
+static void gx_lamp_quads(const rsx_state* st, u32 first, u32 count)
+{
+    rsx_light* l = &s_lit.l;
+    const rsx_vertex_attrib *p = &st->vertex_attribs[0], *n = &st->vertex_attribs[8];
+    if (st->surface_clip_w != st->surface_clip_h || !p->enabled || p->size != 4 || !n->enabled || !st->blend_enable ||
+        !l->camera) return;
+    if (!rsx_light_lamps(l, st->vertex_constants)) {    /* the last step has their colour */
+        const float (*c)[4] = st->vertex_constants;
+        if (l->lamps && c[464][0] == 0.0f && c[459][3] == 1.0f && c[460][0] == l->lamp_raw && !memcmp(c + 260, c + 164, 16 * sizeof(float)) &&
+            c[459][0] >= 0 && c[459][1] >= 0 && c[459][2] >= 0 && c[459][0] <= 4 && c[459][1] <= 4 && c[459][2] <= 4)
+            memcpy(l->lamp_color, c[459], sizeof l->lamp_color);
+        return;
+    }
+    if (!first) s_lit.lamps = 0;
+    if (first != s_lit.lamps) return;
+    for (u32 v = first; v + 4 <= first + count && v / 4 < RSX_MAX_LAMPS; v += 4) {
+        float out[4];
+        rsx_fetch_attrib(st, 0, v, l->lamp[v / 4]);
+        rsx_fetch_attrib(st, 8, v, out);
+        memcpy(l->lamp_out[v / 4], out, sizeof l->lamp_out[0]);
+    }
+    s_lit.lamps = first + count;
+    l->lamps = (int)(s_lit.lamps / 4 < RSX_MAX_LAMPS ? s_lit.lamps / 4 : RSX_MAX_LAMPS);
+    l->lamp_raw = st->vertex_constants[453][0]; l->lamp_level = l->lamp_raw / 8.0f;
+    if (l->lamp_level > 1.0f) l->lamp_level = 1.0f;
+}
+
+/* A draw that reads the stadium's shadow map: which texture is it? */
+static void gx_light_map(const D3D12DrawRecord* dr, u32 sampled)
+{
+    if (s_lit.map_tex >= 0 || s_lit.map_rt >= 0) return;
+    for (int u = 0; u < 16; u++) {
+        if (!((sampled >> u) & 1u) || !dr->tex[u].set || dr->tex[u].w != 512 || dr->tex[u].h != 512 || (dr->tex[u].fmt & 0x9Fu) != 0x85u) continue;
+        /* In a match the title has drawn it, and its smaller sizes with it. In a recorded frame it comes from memory. */
+        if (dr->tex_chain[u] >= 0) { s_lit.map_rt = mip_chain_base(dr->tex_chain[u]); return; }
+        if (dr->tex_rt[u] >= 0) { s_lit.map_rt = dr->tex_rt[u]; return; }
+        for (int i = 0; i < VP_TEX_SLOTS; i++) {
+            const VPTexSlot* t = &s_d3d.vp_tex[i];
+            if (t->res && t->key == dr->tex[u].off && t->w == 512 && t->h == 512) { s_lit.map_tex = i; s_lit.map_uid = t->uid; return; }
+        }
+    }
+}
+/* That texture, readable by a pixel shader, or NULL. */
+static ID3D12Resource* gx_light_ground_map(void)
+{
+    if (s_lit.map_rt >= 0) { off_rt_transition(s_lit.map_rt, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE); return s_d3d.off_rt[s_lit.map_rt].res; }
+    if (s_lit.map_tex < 0 || s_d3d.vp_tex[s_lit.map_tex].uid != s_lit.map_uid) return NULL;
+    return s_d3d.vp_tex[s_lit.map_tex].res;
+}
+
+/* Light in the air, onto the scene. Only where the stadium is: a scene whose field reads the shadow map (a menu's
+ * helmets do not). The lamps are not drawn in every frame, so the last ones hold while the stadium does. */
+#define GX_FOG_HAZE 0.003f      /* light a yard of haze sends on, of the light that reaches it, at full strength */
+#define GX_FOG_SUN  1.6f        /* the sun on the ground, in the scene's light: turf in seven recorded frames gave 1.5 to 1.7 times 1 - night */
+#define GX_FOG_LAMP 1.4f        /* the lamps on the middle of the field. Chosen by eye in a live night match: at 50 the stands under the lamps stay clear */
+static void gx_fog(int slot, int ds)
+{
+    static rsx_lamp_bank bank[RSX_MAX_BANKS]; static float known[8]; static int banks, away;
+    OffRT* r = &s_d3d.off_rt[slot]; OffDS* z = &s_d3d.off_ds[ds]; rsx_light* l = &s_lit.l;
+    ID3D12GraphicsCommandList* cl = s_d3d.cmd_list;
+    const D3D12_RESOURCE_STATES RT = D3D12_RESOURCE_STATE_RENDER_TARGET, SRV = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+    const DXGI_FORMAT fmt = DXGI_FORMAT_R16G16B16A16_FLOAT;
+    const D3D12_RESOURCE_STATES mwas = s_lit.map_rt >= 0 ? s_d3d.off_rt[s_lit.map_rt].st : SRV;
+    ID3D12Resource* map = gx_light_ground_map();
+    if (!map) { if (++away > 60) l->lamps = 0; return; }
+    away = 0;
+    if (!l->camera || z->w != r->w || z->h != r->h || z->s4 != r->s4 || !gx_init()) return;
+    if (l->lamps && (known[0] != (float)l->lamps || memcmp(known + 1, l->lamp[l->lamps - 1], 4 * sizeof(float)) || memcmp(known + 5, l->lamp[0], 3 * sizeof(float)))) {
+        banks = rsx_light_banks(l, bank);
+        known[0] = (float)l->lamps; memcpy(known + 1, l->lamp[l->lamps - 1], 4 * sizeof(float)); memcpy(known + 5, l->lamp[0], 3 * sizeof(float));
+        { static int n = 0; if (PS3_LOG_FIRST(n, 8)) fprintf(stderr, "[ENHANCE] light in the air: %d lamps in %d banks\n", l->lamps, banks); }
+    }
+    const u32 w = rt_hw(r), h = rt_hh(r), part = r->s4 / 2u, aw = (w + part - 1) / part, ah = (h + part - 1) / part;
+    const float lamps = l->lamps ? l->lamp_level * GX_FOG_LAMP * GX_FOG_HAZE : 0.0f, sun = l->sun ? l->day * (1.0f - l->night) * GX_FOG_SUN * GX_FOG_HAZE : 0.0f;
+    if (lamps <= 0 && sun <= 0) return;
+    struct { float world[4][4], lens[4], sun[4], color[4], more[4], lamp[4]; rsx_lamp_bank bank[RSX_MAX_BANKS]; } c = {
+        .lens = { l->lens[0], l->lens[1], 1.0f / l->lens[2], 1.0f / l->lens[3] }, .sun = { l->to_sun[0], l->to_sun[1], l->to_sun[2], sun },
+        .color = { l->color[0], l->color[1], l->color[2], (float)part }, .more = { lamps > 0 ? (float)banks : 0.0f, lamps, 260.0f, 45.0f }, .lamp = { 1, 1, 1, 50.0f } };
+    if (l->lamp_color[0] + l->lamp_color[1] + l->lamp_color[2] > 0) memcpy(c.lamp, l->lamp_color, sizeof l->lamp_color);
+    _Static_assert(sizeof c <= GX_CB_SIZE, "fog_ps constants");
+    memcpy(c.world, l->world, sizeof c.world); memcpy(c.bank, bank, sizeof c.bank);
+    const u32 at = s_gx.cb_next++ % GX_CBS * GX_CB_SIZE;
+    memcpy(s_gx.cb_at + at, &c, sizeof c);
+    const D3D12_RECT all = gx_rect(0, 0, aw, ah);
+    const D3D12_RESOURCE_STATES was = r->st, zwas = z->st;
+    gp_pass_begin(0xBEA3u, aw, ah, 0);          /* a line of its own under GPU_PASSES=1 */
+    gx_input in = { z->res, map, .cb = s_gx.cb->lpVtbl->GetGPUVirtualAddress(s_gx.cb) + at };
+    off_ds_transition(ds, SRV);
+    if (gx_tex(cl, GX_TEX_FOG, aw, ah, fmt, RT) && gx_tex(cl, GX_TEX_FOG2, aw, ah, fmt, RT) &&
+        gx_draw(cl, GX_FOG, gx_rtv(MAX_OFF_RTS + GX_TEX_FOG), fmt, all, &in)) {
+        gx_input on = { gx_tex(cl, GX_TEX_FOG, aw, ah, fmt, SRV), z->res, .more = { c.lens[0], c.lens[1], 0, 0, (float)w, (float)h, 0, (float)part } };
+        gx_draw(cl, GX_FOG_BLUR, gx_rtv(MAX_OFF_RTS + GX_TEX_FOG2), fmt, all, &on);
+        on.a = gx_tex(cl, GX_TEX_FOG2, aw, ah, fmt, SRV); on.number = 1; gx_tex(cl, GX_TEX_FOG, aw, ah, fmt, RT);
+        gx_draw(cl, GX_FOG_BLUR, gx_rtv(MAX_OFF_RTS + GX_TEX_FOG), fmt, all, &on);
+        on.a = gx_tex(cl, GX_TEX_FOG, aw, ah, fmt, SRV); on.number = s_gfx.fog; on.blend = GX_ADD;
+        off_rt_transition(slot, RT);
+        gx_draw(cl, GX_FOG_ADD, off_rt_rtv(slot), (DXGI_FORMAT)r->dxgi, gx_rect(0, 0, w, h), &on);
+        off_rt_transition(slot, was);
+        rt_note_write(slot);
+    }
+    off_ds_transition(ds, zwas);
+    if (s_lit.map_rt >= 0) off_rt_transition(s_lit.map_rt, mwas);
+}
+
+static void gx_dump_write(void)
+{
+    char path[480];
+    snprintf(path, sizeof path, "%s/light_%04u.bin", s_ld.dir, s_ld.n++);
+    FILE* f = fopen(path, "wb");
+    s_ld.waiting = 0;
+    if (!f) { fprintf(stderr, "[LIGHT] cannot write %s\n", path); s_ld.left = 0; return; }
+    const u32 head[4] = { 0x3154474Cu, (u32)sizeof(rsx_light), 3, s_ld.scenes };
+    fwrite(head, sizeof head, 1, f); fwrite(&s_ld.l, sizeof s_ld.l, 1, f);
+    for (int i = 0; i < 3; i++) {
+        const u32 size[3] = { s_ld.buf[i] ? s_ld.w[i] : 0, s_ld.h[i], s_ld.bytes[i] };
+        void* m = NULL; const D3D12_RANGE none = { 0, 0 };
+        fwrite(size, sizeof size, 1, f);
+        if (!size[0]) continue;
+        if (SUCCEEDED(s_ld.buf[i]->lpVtbl->Map(s_ld.buf[i], 0, NULL, &m)) && m) {
+            for (u32 y = 0; y < s_ld.h[i]; y++) fwrite((const u8*)m + (u64)y * s_ld.pitch[i], s_ld.bytes[i], s_ld.w[i], f);
+            s_ld.buf[i]->lpVtbl->Unmap(s_ld.buf[i], 0, &none);
+        }
+        s_ld.buf[i]->lpVtbl->Release(s_ld.buf[i]); s_ld.buf[i] = NULL;
+    }
+    fclose(f);
+}
+static void gx_dump_copy(int i, ID3D12Resource* from, D3D12_RECT part, u32 w, u32 h, DXGI_FORMAT fmt, u32 bytes)
+{
+    ID3D12GraphicsCommandList* cl = s_d3d.cmd_list;
+    s_ld.buf[i] = NULL; s_ld.w[i] = w; s_ld.h[i] = h; s_ld.bytes[i] = bytes; s_ld.pitch[i] = (w * bytes + 255u) & ~255u;
+    if (!from || !gx_tex(cl, GX_TEX_DUMP, w, h, fmt, D3D12_RESOURCE_STATE_RENDER_TARGET) ||
+        !gx_pass(cl, GX_POINT, gx_rtv(MAX_OFF_RTS + GX_TEX_DUMP), fmt, gx_rect(0, 0, w, h), from, &part, NULL, 0)) return;
+    D3D12_HEAP_PROPERTIES hp = {0}; hp.Type = D3D12_HEAP_TYPE_READBACK;
+    D3D12_RESOURCE_DESC rd = {0};
+    rd.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER; rd.Width = (u64)s_ld.pitch[i] * h; rd.Height = 1; rd.DepthOrArraySize = 1;
+    rd.MipLevels = 1; rd.SampleDesc.Count = 1; rd.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+    if (FAILED(s_d3d.device->lpVtbl->CreateCommittedResource(s_d3d.device, &hp, D3D12_HEAP_FLAG_NONE, &rd, D3D12_RESOURCE_STATE_COPY_DEST, NULL,
+                                                             &IID_ID3D12Resource, (void**)&s_ld.buf[i]))) { s_ld.buf[i] = NULL; return; }
+    D3D12_TEXTURE_COPY_LOCATION dl = {0}, sl = {0};
+    sl.pResource = gx_tex(cl, GX_TEX_DUMP, w, h, fmt, D3D12_RESOURCE_STATE_COPY_SOURCE); sl.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+    dl.pResource = s_ld.buf[i]; dl.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+    dl.PlacedFootprint.Footprint.Format = fmt; dl.PlacedFootprint.Footprint.Width = w; dl.PlacedFootprint.Footprint.Height = h;
+    dl.PlacedFootprint.Footprint.Depth = 1; dl.PlacedFootprint.Footprint.RowPitch = s_ld.pitch[i];
+    cl->lpVtbl->CopyTextureRegion(cl, &dl, 0, 0, 0, &sl, NULL);
+    res_retire(s_gxt[GX_TEX_DUMP].res); s_gxt[GX_TEX_DUMP].res = NULL;      /* the next one has another format */
+}
+static void gx_dump(int slot, int ds)
+{
+    const u32 at = s_ld.scenes++;
+    if (s_ld.waiting && at >= (u32)s_ld.waiting) gx_dump_write();       /* a few frames later: the GPU is done with it */
+    if (!s_ld.left || s_ld.waiting || at < s_ld.first || (at - s_ld.first) % s_ld.every) return;
+    OffRT* r = &s_d3d.off_rt[slot]; OffDS* z = &s_d3d.off_ds[ds];
+    const D3D12_RESOURCE_STATES SRV = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, was = r->st, zwas = z->st;
+    const D3D12_RECT all = gx_rect(0, 0, rt_hw(r), rt_hh(r)), map = gx_rect(0, 0, 512, 512);
+    off_ds_transition(ds, SRV); off_rt_transition(slot, SRV);
+    gx_dump_copy(0, z->res, all, rt_hw(r), rt_hh(r), DXGI_FORMAT_R32_FLOAT, 4);
+    gx_dump_copy(1, r->res, all, rt_hw(r), rt_hh(r), DXGI_FORMAT_R16G16B16A16_FLOAT, 8);
+    gx_dump_copy(2, gx_light_ground_map(), map, 512, 512, DXGI_FORMAT_R8G8B8A8_UNORM, 4);
+    off_ds_transition(ds, zwas); off_rt_transition(slot, was);
+    s_ld.l = s_lit.l; s_ld.waiting = (int)at + 4; s_ld.left--;
+}
+
 /* HDR: how much brighter than the title makes it each pixel should be. First from the scene, at the tone curve. */
 static void gx_gain(int slot, int exposure, int flares)
 {
@@ -462,6 +690,7 @@ static void gx_before(const D3D12DrawRecord* dr, u32 sampled)
     const OffRT* target = t >= 0 ? &s_d3d.off_rt[t] : NULL;
     int scene = -1, depth = -1, exposure = -1, flares = -1, glow = -1;
     if (s_gfx.ao > 0) gx_look(dr, target);
+    if (dr->light) gx_light_map(dr, sampled);
     if (!target || dr->vertex_count != 3 || target->dxgi != (u32)DXGI_FORMAT_R8G8B8A8_UNORM || !gx_shown_size(target->w, target->h)) return;
     for (int u = 0; u < 16; u++) {
         const int i = dr->tex_rt[u];
@@ -479,9 +708,13 @@ static void gx_before(const D3D12DrawRecord* dr, u32 sampled)
         return;
     }
     if (flares >= 0 && s_gfx.glare < 1) gx_fade(flares, s_gfx.glare, "glare");
+    const int again = s_fx.done[scene] == s_rt_wseq[scene];
     if (depth >= 0 && s_gfx.ao > 0) gx_ao(scene, depth);
+    if (depth >= 0 && s_gfx.fog > 0 && !again) { gx_fog(scene, depth); s_fx.done[scene] = s_rt_wseq[scene]; }
+    if (depth >= 0 && s_ld.on > 0) gx_dump(scene, depth);
     if (exposure >= 0 && s_out.hdr) gx_gain(scene, exposure, flares);
     s_fx.looked = s_fx.tried = 0;
+    s_lit.map_tex = s_lit.map_rt = -1;
 }
 
 /* After a draw: the glow around lights is a blur at an eighth of the display's size. Depth of field ends in a pass that

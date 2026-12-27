@@ -19,6 +19,7 @@
  *                   how much of the title's glow around lights, light flares and
  *                   depth of field is kept: 0 to 100 (100 = the title's own)
  *   RSX_AO          ambient occlusion: 1 to 100
+ *   RSX_VOLUMETRIC  light in the air, from the sun and from the lamps: 1 to 100
  *   RSX_BRIGHTNESS, RSX_CONTRAST, RSX_SATURATION
  *                   of the finished picture: 50 to 150 (100 = unchanged)
  *   RSX_HDR         on: HDR output where the display has it switched on.
@@ -49,6 +50,7 @@ typedef struct {
     unsigned shadow4;       /* size of shadow maps, in quarters like s4 */
     float    bloom, glare, dof;             /* 0 to 1: 1 = the title's own */
     float    ao;            /* 0 to 1 */
+    float    fog;           /* light in the air: 0 to 1 */
     float    brightness, contrast, saturation;      /* 1 = unchanged */
     int      hdr;           /* RSX_HDR_* */
     float    hdr_white, hdr_peak;           /* nits; peak 0 = the display's */
@@ -130,6 +132,7 @@ static void rsx_enhance_parse(rsx_enhance* s, rsx_enhance_get get, char* bad, un
     s->glare      = rsx_enhance_number(get, "RSX_GLARE", 0, 100, 100, bad, bad_size) / 100.0f;
     s->dof        = rsx_enhance_number(get, "RSX_DOF", 0, 100, 100, bad, bad_size) / 100.0f;
     s->ao         = rsx_enhance_number(get, "RSX_AO", 0, 100, 0, bad, bad_size) / 100.0f;
+    s->fog        = rsx_enhance_number(get, "RSX_VOLUMETRIC", 0, 100, 0, bad, bad_size) / 100.0f;
     s->brightness = rsx_enhance_number(get, "RSX_BRIGHTNESS", 50, 150, 100, bad, bad_size) / 100.0f;
     s->contrast   = rsx_enhance_number(get, "RSX_CONTRAST", 50, 150, 100, bad, bad_size) / 100.0f;
     s->saturation = rsx_enhance_number(get, "RSX_SATURATION", 50, 150, 100, bad, bad_size) / 100.0f;
@@ -467,6 +470,76 @@ static const char rsx_enhance_hlsl[] =
 "        a = sum / max(all, 1e-6);\n"
 "    }\n"
 "    return float4(lerp(1, a, c4.z).xxx, 1);\n"
+"}\n"
+/* Light in the air. fog_ps, at a part of the scene's size: t0 the scene's depth, t1 the stadium's shadow map.
+ *   w0..w3  camera to world (rows, w3 the camera's place); fl  the projection, as c3 above
+ *   fs  direction to the sun, how much light its share is; fc  its colour, texels of depth per output pixel
+ *   fm  number of lamp banks, how much light their share is, the farthest a ray goes, height at which the haze thins out
+ *   fk  the lamps' colour, how far their beams reach
+ *   lb  each bank: place and radius; direction and strength. Units are the title's: yards.
+ * The sun: steps along the ray, each looked up in the shadow map where the sun's light through it meets the ground. The
+ * map knows the ground only: outside the field its black may be a stand or nothing, so there it is read at the field's
+ * edge. The lamps: only the part of the ray inside a bank's cone, in steps of equal angle seen from the lamps, which
+ * takes the fall-off with distance exactly and needs no noise. */
+"cbuffer F : register(b1) { float4 w0, w1, w2, w3, fl, fs, fc, fm, fk, lb[96]; };\n"
+"float forward(float c, float g) { float k = 1 + g * g - 2 * g * c; return (1 - g * g) / (k * sqrt(k)); }\n"
+"float4 fog_ps(float4 pos : SV_Position) : SV_Target {\n"
+"    int part = int(fc.w); int2 p = min(int2(pos.xy) * part + part / 2, int2(c0.xy) - 1);\n"
+"    float2 n = ((p + 0.5) * c0.zw * 2 - 1) * float2(1, -1) * fl.zw;\n"
+"    float3 D = n.x * w0.xyz + n.y * w1.xyz - w2.xyz, O = w3.xyz; float len = length(D); D /= len;\n"
+"    float end = min(fl.y / (fl.x + 1 - 2 * t0.Load(int3(p, 0)).r) * len, fm.z); float3 sum = 0;\n"
+"    if (fs.w > 0) {\n"
+"        float2 lean = -fs.xz / fs.y; float a = 0, j = noise(pos.xy), step1 = end / 32;\n"
+"        [loop] for (int i = 0; i < 32; i++) {\n"
+"            float3 P = O + D * ((i + j) * step1); float2 g = clamp(P.xz + P.y * lean, float2(-26, -59), float2(26, 59));\n"
+"            a += t1.SampleLevel(lin, g / float2(100, 200) + 0.5, 0).r * exp(-max(P.y, 0) / fm.w);\n"
+"        }\n"
+"        sum = fc.rgb * (a * step1 * fs.w * (0.35 + 0.65 * forward(dot(D, fs.xyz), 0.6)));\n"
+"    }\n"
+"    static const float C = 0.9659, C2 = C * C;\n"                              /* a cone of 15 degrees */
+"    [loop] for (int k = 0; k < int(fm.x); k++) {\n"
+"        float4 A = lb[k * 2], B = lb[k * 2 + 1]; float3 v = O - A.xyz;\n"
+"        float dd = dot(D, B.xyz), dv = dot(v, B.xyz), vd = dot(v, D), vv = dot(v, v);\n"
+"        float a = dd * dd - C2, b = dd * dv - C2 * vd, c = dv * dv - C2 * vv, q = b * b - a * c;\n"
+"        float s = 0, e = end;\n"
+"        if (q <= 0) { if (a < 0) continue; if (dv + dd * end * 0.5 < 0) continue; }\n"
+"        else {\n"
+"            q = sqrt(q); float r0 = (-b - q) / a, r1 = (-b + q) / a, lo = min(r0, r1), hi = max(r0, r1);\n"
+"            if (a < 0) { s = max(s, lo); e = min(e, hi); if (dv + dd * (lo + hi) * 0.5 < 0) continue; }\n"      /* in at lo, out at hi */
+"            else if (dd > 0) s = max(s, hi); else e = min(e, lo);\n"                                            /* one end lies in the cone */
+"        }\n"
+"        if (e <= s) continue;\n"
+"        float h = sqrt(max(vv - vd * vd, 0) + A.w * A.w), f0 = atan((s + vd) / h), f1 = atan((e + vd) / h), t = 0;\n"
+"        [unroll] for (int i = 0; i < 6; i++) {\n"
+"            float3 P = v + D * (h * tan(lerp(f0, f1, (i + 0.5) / 6)) - vd); float r = length(P), m = dot(P, B.xyz) / max(r, 1e-3);\n"
+"            float w = saturate((m - C) / (0.9976 - C)); t += w * w * (3 - 2 * w) * exp(-r / fk.w) * (0.5 + 0.5 * forward(dot(P, -D) / max(r, 1e-3), 0.5));\n"
+"        }\n"
+"        sum += fk.rgb * (t / 6 * (f1 - f0) / h * B.w * fm.y);\n"
+"    }\n"
+"    return float4(sum, 1);\n"
+"}\n"
+/* As for ambient occlusion: t0 the light, t1 the depth, c3 the projection, c4.w texels of depth per texel of t0. The
+ * light changes slowly with depth, so what counts is the difference in depth for its size. */
+"float fog_near(float a, float b) { return saturate(1 - abs(a - b) / (0.04 * min(a, b) + 0.3)); }\n"
+"float fog_z(int2 p) { return viewz(t1.Load(int3(min(p * int(c4.w) + int(c4.w) / 2, int2(c4.xy) - 1), 0)).r); }\n"
+"float4 fog_blur_ps(float4 pos : SV_Position) : SV_Target {\n"
+"    int2 p = int2(pos.xy), way = c2.z > 0 ? int2(0, 1) : int2(1, 0); float z = fog_z(p), all = 0.2; float3 sum = at(p).rgb * 0.2;\n"
+"    [unroll] for (int i = -4; i <= 4; i++) if (i != 0) {\n"
+"        int2 q = clamp(p + way * i, int2(0, 0), int2(c0.xy) - 1);\n"
+"        float k = 0.2 * exp(-i * i / 8.0) * fog_near(fog_z(q), z); sum += at(q).rgb * k; all += k;\n"
+"    }\n"
+"    return float4(sum / all, 1);\n"
+"}\n"
+/* Added to the scene. The noise keeps the last steps of the finished picture from showing as bands. */
+"float4 fog_add_ps(float4 pos : SV_Position) : SV_Target {\n"
+"    int2 p = int2(pos.xy); float z = viewz(t1.Load(int3(p, 0)).r), all = 0; float3 sum = 0;\n"
+"    float2 q = (pos.xy - 0.5 - int(c4.w) / 2) / c4.w, f = frac(q); int2 i = int2(floor(q));\n"
+"    [unroll] for (int k = 0; k < 4; k++) {\n"
+"        int2 o = int2(k & 1, k >> 1), t = clamp(i + o, int2(0, 0), int2(c0.xy) - 1);\n"
+"        float w = (o.x ? f.x : 1 - f.x) * (o.y ? f.y : 1 - f.y) * max(fog_near(fog_z(t), z), 0.0005) + 1e-7;\n"
+"        sum += at(t).rgb * w; all += w;\n"
+"    }\n"
+"    return float4(sum / all * c2.z * (0.97 + 0.06 * noise(pos.xy)), 0);\n"
 "}\n"
 /* HDR. The title's own tone curve presses everything above ordinary white into the last steps below 1.0. The scene
  * it is applied to still has the difference, so gain_ps finds, for each pixel, how much brighter it would be had the

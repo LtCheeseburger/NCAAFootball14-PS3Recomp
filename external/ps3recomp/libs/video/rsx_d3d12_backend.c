@@ -26,6 +26,7 @@
 #include "rsx_vertex_fetch.h"
 #include "rsx_texture_layout.h"
 #include "rsx_enhance.h"
+#include "rsx_light.h"
 #include <stdio.h>
 #include <string.h>
 #include <stdlib.h>
@@ -190,6 +191,7 @@ typedef struct {
     ID3D12PipelineState* pso;
     u32   pso_gen;
     int   pso_pending;              /* asked for, not built yet */
+    u32   light;                    /* reads the stadium's shadow map (gx_light_record) */
     u32   fp_scan_at, fp_scan_id;   /* fp_scan's entry for the bytes at fp_snap; good while the entry has this id */
 } D3D12DrawRecord;
 /* An indexed run (upload_tris_vp_ix) may take the next batch; cleared with the records. */
@@ -2009,6 +2011,7 @@ static D3D12_CPU_DESCRIPTOR_HANDLE off_rt_rtv(int slot);
 static void off_rt_transition(int slot, D3D12_RESOURCE_STATES to);
 static u64 s_rt_wseq[MAX_OFF_RTS];   /* write sequence of the last draw, clear or copy into each target */
 static void rt_note_write(int rt);
+static int mip_chain_base(int c);
 #include "rsx_d3d12_enhance.h"
 
 /* ---------------------------------------------------------------------------
@@ -4900,6 +4903,7 @@ static void vp_record_cb(u32 slot, int vs_idx, const D3D12DrawRecord* dr)
 {
     const rsx_state* st = s_d3d.current_rsx_state;
     if (!s_d3d.vp_cb_mapped || !st || slot >= MAX_DRAWS) return;
+    if (dr && gx_light_on()) gx_light_record(slot, dr, st);
     /* FP texcoord scale (b1): 1/size for UNnormalized textures (fmt bit
      * 0x40 -- wave samples everything in texel space), 1.0 otherwise. */
     if (s_d3d.vp_fpcb_mapped) {
@@ -5682,6 +5686,7 @@ typedef struct {
     u32 used_flip;   /* last guest flip that bound it (eviction) */
 } MipChain;
 static MipChain s_mipch[MIPCHAIN_MAX];
+static int mip_chain_base(int c) { return s_mipch[c].lv[0]; }     /* the surface its largest level is copied from */
 static u32 mip_chain_levels_of(int c) { return (c >= 0 && c < MIPCHAIN_MAX && s_mipch[c].res) ? s_mipch[c].levels : 0u; }
 
 static int mip_chain_bind(const D3D12DrawRecord* dr, int u, int rt0)
@@ -11048,6 +11053,7 @@ static void d3d12_draw_arrays(void* ud, u32 primitive, u32 first, u32 count)
     d3d12_flush_if_full(primitive == RSX_PRIMITIVE_QUADS && !gpu_vtx_on() ? count / 2u + 1u : count);   /* six per quad at most */
     const u64 fl_t0 = fl_tsc();
     vtx_mask_update();
+    if (primitive == RSX_PRIMITIVE_QUADS && gx_light_on() && s_d3d.current_rsx_state) gx_lamp_quads(s_d3d.current_rsx_state, first, count);
     const u32 n0 = s_d3d.draw_count, vc0 = (n0 && n0 <= MAX_DRAWS) ? s_d3d.draws[n0 - 1].vertex_count : 0;
     d3d12_draw_arrays_impl(ud, primitive, first, count);
     s_fl_draw += fl_tsc() - fl_t0;
