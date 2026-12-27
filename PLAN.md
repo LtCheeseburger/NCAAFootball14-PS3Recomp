@@ -259,7 +259,7 @@ Fix things in this order. Each step is a milestone with a log checkpoint:
 
 Superseded by the unified roadmap at the end of this file.
 
-Original order: native resolution/widescreen → 60 fps (check sim timing) → FSR1 → motion vectors + depth → DLSS / FSR3 / XeSS → modern AO/shadows/HDR → texture pack pipeline → optional DXR ray-traced shadows/reflections. Each item goes behind a config toggle, and the default stays faithful to the original.
+Original order: native resolution/widescreen → 60 fps (check sim timing) → FSR1 → motion vectors + depth → DLSS / FSR3 / XeSS → modern AO/shadows/HDR → texture pack pipeline (DXR ray tracing: shelved 2026-12-27). Each item goes behind a config toggle, and the default stays faithful to the original.
 
 ---
 

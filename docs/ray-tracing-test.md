@@ -2,6 +2,8 @@
 
 Done 2026-12-27, as planned in the [PC port plan](pc-port-roadmap.md#the-small-test). It is a program of its own, `tools/raytest`; nothing of it is in the game.
 
+**Shelved by the owner the same day: it will not be built into the game or shipped.** The program stays here as a record.
+
 **Verdict: yes.** The shadows line up with the game's own, and building the scene and tracing it takes 1.0 to 1.1 ms per frame at 1440p on the RTX 4070, against a limit of
 4 ms. What stands between this and a feature is not the rays but handing the meshes over, see below.
 

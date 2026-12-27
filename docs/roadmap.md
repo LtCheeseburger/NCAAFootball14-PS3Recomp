@@ -4,7 +4,7 @@ December 27, 2026, checked against the code, the test runs and the release. This
 [road-to-good.md](road-to-good.md), the unified roadmap and phase order in [PLAN.md](../PLAN.md), and the order of
 work in [optimization-plan.md](optimization-plan.md). Those pages keep the technical detail.
 
-What comes after release 2.0, a game that feels made for PC (native menus, Exit Game, 4K, ray tracing), has its own page:
+What comes after release 2.0, a game that feels made for PC (native menus, Exit Game, 4K), has its own page:
 [pc-port-roadmap.md](pc-port-roadmap.md).
 
 ## The four groups
@@ -152,7 +152,8 @@ A crash or a failed setup in a tester's log goes ahead of all of them.
 | Item | Reason |
 |---|---|
 | Running the simulation uncapped | No way to prove physics and AI stay correct. X4 gives the smoothness instead |
-| Vendor frame generation, hardware MSAA | High cost and poor fit, see [modern graphics](modern-graphics-roadmap.md). Ray tracing was on this line until 2026-12-27; its [small test](ray-tracing-test.md) said yes the same day |
+| Ray tracing (RTX, DXR) | Owner's decision, 2026-12-27. The [small test](ray-tracing-test.md) showed it is possible; the test program stays, nothing ships |
+| Vendor frame generation, hardware MSAA | High cost and poor fit, see [modern graphics](modern-graphics-roadmap.md). |
 | Ultrawide | The game itself would have to change its camera, culling and scoreboard. Black bars come with W3 |
 | Ultimate Team | Depends on EA's servers |
 | Sharing a ready-made game or any game files | Everyone builds from their own copy |

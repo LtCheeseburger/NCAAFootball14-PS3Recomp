@@ -14,7 +14,7 @@ Someone who has never heard of recompilation starts the game and notices nothing
 - **Settings** in the game's own menu holds resolution, VSync, frame limit, graphics quality and controls.
 - **Exit Game** is on the main menu, and **Quit to Desktop** in the pause menu.
 - Button pictures match the controller in their hands. No text mentions a PS3.
-- A strong graphics card buys a visibly better picture, up to ray-traced stadium shadows.
+- A strong graphics card buys a visibly better picture, such as sharper shadows and light beams.
 
 *Original PS3* stays available as a preset and stays the reference for every comparison.
 
@@ -87,7 +87,7 @@ Same keys as the settings file, so the launcher, the file and the game never dis
 | Page | Options |
 |---|---|
 | **Display** | Window mode, monitor, resolution, VSync, frame limit, HDR |
-| **Graphics** | Preset, render scale, anti-aliasing, texture filtering, shadows, ambient occlusion, ray tracing |
+| **Graphics** | Preset, render scale, anti-aliasing, texture filtering, shadows, ambient occlusion |
 | **Picture** | Brightness, contrast, saturation, sharpening, bloom, depth of field |
 | **Controls** | Buttons, keyboard, vibration, button pictures |
 | **PC** | Mute in background, FPS display, skip intro videos |
@@ -137,6 +137,9 @@ B4 (score bar separate from the scene) and B5 (readable depth) are in [modern gr
 The open picture faults in N9 come first: better lighting on top of a wrong exposure only hides the fault.
 
 ## Stage 5. Ray tracing
+
+**Shelved by the owner, 2026-12-27. PC21, PC22 and PC23 will not be built or shipped.** The test program and its results stay in the repository, outside the game
+and outside releases. The rest of this section is kept as a record.
 
 DXR is the Windows interface; RTX is NVIDIA's name for its hardware. Building on DXR covers NVIDIA RTX, Radeon RX 6000 and later, and
 Intel Arc. It is always optional and off by default.
@@ -192,12 +195,12 @@ compiled before release. The game's own shaders stay as they are.
 |--:|---|---|
 | 1 | W3, W4 | Borderless window and a visibly sharper field |
 | 2 | PC5, PC6, then Circle to exit | First native menu action |
-| 3 | PC16, beside step 2 | Done: [camera and light](camera-and-light.md) found, stages 4 and 5 are realistic |
+| 3 | PC16, beside step 2 | Done: [camera and light](camera-and-light.md) found, stage 4 is realistic |
 | 4 | PC8, PC9 | Settings inside the game |
 | 5 | W5, W6 | 1440p and 4K |
 | 6 | W7, PC10, PC11, PC12 | Exit Game tile and menus as a mod |
-| 7 | Ray tracing small test | Done: [yes](ray-tracing-test.md) |
-| 8 | PC17 to PC20, PC21 to PC23 as far as the tests allow | Modern picture |
+| 7 | Ray tracing small test | Done: [possible](ray-tracing-test.md), then shelved |
+| 8 | PC17 to PC20 | Modern picture |
 | 9 | Stage 6 | Release 3.0 |
 
 Steps 1 to 3 are small and can start now. Nothing here goes ahead of an open **need** in [roadmap.md](roadmap.md): a crash, a lost save
@@ -219,7 +222,7 @@ or a failed setup always comes first.
 | Where does Exit Game go? | In place of Ultimate Team at first, its own tile once PC10 can add one |
 | Which look is the default? | The enhanced picture at the monitor's resolution, with *Original PS3* one click away |
 | Does the launcher stay? | Yes, for setup, mods, saves and updates. Playing should not need it |
-| Is ray tracing required for 3.0? | No. 3.0 is stages 1 to 3, the parts of stage 4 that worked, and polish |
+| Is ray tracing part of 3.0? | No, it is shelved (2026-12-27). 3.0 is stages 1 to 3, the parts of stage 4 that worked, and polish |
 
 ## What could make this fail
 

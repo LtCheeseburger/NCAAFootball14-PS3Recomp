@@ -20,7 +20,7 @@ We see GPU commands, not a scene. The renderer receives draws, shaders, 468 vert
 is a player", where the light is, or what the camera matrix is. That is the real cost of most items below.
 
 *2026-12-27: the executable refers to camera, light and previous-frame matrices by name, so B6 and B7 may be easier than rated here, and
-ray tracing gets a small test. Not yet checked in a running match. See the [PC port roadmap](pc-port-roadmap.md#what-already-helps).*
+ray tracing got a [small test](ray-tracing-test.md) and was then shelved. Not yet checked in a running match. See the [PC port roadmap](pc-port-roadmap.md#what-already-helps).*
 
 ## Shared building blocks
 
