@@ -73,10 +73,16 @@ A frame at 60 FPS has 16.7 ms. The processor's share did not change: 4.1 to 4.9 
 | Real game, 4K, SMAA, sharpening, 16x, 285 s | The same |
 | Video memory, highest seen | 884 MB at the original settings, 1129 MB at 1440p, 1428 MB at 4K |
 
-**Open: slow stretches at 4K.** Plays ran at 60 FPS most of the time, but the 4K run had seven stretches in the stadium of 7 to 23 frames at
-57 to 70 ms of GPU time each (about a second at 15 FPS), several where a cutscene hands over to a play. 1440p had shorter ones (up to 10 frames, 26 to
-51 ms), and the original settings three of 4 to 8 frames at 27 to 29 ms. Some followed the test's own screenshots and captures, but not all.
-The likely cause is the graphics card still running at its idle clock: 5 ms of work at 2805 MHz takes about 67 ms at 210 MHz. That is not
-confirmed. It needs a run without screenshots, with the card's clock logged.
+**Open: slow stretches at 4K.** Plays run at 60 FPS, but at 4K the game drops to about 15 FPS for 20 frames (1.2 to 1.5 s), often where a
+cutscene hands over to a play. Two 4K runs had six each, one of the runs without any screenshots. Every one lasted 19 to 22 frames. The
+original settings and 1440p have such stretches too, but cheap enough not to matter there:
+
+| GPU time per frame | Original | 1440p | 4K |
+|---|--:|--:|--:|
+| During the stretch | 8 to 9 ms | 18 ms | 57 to 71 ms |
+| Right after it | about 2 ms | 2 ms | 2 to 4 ms |
+
+The fixed length and the growth with the resolution point to an effect the game draws for 20 frames. It is not the card's idle clock: that
+was logged ten times a second, and it was at full speed for most of each stretch. Which effect it is has not been found yet.
 
 **Not checked:** a full game at any of these sizes, night, rain, Dynasty and Road to Glory screens, and any graphics card but the RTX 4070.
