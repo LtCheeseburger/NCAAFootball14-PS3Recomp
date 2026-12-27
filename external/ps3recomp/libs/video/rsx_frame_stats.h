@@ -12,7 +12,7 @@ typedef struct {
     double   render;     /* in render_frame, with the three waits below in it */
     double   gpuwait;    /* waiting for the GPU before a batch */
     double   present, nextwait;
-    double   compile;    /* compiling shaders */
+    double   compile;    /* waiting for pipelines that were not ready (compiles: how many) */
     double   gpu;        /* the GPU's own time for one batch, 0 when it was not measured */
     double   hold;       /* the game's frame limit holding the queue */
     unsigned flips, draws, batches, compiles;

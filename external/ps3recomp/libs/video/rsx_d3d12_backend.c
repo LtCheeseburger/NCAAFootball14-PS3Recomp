@@ -49,12 +49,16 @@
 #include <d3dcompiler.h>
 #include <ctype.h>
 #include "rsx_d3d12_device.h"
+#define RSX_PIPE_INTERNAL
+#include "rsx_d3d12_pipelines.h"
 extern u32 cellGcm_flip_request_count(void);   /* cellGcmSys.c; RSX_CAP_KEY_CLOCK=flips */
 
 /* Link libraries */
 #pragma comment(lib, "d3d12.lib")
 #pragma comment(lib, "dxgi.lib")
 #pragma comment(lib, "d3dcompiler.lib")
+
+static void pipe_start(void);
 
 /* ---------------------------------------------------------------------------
  * Constants
@@ -184,6 +188,7 @@ typedef struct {
     /* The pipeline render_frame's first pass found, for its second; good while pso_gen is still s_pso_gen. */
     ID3D12PipelineState* pso;
     u32   pso_gen;
+    int   pso_pending;              /* asked for, not built yet */
     u32   fp_scan_at, fp_scan_id;   /* fp_scan's entry for the bytes at fp_snap; good while the entry has this id */
 } D3D12DrawRecord;
 /* An indexed run (upload_tris_vp_ix) may take the next batch; cleared with the records. */
@@ -293,8 +298,7 @@ typedef struct {
  * vs dbgfont-gcm's text VP); compiling only the first left later draws
  * transformed by the wrong program (text offscreen). */
 typedef struct {
-    u32 hash;               /* FNV-1a of the ucode */
-    ID3DBlob* vs;
+    u32 hash;               /* FNV-1a of the ucode; names the program in rsx_d3d12_pipelines.c, which has the shader */
     int uses_c03;
     u32 in_mask;            /* ATTRn the program reads (input.aN in its HLSL) */
 } VPVSEntry;
@@ -610,6 +614,7 @@ static double perf_now(void)
 /* Shader compile statistics (always on, printed every 64 compiles): which
  * stage's D3DCompile dominates a frame, and how often the PS blob cache hits. */
 static unsigned s_sc_vs_n, s_sc_ps_n, s_sc_ps_hit; static double s_sc_vs_t, s_sc_ps_t;
+static SRWLOCK s_sc_lock = SRWLOCK_INIT;   /* these, and used.txt: shaders are compiled on several threads */
 /* Hash index over the guest-FP PSO cache (s_d3d.vp_fp): entry index + 1, 0 = empty.
  * The cache used to be searched linearly, which capped it at a few thousand
  * entries; NCAA 14's in-game working set is far larger, and at 4096 with FIFO
@@ -756,12 +761,14 @@ static FILE* shader_used_open(const char* dir)
     }
     return fopen(pth, "a");
 }
-/* The graphics thread needed this one, from the disk or compiled. */
+/* This one was needed, from the disk or compiled. */
 static void shader_used(const char* dir, const char* kind, u64 h, size_t len)
 {
     static FILE* f; static int init = 0;
+    AcquireSRWLockExclusive(&s_sc_lock);
     if (!init) { init = 1; f = shader_used_open(dir); }
     if (f && shader_used_add(h)) { fprintf(f, "%s_%016llX_%zu.cso\n", kind, (unsigned long long)h, len); fflush(f); }
+    ReleaseSRWLockExclusive(&s_sc_lock);
 }
 static ID3DBlob* fp_disk_load_k(const char* kind, u64 h, size_t len)
 {
@@ -792,8 +799,6 @@ static void fp_disk_store_k(const char* kind, u64 h, size_t len, ID3DBlob* b)
     if (ok) MoveFileExA(tmp, pth, MOVEFILE_REPLACE_EXISTING); else DeleteFileA(tmp);
 }
 
-static ID3DBlob* fp_disk_load(u64 h, size_t len) { return fp_disk_load_k("ps2", h, len); }
-static void fp_disk_store(u64 h, size_t len, ID3DBlob* b) { fp_disk_store_k("ps2", h, len, b); }
 static double s_sc_cpu;   /* thread CPU seconds spent in PS compiles */
 static double sc_cpu(void) { FILETIME a, b, k, u; GetThreadTimes(GetCurrentThread(), &a, &b, &k, &u);
     return ((double)(((unsigned long long)k.dwHighDateTime << 32) | k.dwLowDateTime) +
@@ -1634,6 +1639,7 @@ static int init_d3d12(u32 width, u32 height)
                 sig->lpVtbl->GetBufferPointer(sig), sig->lpVtbl->GetBufferSize(sig),
                 &IID_ID3D12RootSignature, (void**)&s_d3d.vp_root_sig);
             sig->lpVtbl->Release(sig);
+            pipe_start();
         } else if (err) { printf("[D3D12] VP root sig: %s\n", (const char*)err->lpVtbl->GetBufferPointer(err)); err->lpVtbl->Release(err); }
 
         /* raw float4 vertex buffer + constant bank (both UPLOAD, persistently mapped) */
@@ -2386,14 +2392,24 @@ static void rsx_capture_frame(u32 fi, u32 ndraws, u32 capidx)
 
 /* Decompile the captured RSX vertex program to HLSL and build the VP PSO
  * (decompiled VS + atlas alpha-test PS). One-shot per program. */
-static void compile_vp(void)
+/* The translator works in static buffers. */
+static int vp_decompile(const u8* code, u32 len, char* out, u32 cap)
 {
     extern int rsx_vp_decompile(const uint8_t*, u32, char*, u32);
+    static SRWLOCK lock = SRWLOCK_INIT;
+    AcquireSRWLockExclusive(&lock);
+    const int n = rsx_vp_decompile(code, len, out, cap);
+    ReleaseSRWLockExclusive(&lock);
+    return n;
+}
+
+static void compile_vp(void)
+{
     const rsx_state* st = s_d3d.current_rsx_state;
     if (!st || st->vp_ucode_bytes < 16 || !s_d3d.vp_root_sig) return;
 
     static char hlsl[64 * 1024];
-    int ni = rsx_vp_decompile(st->vp_ucode, st->vp_ucode_bytes, hlsl, sizeof hlsl);
+    int ni = vp_decompile(st->vp_ucode, st->vp_ucode_bytes, hlsl, sizeof hlsl);
     /* Does this VP read vp_c[0..3]? Gates the garbage-projection fallback:
      * programs keeping their MVP elsewhere (gcm/cube: c[256..259]) must not
      * have c[0..3] stomped nor the viewport z-lane overridden. */
@@ -2645,7 +2661,6 @@ static u64 vp_hash_fast(const u8* p, u32 n)
 
 static int vp_get_vs(const rsx_state* st)
 {
-    extern int rsx_vp_decompile(const uint8_t*, u32, char*, u32);
     if (!st || st->vp_ucode_bytes < 16) return -1;
     /* The last draw's program, unless a word of the store or the start has changed since (vp_dirty). */
     static const rsx_state* s_last; static int s_last_slot = -1;
@@ -2681,12 +2696,8 @@ static int vp_get_vs(const rsx_state* st)
             s_vp_find[fi].h = fast; s_vp_find[fi].len = vlen; s_vp_find[fi].slot = i + 1;
             return s_last_slot = i;
         }
-    /* programs whose compile failed: do not retry on every draw */
-    static u32 s_vsfail[256]; static unsigned s_vsfail_n;
-    for (unsigned q = 0; q < s_vsfail_n && q < 256u; q++) if (s_vsfail[q] == hash) return -1;
-
     static char hlsl[262144];
-    int ni = rsx_vp_decompile(vuc, vlen, hlsl, sizeof hlsl);
+    int ni = vp_decompile(vuc, vlen, hlsl, sizeof hlsl);
     if (ni <= 0) return -1;
     if (s_vs_gpu && !vs_hlsl_gpu_fetch(hlsl, sizeof hlsl)) {
         static int _n = 0; if (PS3_LOG_FIRST(_n, 4)) fprintf(stderr, "[GPU_VTX] VS rewrite failed; CPU path for this program%c", 10);
@@ -2806,36 +2817,16 @@ static int vp_get_vs(const rsx_state* st)
                             fprintf(f, " %02X%02X%02X%02X", b[3], b[2], b[1], b[0]); }
                         fprintf(f, "\n"); }
                     fprintf(f, " */\n%s", hlsl); fclose(f); } } }
-    ID3DBlob* vb = NULL; ID3DBlob* e = NULL;
-    /* Compiled VS cached on disk like the pixel shaders (RSX_FP_CACHE_DIR): the
-     * GPU_VTX variants take ~1.5 s each in fxc, ~90 of them in-game. */
-    const size_t vhl = strlen(hlsl);
-    u64 vhh = 1469598103934665603ull;
-    for (size_t q = 0; q < vhl; q++) { vhh ^= (u8)hlsl[q]; vhh *= 1099511628211ull; }
-    HRESULT hr = S_OK;
-    vb = fp_disk_load_k("vs1", vhh, vhl);
-    if (!vb) {
-        double _sct = sc_now();
-        hr = D3DCompile(hlsl, vhl, "guest_vp2", NULL, NULL, "main", "vs_5_0", 0, 0, &vb, &e);
-        s_sc_vs_t += sc_now() - _sct; s_sc_vs_n++; sc_report();
-        if (SUCCEEDED(hr) && vb) fp_disk_store_k("vs1", vhh, vhl, vb);
-    }
-    if (e) e->lpVtbl->Release(e);
-    if (FAILED(hr) || !vb) {
-        static int _e=0; if (PS3_LOG_FIRST(_e, 4)) printf("[VP] per-draw VS compile FAIL (hash=0x%08X)\n", hash);
-        if (s_vsfail_n < 256u) s_vsfail[s_vsfail_n++] = hash;
-        return -1;
-    }
+    /* A worker compiles it while the rest of the batch is recorded (rsx_d3d12_pipelines.c). */
+    rsx_pipe_vs(hash, vuc, vlen, hlsl, !s_vs_gpu);
     int slot;
     if (s_d3d.vp_vs_n < VP_VS_CACHE) slot = s_d3d.vp_vs_n++;
     else {  /* evict slot 0 */
-        if (s_d3d.vp_vs[0].vs) s_d3d.vp_vs[0].vs->lpVtbl->Release(s_d3d.vp_vs[0].vs);
         memmove(&s_d3d.vp_vs[0], &s_d3d.vp_vs[1], sizeof(VPVSEntry)*(VP_VS_CACHE-1));
         memset(s_vp_find, 0, sizeof s_vp_find);
         slot = VP_VS_CACHE - 1;
     }
     s_d3d.vp_vs[slot].hash = hash;
-    s_d3d.vp_vs[slot].vs   = vb;
     { u32 m = 0; const char* q = hlsl;
       while ((q = strstr(q, "input.a")) != NULL) {
           q += 7; int k = 0, nd = 0;
@@ -3303,6 +3294,491 @@ static const FPScan* fp_scan(u32 off, const u8* p)
     return e;
 }
 
+/* ---- A pipeline from its key, in three steps that run on any thread (rsx_d3d12_pipelines.c) ---- */
+#define FP_TEXT_MAX RSX_FP_HLSL_BUFFER_SIZE
+static u32 vp_hash_ucode(const u8* p, u32 n);
+static u32 pipe_program_hash(int fragment, const u8* code, u32 len)
+{
+    return fragment ? rsx_fp_code_hash(code, len) : vp_hash_ucode(code, len);
+}
+static int pipe_vs_text(const u8* code, u32 len, char* text) { return vp_decompile(code, len, text, FP_TEXT_MAX); }
+/* 1. The fragment program's HLSL. fp_addr is 0 when no draw asked yet; only messages and debug switches use it. */
+static int pipe_ps_text(const RsxPipeKey* k, const u8* fpu, u32 fp_addr, char* hlsl, char* tmp)
+{
+    const u32 ctrl = k->ctrl, cube_mask = k->cube_mask, unnorm_mask = k->unnorm_mask, uhash = k->fs;
+    (void)tmp;
+    /* The third parameter is the SET_SHADER_CONTROL word; its 0x40 bit picks
+     * the export registers (r0/r2/r3/r4 for 32-bit, h0/h4/h6/h8 for 16-bit).
+     * Each draw records that bit (fp_ctrl, also part of the pipeline key), so
+     * pass it rather than letting the decompiler guess from "was r0 written".
+     * The guess fails on a program that uses r0 as a temp and exports through
+     * h0: God of War HD's 2x-AA resolve computes (B-A)/2 in r0 and the average
+     * in h0, and with r0 exported every 3D frame came out black. The depth
+     * export bits come with it: the same resolve writes the scene depth it
+     * reads from the AA depth surface into the resolved one, and without them
+     * it wrote the quad's own depth there, so every depth-tested pass after it
+     * (shadows, fog, rain, glows) was rejected.
+     * RSX_FP_CTRL_AUTO=1 restores the guess. */
+    static int ctrl_auto = -1;
+    if (ctrl_auto < 0) ctrl_auto = getenv("RSX_FP_CTRL_AUTO") ? 1 : 0;
+    /* The sRGB bit is part of the cache key (ctrl is stored below as is) but
+     * not a SHADER_CONTROL bit: strip it only from what the decompiler sees. */
+    const int srgb_out = (ctrl & FP_CTRL_SRGB_OUT) != 0;
+    u32 fp_ctrl = ctrl_auto ? RSX_FP_CTRL_AUTO : (ctrl & ~FP_CTRL_SRGB_OUT);
+    /* Inline constants come from b1 (fp_k[], refilled from the ucode every draw,
+     * see the b1 upload), not literals: the pipeline cache is keyed on a hash
+     * that skips them, so a literal compile kept the FIRST draw's constants for
+     * every later draw of the program, and every PSO miss produced new HLSL
+     * text (NCAA 14 in-game: 10,000+ distinct pixel-shader compiles a run, no
+     * cache hit across runs). The buffered decompile's own cbuffer is rewritten
+     * onto the backend's b1 layout: 4 texscale + 1 alpha-test float4, then
+     * fp_k[64]. fp_alpha stays zero (WPOS = host position, as before).
+     * FP_NO_KBUF=1 restores literal constants. */
+    int n = -1, literal = 0;
+    { static int nokb = -1; if (nokb < 0) nokb = getenv("FP_NO_KBUF") ? 1 : 0;
+      u32 nk = 0;
+      if (!nokb) {
+          n = rsx_fp_decompile_buffered_shadow_color_expand_vol_ex(fpu, FP_MAX_BYTES, fp_ctrl, 0u,
+                  cube_mask >> 16, k->shadow, k->gamma, k->expand, hlsl, FP_TEXT_MAX, &nk);
+          if (n > 0) {
+              char from[160], to[256];
+              snprintf(from, sizeof from, "cbuffer PSConstants : register(b1) {\n"
+                       "    float4 fp_constants[%u];\n    float4 fp_alpha;\n};\n", nk ? nk : 1u);
+              snprintf(to, sizeof to, "cbuffer PSConstants : register(b1) {\n"
+                       "    float4 _rsx_b1_head[5];\n    float4 fp_constants[%u];\n};\n"
+                       "static const float4 fp_alpha = float4(0,0,0,0);\n", nk ? nk : 1u);
+              if (nk > FP_K_MAX || !strstr(hlsl, from)) n = -1;
+              else hlsl_replace_all(hlsl, FP_TEXT_MAX, from, to);
+          }
+      }
+      if (n <= 0 && !nokb) { static int _w = 0; if (PS3_LOG_FIRST(_w, 8))
+          fprintf(stderr, "[FP] fp=0x%08X: %u inline constants, compiled with literals "
+                          "(draws sharing its code reuse these constants)%c", fp_addr, nk, 10); }
+      if (n <= 0) literal = 1, n = rsx_fp_decompile(fpu, FP_MAX_BYTES, fp_ctrl, hlsl, FP_TEXT_MAX); }
+    if (n <= 0) { static int _e=0; if(PS3_LOG_FIRST(_e, 16)) printf("[FP] decompile fail (fp=0x%08X)\n", fp_addr); return 0; }
+    if (unnorm_mask) {
+        rsx_fp_apply_unnorm_scale(hlsl, FP_TEXT_MAX, unnorm_mask, (const u32 (*)[3])k->unnorm_dim, cube_mask & 0xFFFFu, 0);
+    }
+    if (k->nrt > 0 && fp_apply_dynamic_alpha_test(hlsl, FP_TEXT_MAX) < 0) {
+        static int _w = 0; if (PS3_LOG_FIRST(_w, 8))
+            fprintf(stderr, "[FP] fp=0x%08X: alpha test not applied (output not found)%c", fp_addr, 10); }
+    if (srgb_out && rsx_fp_apply_srgb_output(hlsl, FP_TEXT_MAX) < 0) {
+        static int _w = 0; if (PS3_LOG_FIRST(_w, 8))
+            fprintf(stderr, "[FP] fp=0x%08X: sRGB output requested but not applied%c", fp_addr, 10); }
+    /* FP_LIST=1: every program the title actually compiles, with its size. A
+     * fragment program that hangs the GPU shows up here as an implausible
+     * instruction count long before it shows up as a TDR. */
+    { static int fl = -1; if (fl < 0) fl = getenv("FP_LIST") ? 1 : 0;
+      if (fl) fprintf(stderr, "[FPLIST] fp=0x%08X instrs=%d hlsl=%u bytes%c",
+                      fp_addr, n, (unsigned)strlen(hlsl), 10); }
+    /* FP_DUMP=<n>: the first n compiled programs (1 = the old default of 4). */
+    if (getenv("FP_DUMP")) { static int _d=0, _cap=-1;
+      if (_cap < 0) { _cap = atoi(getenv("FP_DUMP")); if (_cap <= 1) _cap = 4; }
+      if (PS3_LOG_FIRST(_d, _cap)) {
+        FILE* f = fopen("fp_dump.hlsl", _d==1 ? "w" : "a");
+        if (f) {
+            const u8* uc = fpu;
+            fprintf(f, "/* fp_addr=0x%08X raw:", fp_addr);
+            for (int _b = 0; _b < 32; _b++) fprintf(f, " %02X", uc[_b]);
+            fprintf(f, " */\n%s\n", hlsl); fclose(f);
+        } } }
+
+    /* FP_PICK=<hex fp_addr>: write just that program, whatever order it compiles
+     * in. fp_dump.hlsl keeps only the first four, same trap as vp2_dump.hlsl. */
+    { static const char* fpk = (const char*)1; static u32 wantf = 0; static int done = 0;
+      if (fpk == (const char*)1) { fpk = getenv("FP_PICK");
+                                   wantf = fpk ? (u32)strtoul(fpk, NULL, 16) : 0; }
+      if (wantf && !done && fp_addr == wantf) { done = 1;
+          FILE* f = fopen("duck_fp.hlsl", "w");
+          if (f) { fprintf(f, "/* fp_addr=0x%08X, %d instrs */%s", fp_addr, n, hlsl);
+                   fclose(f); }
+          fprintf(stderr, "[DUCKFP] wrote duck_fp.hlsl (fp=0x%08X, %d instrs)%c",
+                  fp_addr, n, 10);
+      } }
+
+    /* Debug FP_ONE=<hex fp_addr>: force that program's colour output to
+     * all-ones (e.g. wave's colour-detect -> full mask -> island borders
+     * everywhere -> the water sim must visibly radiate if it works). */
+    { const char* f1 = getenv("FP_ONE");
+      if (f1 && (u32)strtoul(f1, NULL, 16) == fp_addr) {
+          /* Match the assignment, not one exact spelling of it: the final
+           * register is r[N] for some programs and h[N] for others, and the old
+           * fixed "= r[0];" anchor silently did nothing for every h[] shader --
+           * so this switch appeared to have no effect and was useless for
+           * identifying which program draws what. Rewrite the expression with a
+           * proper length-changing splice. */
+          char* rp = strstr(hlsl, "_po.c0 = ");
+          if (rp) {
+              char* semi = strchr(rp, ';');
+              if (semi) {
+                  static const char rep[] = "_po.c0 = (1.0).xxxx";
+                  size_t oldlen = (size_t)(semi - rp), newlen = sizeof(rep) - 1;
+                  size_t tail = strlen(semi) + 1;
+                  if ((rp - hlsl) + newlen + tail < FP_TEXT_MAX) {
+                      memmove(rp + newlen, semi, tail);
+                      memcpy(rp, rep, newlen);
+                  }
+                  (void)oldlen;
+              }
+          }
+      } }
+    /* FP_TEX=1: make every program output its unit-0 texture sample verbatim.
+     * Separates "the texture is wrong" from "the shading tints it" in one run,
+     * without having to identify which program draws which surface first. */
+    /* FP_SHOW=<hlsl expr>: replace a program's colour output with an arbitrary
+     * expression (e.g. FP_SHOW=h[1]) so an intermediate register can be looked
+     * at directly. Restrict with FP_TEX_FP=<hex>. Reading a 69-instruction
+     * shader to guess which term carries a bad value is slower and less certain
+     * than displaying the terms. */
+    /* FP_KILL=<hex fp_addr>: make that program discard every fragment, so what
+     * it covers becomes visible. Distinguishes "this surface shades black" from
+     * "this surface is correct and something else is missing behind it". */
+    { const char* kf = getenv("FP_KILL");
+      if (kf && (u32)strtoul(kf, NULL, 16) == fp_addr) {
+          char* rp = strstr(hlsl, "PSOut _po;");
+          if (rp) {
+              const char* ins = "discard; ";
+              size_t nl = strlen(ins), tail = strlen(rp) + 1;
+              if ((size_t)(rp - hlsl) + nl + tail < FP_TEXT_MAX) {
+                  memmove(rp + nl, rp, tail);
+                  memcpy(rp, ins, nl);
+                  fprintf(stderr, "[FPKILL] fp=0x%X discards%c", fp_addr, 10);
+              }
+          }
+      } }
+    { const char* sh = getenv("FP_SHOW");
+      const char* only = getenv("FP_TEX_FP");
+      if (sh && (!only || (u32)strtoul(only, NULL, 16) == fp_addr)) {
+          char* rp = strstr(hlsl, "_po.c0 = ");
+          if (rp) { char* semi = strchr(rp, ';');
+            if (semi) {
+                char rep[256];
+                snprintf(rep, sizeof rep, "_po.c0 = float4((%s).xyz, 1.0)", sh);
+                size_t newlen = strlen(rep), tail = strlen(semi) + 1;
+                if ((size_t)(rp - hlsl) + newlen + tail < FP_TEXT_MAX) {
+                    memmove(rp + newlen, semi, tail);
+                    memcpy(rp, rep, newlen);
+                    fprintf(stderr, "[FPSHOW] fp=0x%X output replaced with %s%c",
+                            fp_addr, sh, 10);
+                }
+            } }
+      } }
+    /* Retarget the samplers the guest bound as CUBE textures. The decompiler
+     * always emits 2D samplers; a cube is sampled with a 3-component direction
+     * and no texel-scale, and the emitted coordinate always ends in the fixed
+     * tail ".xy * rsx_texscale[N].xy", so both edits are exact replacements. */
+    /* Volume units: Texture3D, sampled with three coordinates. */
+    if (cube_mask >> 16) {
+        const u32 vol_mask = cube_mask >> 16;
+        { static int _n = 0; if (PS3_LOG_FIRST(_n, 4)) {
+            fprintf(stderr, "[VOLTEX] fp=0x%X compiled with volume units mask 0x%X%c",
+                    fp_addr, vol_mask, 10);
+            const char* dd = getenv("FP_DUMP_VOL");
+            if (dd) { char pth[600]; snprintf(pth, sizeof pth, "%s/vol_%d_fp%08X.hlsl", dd, _n, fp_addr);
+                      FILE* f = fopen(pth, "w"); if (f) { fputs(hlsl, f); fclose(f); } } } }
+    }
+    if (cube_mask & 0xFFFFu) {
+        for (int _u = 0; _u < 4; _u++) {
+            if (!(cube_mask & (1u << _u))) continue;
+            char f1[64], r1[64], f2[64], r2[64];
+            snprintf(f1, sizeof f1, "Texture2D    rsx_tex%d", _u);
+            snprintf(r1, sizeof r1, "TextureCube  rsx_tex%d", _u);
+            hlsl_replace_all(hlsl, FP_TEXT_MAX, f1, r1);
+            snprintf(f1, sizeof f1, "Texture2D rsx_tex%d", _u);
+            snprintf(r1, sizeof r1, "TextureCube rsx_tex%d", _u);
+            hlsl_replace_all(hlsl, FP_TEXT_MAX, f1, r1);
+            snprintf(f2, sizeof f2, ".xy * rsx_texscale[%d].xy", _u);
+            snprintf(r2, sizeof r2, ".xyz");
+            hlsl_replace_all(hlsl, FP_TEXT_MAX, f2, r2);
+        }
+        { static int _n = 0; if (PS3_LOG_FIRST(_n, 4))
+            fprintf(stderr, "[CUBE] fp=0x%X compiled with cube units mask 0x%X%c",
+                    fp_addr, cube_mask, 10); }
+    }
+    /* FP_IDCOLOR=1: give every fragment program a distinct flat colour derived
+     * from its address. One frame then shows which program paints which surface,
+     * instead of one run per candidate to test them by elimination. */
+    if (getenv("FP_IDCOLOR")) {
+        char* rp = strstr(hlsl, "_po.c0 = ");
+        if (rp) {
+            char* semi = strchr(rp, ';');
+            if (semi) {
+                /* Mix properly: every fp address in a title tends to share low
+                 * bits (they all end 0x01/0x81 here), so a single multiply left
+                 * one channel constant across all programs and made distinct
+                 * shaders look like the same colour. */
+                u32 hsh = fp_addr * 2654435761u;
+                hsh ^= hsh >> 13; hsh *= 0x5BD1E995u; hsh ^= hsh >> 15;
+                /* Force the top bit on in each channel: a hash that happens to
+                 * land near black is indistinguishable from "this surface was
+                 * never painted", which is the exact question the mode exists
+                 * to answer. */
+                float cr = (float)(((hsh >> 16) & 0x7F) | 0x80) / 255.0f;
+                float cg = (float)(((hsh >>  8) & 0x7F) | 0x80) / 255.0f;
+                float cb = (float)(((hsh      ) & 0x7F) | 0x80) / 255.0f;
+                char rep[128];
+                snprintf(rep, sizeof rep, "_po.c0 = float4(%.3f,%.3f,%.3f,1.0)", cr, cg, cb);
+                size_t newlen = strlen(rep), tail = strlen(semi) + 1;
+                if ((size_t)(rp - hlsl) + newlen + tail < FP_TEXT_MAX) {
+                    memmove(rp + newlen, semi, tail);
+                    memcpy(rp, rep, newlen);
+                    fprintf(stderr, "[FPID] fp=0x%X -> rgb(%.0f,%.0f,%.0f)%c",
+                            fp_addr, cr*255, cg*255, cb*255, 10);
+                }
+            }
+        }
+    }
+    /* FP_TEX=<unit>: output that unit's sample verbatim. FP_TEX_FP=<hex> limits
+     * it to one program, so one surface can be inspected without repainting the
+     * whole scene. FP_TEX_UV=1 samples with the same texcoord the program uses
+     * for that unit rather than tc0. */
+    if (getenv("FP_TEX") && (!getenv("FP_TEX_FP") ||
+        (u32)strtoul(getenv("FP_TEX_FP"), NULL, 16) == fp_addr)) {
+        int _un = atoi(getenv("FP_TEX"));
+        if (_un < 0 || _un > 3) _un = 0;
+        char* rp = strstr(hlsl, "_po.c0 = ");
+        if (rp) {
+            char* semi = strchr(rp, ';');
+            if (semi) {
+                char rep[160];
+                /* FP_TEX_UV=1: sample at a fixed centre UV instead of the
+                 * interpolated texcoord. If the texture is populated but the
+                 * texcoords never arrive, the normal path samples texel (0,0)
+                 * -- usually black -- and looks exactly like an empty texture.
+                 * This tells the two apart. */
+                if (getenv("FP_TEX_UV"))
+                    snprintf(rep, sizeof rep,
+                             "_po.c0 = rsx_tex%d.Sample(rsx_samp%d, float2(0.5, 0.5))",
+                             _un, _un);
+                else
+                snprintf(rep, sizeof rep,
+                         "_po.c0 = rsx_tex%d.Sample(rsx_samp%d, input.tc0.xy * rsx_texscale[%d].xy)",
+                         _un, _un, _un);
+                size_t newlen = strlen(rep), tail = strlen(semi) + 1;
+                fprintf(stderr, "[FP_TEX] program 0x%X rewritten to sample unit %d%c",
+                        fp_addr, _un, 10);
+                if ((size_t)(rp - hlsl) + newlen + tail < FP_TEXT_MAX) {
+                    memmove(rp + newlen, semi, tail);
+                    memcpy(rp, rep, newlen);
+                }
+            }
+        }
+    }
+    /* FP_FORCE=1: replace the translated body with solid magenta -- isolates
+     * geometry/transform problems from texture/blend problems. */
+    if (getenv("FP_FORCE")) {
+        char* rp = strstr(hlsl, "return r[0];");
+        if (rp) memcpy(rp, "return float4(1,0,1,1)", 23);
+    }
+    /* FP_FINAL_DIR=<dir>: the HLSL actually compiled, once per program, named
+     * by the same ucode hash RSX_CAP_HLSL uses (final_<hash>.hlsl), so the
+     * capture's plain decompile can be compared with what renders. The hash
+     * is the code hash (the manifest's code=), not the hlsl= file name.
+     * FP_OVERRIDE_DIR=<dir>: if <dir>/fp_<hash>.hlsl exists, compile that text
+     * instead -- a hand-edited shader shows one term on screen. */
+    { static const char* fd = (const char*)1; static const char* od = (const char*)1;
+      if (fd == (const char*)1) fd = getenv("FP_FINAL_DIR");
+      if (od == (const char*)1) od = getenv("FP_OVERRIDE_DIR");
+      if (fd || od) {
+          const u32 fh = uhash;   /* code hash: constants excluded, as the PSO key */
+          char pth[600];
+          if (fd) { snprintf(pth, sizeof pth, "%s/final_%08X.hlsl", fd, fh);
+                    FILE* f = fopen(pth, "r");
+                    if (f) fclose(f); else { f = fopen(pth, "w"); if (f) { fputs(hlsl, f); fclose(f); } } }
+          if (od) { snprintf(pth, sizeof pth, "%s/fp_%08X.hlsl", od, fh);
+                    FILE* f = fopen(pth, "rb");
+                    if (f) { size_t n = fread(hlsl, 1, FP_TEXT_MAX - 1, f); hlsl[n] = 0; fclose(f);
+                             static int nlog = 0; if (nlog++ < 20)
+                                 fprintf(stderr, "[FP_OVERRIDE] %s%c", pth, 10); } }
+      } }
+    return literal ? 2 : 1;
+}
+
+/* 2. A compiled shader: from the disk (RSX_FP_CACHE_DIR), or compiled and stored there. */
+static ID3DBlob* pipe_compile(int fragment, const char* hlsl, size_t hl, u64 hh, char* simp)
+{
+    const char* kind = fragment ? "ps2" : "vs1";
+    ID3DBlob* b = fp_disk_load_k(kind, hh, hl); ID3DBlob* e = NULL;
+    if (b) {
+        AcquireSRWLockExclusive(&s_sc_lock); s_sc_ps_hit += fragment; ReleaseSRWLockExclusive(&s_sc_lock);
+        return b;
+    }
+    const double t0 = sc_now(), c0 = sc_cpu();
+    const char* src = fragment && fp_hlsl_simplify(hlsl, simp, FP_TEXT_MAX) ? simp : hlsl;
+    const char* name = fragment ? "guest_fp" : "guest_vp2"; const char* model = fragment ? "ps_5_0" : "vs_5_0";
+    HRESULT hr = D3DCompile(src, strlen(src), name, NULL, NULL, "main", model, 0, 0, &b, &e);
+    if (FAILED(hr) && src != hlsl) {   /* the rewrite must never cost a shader */
+        if (e) { e->lpVtbl->Release(e); e = NULL; }
+        hr = D3DCompile(hlsl, hl, name, NULL, NULL, "main", model, 0, 0, &b, &e);
+    }
+    if (FAILED(hr)) b = NULL;
+    if (b) fp_disk_store_k(kind, hh, hl, b);
+    else { static int n = 0; if (PS3_LOG_FIRST(n, 16))
+        printf("[%s] compile FAIL (%016llX): %s\n", fragment ? "FP" : "VP", (unsigned long long)hh, e ? (const char*)e->lpVtbl->GetBufferPointer(e) : "?"); }
+    if (e) e->lpVtbl->Release(e);
+    const double dt = sc_now() - t0;
+    AcquireSRWLockExclusive(&s_sc_lock);
+    if (fragment) { s_sc_ps_n++; s_sc_ps_t += dt; s_sc_cpu += sc_cpu() - c0; } else { s_sc_vs_n++; s_sc_vs_t += dt; }
+    sc_report();
+    ReleaseSRWLockExclusive(&s_sc_lock);
+    /* A pathological compile: say so; FP_SLOW_DIR=<dir> keeps its text. */
+    if (dt > 1.0) {
+        fprintf(stderr, "[SHADERSLOW] %s %016llX %.1fs %u bytes hlsl%c", kind, (unsigned long long)hh, dt, (unsigned)hl, 10);
+        const char* sd = getenv("FP_SLOW_DIR");
+        if (sd) { char pth[600]; snprintf(pth, sizeof pth, "%s/slow_%s_%016llX.hlsl", sd, kind, (unsigned long long)hh);
+                  FILE* f = fopen(pth, "w"); if (f) { fwrite(hlsl, 1, hl, f); fclose(f); } }
+    }
+    return b;
+}
+
+/* 3. The pipeline. */
+static ID3D12PipelineState* pipe_create(const RsxPipeKey* k, ID3DBlob* vsb, ID3DBlob* pb, u32 fp_addr)
+{
+    const u32 blend = k->blend, cull = k->cull; const int nrt = k->nrt; const u64 zs = k->zs;
+    u32 cmask = k->cmask;
+    float zb_s, zb_b; memcpy(&zb_s, &k->zb_scale, 4); memcpy(&zb_b, &k->zb_bias, 4);
+    D3D12_INPUT_ELEMENT_DESC il[16];
+    for (int _i = 0; _i < 16; _i++) {
+        il[_i].SemanticName = "ATTR"; il[_i].SemanticIndex = _i;
+        il[_i].Format = DXGI_FORMAT_R32G32B32A32_FLOAT; il[_i].InputSlot = 0;
+        il[_i].AlignedByteOffset = (UINT)(_i * 16);
+        il[_i].InputSlotClass = D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA;
+        il[_i].InstanceDataStepRate = 0;
+    }
+    D3D12_GRAPHICS_PIPELINE_STATE_DESC pd = {0};
+    pd.pRootSignature = s_d3d.vp_root_sig;
+    pd.VS.pShaderBytecode = vsb->lpVtbl->GetBufferPointer(vsb);
+    pd.VS.BytecodeLength  = vsb->lpVtbl->GetBufferSize(vsb);
+    pd.PS.pShaderBytecode = pb->lpVtbl->GetBufferPointer(pb);
+    pd.PS.BytecodeLength  = pb->lpVtbl->GetBufferSize(pb);
+    pd.InputLayout.pInputElementDescs = il; pd.InputLayout.NumElements = 16;
+    pd.RasterizerState.FillMode = D3D12_FILL_MODE_SOLID;
+    /* Guest face culling. CULL_OFF=1 forces double-sided, the old
+     * unconditional behaviour -- geometry that vanishes under culling is a
+     * winding/front-face problem, not a missing draw. */
+    { static int _co = -1; if (_co < 0) _co = getenv("CULL_OFF") ? 1 : 0;
+      pd.RasterizerState.CullMode = (!_co && (cull & 1u))
+          ? ((cull & 2u) ? D3D12_CULL_MODE_FRONT : D3D12_CULL_MODE_BACK)
+          : D3D12_CULL_MODE_NONE;
+      /* CULL_FLIP=1: invert the front-face convention. Our VP path may hand
+       * D3D the opposite winding from the guest's, in which case honouring
+       * CULL_FACE culls exactly the faces it should keep. */
+      static int _cfl = -1; if (_cfl < 0) _cfl = getenv("CULL_FLIP") ? 1 : 0;
+      pd.RasterizerState.FrontCounterClockwise =
+          (((cull & 4u) ? 1 : 0) ^ _cfl) ? TRUE : FALSE; }
+    if (cull >> 8) {
+        pd.RasterizerState.SlopeScaledDepthBias = zb_s;
+        pd.RasterizerState.DepthBias = (INT)(zb_b < 0 ? zb_b - 0.5f : zb_b + 0.5f);
+        static int nz = 0;
+        if (nz < 6) { nz++; fprintf(stderr, "[ZBIAS] depth-only PSO fp=0x%08X slope=%g bias=%g\n", fp_addr, zb_s, zb_b); }
+    }
+    /* Blend per the guest's packed key (see rsx_blend_key): dbgfont text needs
+     * straight alpha; demosaic's effect passes blend OFF; DeferredShading's
+     * light accumulation is additive ONE,ONE. */
+    pd.BlendState.RenderTarget[0].BlendEnable    = (blend & 1) ? TRUE : FALSE;
+    pd.BlendState.RenderTarget[0].SrcBlend       = (blend & 1) ? (D3D12_BLEND)((blend >> 1)  & 0x1F) : D3D12_BLEND_ONE;
+    pd.BlendState.RenderTarget[0].DestBlend      = (blend & 1) ? (D3D12_BLEND)((blend >> 6)  & 0x1F) : D3D12_BLEND_ZERO;
+    pd.BlendState.RenderTarget[0].BlendOp        = (blend & 1) ? (D3D12_BLEND_OP)((blend >> 21) & 0x7) : D3D12_BLEND_OP_ADD;
+    pd.BlendState.RenderTarget[0].SrcBlendAlpha  = (blend & 1) ? (D3D12_BLEND)((blend >> 11) & 0x1F) : D3D12_BLEND_ONE;
+    pd.BlendState.RenderTarget[0].DestBlendAlpha = (blend & 1) ? (D3D12_BLEND)((blend >> 16) & 0x1F) : D3D12_BLEND_ZERO;
+    pd.BlendState.RenderTarget[0].BlendOpAlpha   = (blend & 1) ? (D3D12_BLEND_OP)((blend >> 24) & 0x7) : D3D12_BLEND_OP_ADD;
+    pd.BlendState.RenderTarget[0].RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_ALL;
+    pd.SampleMask = UINT_MAX;
+    pd.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
+    pd.NumRenderTargets = (UINT)nrt;
+    for (int _r = 0; _r < nrt; _r++) {
+        pd.RTVFormats[_r] = (DXGI_FORMAT)k->rtfmt;
+        /* Zero-init leaves RenderTargetWriteMask 0 on secondary targets --
+         * every MRT-B write would be masked off. Mirror RT0's blend state. */
+        pd.BlendState.RenderTarget[_r] = pd.BlendState.RenderTarget[0];
+    }
+    /* Guest colour write mask (RGBA nibble, already D3D-ordered). cmask is 0xF
+     * by default (unset colour_mask register decodes to all-on); a literal 0
+     * therefore means the guest EXPLICITLY masked every channel -- a depth-only
+     * pass (e.g. DeferredShading's shadow-map generation). Honour it: forcing 0
+     * back to 0xF splatters the depth pass's fragment colour onto the target. */
+    /* CMASK_FORCE=1: ignore the guest colour mask (write RGBA on every draw).
+     * A mis-decoded mask makes geometry rasterize correctly and write nothing,
+     * which is indistinguishable from "the draw never happened". */
+    { static int _cf = -1; if (_cf < 0) _cf = getenv("CMASK_FORCE") ? 1 : 0;
+      if (_cf) cmask = 0xF; }
+    for (int _r = 0; _r < nrt; _r++)
+        pd.BlendState.RenderTarget[_r].RenderTargetWriteMask = (UINT8)(cmask & 0xF);
+    pd.DSVFormat = DXGI_FORMAT_D24_UNORM_S8_UINT;
+    /* RSX_DEPTH_CLIP=0 retains the old unconditional clamp for comparisons. */
+    {
+        static int enabled = -1;
+        if (enabled < 0) {
+            const char* opt = getenv("RSX_DEPTH_CLIP");
+            enabled = !(opt && opt[0] == '0');
+        }
+        pd.RasterizerState.DepthClipEnable = enabled && (zs & (1ull << 30)) ? TRUE : FALSE;
+    }
+    /* Guest depth/stencil state (rsx_zs_key). This was a fixed LESS_EQUAL
+     * depth test with writes and no stencil, whatever the title set: God of
+     * War HD's stencil shadow volumes then marked nothing and its shadow pass,
+     * a full-screen reverse-subtract quad meant only for the marked pixels,
+     * darkened the whole frame. */
+    {
+        D3D12_DEPTH_STENCIL_DESC* ds = &pd.DepthStencilState;
+        ds->DepthEnable    = (zs & 1u) ? TRUE : FALSE;
+        ds->DepthWriteMask = (zs & 2u) ? D3D12_DEPTH_WRITE_MASK_ALL : D3D12_DEPTH_WRITE_MASK_ZERO;
+        ds->DepthFunc      = (D3D12_COMPARISON_FUNC)(((zs >> 2) & 7u) + 1u);
+        ds->StencilEnable  = (zs & (1u << 5)) ? TRUE : FALSE;
+        ds->StencilReadMask  = (UINT8)(zs >> 32);
+        ds->StencilWriteMask = (UINT8)(zs >> 40);
+        ds->FrontFace.StencilFunc        = (D3D12_COMPARISON_FUNC)(((zs >> 6) & 7u) + 1u);
+        ds->FrontFace.StencilFailOp      = (D3D12_STENCIL_OP)(((zs >> 9) & 7u) + 1u);
+        ds->FrontFace.StencilDepthFailOp = (D3D12_STENCIL_OP)(((zs >> 12) & 7u) + 1u);
+        ds->FrontFace.StencilPassOp      = (D3D12_STENCIL_OP)(((zs >> 15) & 7u) + 1u);
+        ds->BackFace.StencilFunc         = (D3D12_COMPARISON_FUNC)(((zs >> 18) & 7u) + 1u);
+        ds->BackFace.StencilFailOp       = (D3D12_STENCIL_OP)(((zs >> 21) & 7u) + 1u);
+        ds->BackFace.StencilDepthFailOp  = (D3D12_STENCIL_OP)(((zs >> 24) & 7u) + 1u);
+        ds->BackFace.StencilPassOp       = (D3D12_STENCIL_OP)(((zs >> 27) & 7u) + 1u);
+    }
+    /* DEPTH_OFF=1: drop the depth test for guest-FP draws, so submission order
+     * alone decides what is on top. Paired with DRAW_LAST_TEX this puts one
+     * object in front of everything and answers "is it merely occluded?" --
+     * which reordering alone cannot, because a relocated draw still fails the
+     * depth test against whatever is already in the buffer. Diagnostic. */
+    { static int doff = -1;
+      if (doff < 0) { const char* e = getenv("DEPTH_OFF"); doff = e ? atoi(e) : 0; }
+      if (doff) { pd.DepthStencilState.DepthEnable = FALSE;
+                  pd.DepthStencilState.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ZERO; }
+      /* STENCIL_OFF=1: likewise for the stencil test (diagnostic). */
+      static int soff = -1;
+      if (soff < 0) { const char* e = getenv("STENCIL_OFF"); soff = e ? atoi(e) : 0; }
+      if (soff) pd.DepthStencilState.StencilEnable = FALSE; }
+    pd.SampleDesc.Count = 1;
+
+    ID3D12PipelineState* pso = NULL;
+    const HRESULT hr = s_d3d.device->lpVtbl->CreateGraphicsPipelineState(
+        s_d3d.device, &pd, &IID_ID3D12PipelineState, (void**)&pso);
+    if (FAILED(hr)) {
+        static int _e3=0; if (PS3_LOG_FIRST(_e3, 16)) printf("[FP] PSO FAIL (fp=0x%08X, 0x%08lX)\n", fp_addr, hr);
+        return NULL;
+    }
+    { static int _ok=0; if (PS3_LOG_FIRST(_ok, 32)) printf("[FP] guest FP pipeline ready (fp=0x%08X)\n", fp_addr); }
+    rdoc_name((ID3D12Object*)pso, "pso fp 0x%08X ucode %08X vs %08X", fp_addr, k->fs, k->vs);
+    return pso;
+}
+
+/* Switches that change the shaders of some draws: pipelines built from a list would not have the change. */
+static int pipe_debug_on(void)
+{
+    static const char* const names[] = { "FP_KILL", "FP_ONE", "FP_SHOW", "FP_TEX", "FP_IDCOLOR", "FP_FORCE", "FP_OVERRIDE_DIR", "FP_FINAL_DIR",
+        "FP_NO_KBUF", "FP_DUMP", "FP_LIST", "FP_PICK", "VP_W_ONE", "VP_BYPASS", "VP_CBTEST", "VP_EPI", "VP_START_OFF" };
+    for (size_t i = 0; i < sizeof names / sizeof *names; i++) if (getenv(names[i])) return 1;
+    const char* e = getenv("FP_CONSTBUF");
+    return e && e[0] == '0';
+}
+static void pipe_start(void)
+{
+    static const RsxPipeBuilder b = { FP_TEXT_MAX, pipe_program_hash, pipe_vs_text, pipe_ps_text, pipe_compile, pipe_create };
+    if (s_d3d.vp_root_sig) rsx_pipe_start(&b, getenv("RSX_FP_CACHE_DIR"), !pipe_debug_on());
+}
+static int s_pso_nowait, s_pso_pending;   /* render_frame's first pass: ask for every missing pipeline before waiting for one */
+
 static ID3D12PipelineState* vp_get_fp_pso(int vs_idx, u32 fp_addr, u32 blend, int nrt,
                                           DXGI_FORMAT rtfmt, u32 ctrl, u32 cmask, u32 cull,
                                           u32 cube_mask, u32 unnorm_mask, const u32 unnorm_dim[16][3], u64 zs, const D3D12DrawRecord* dr)
@@ -3310,9 +3786,9 @@ static ID3D12PipelineState* vp_get_fp_pso(int vs_idx, u32 fp_addr, u32 blend, in
     if (nrt < 0) nrt = 0; if (nrt > 4) nrt = 4;   /* 0: a depth-only pass */
     /* A depth-only pass with polygon offset: the bias is part of the pipeline, so
      * fold it into the key (cull uses bits 0-2). */
-    float zb_s = 0.0f, zb_b = 0.0f;
+    u32 zb_s = 0, zb_b = 0;
     if (nrt == 0 && dr && (dr->zb_scale | dr->zb_bias)) {
-        memcpy(&zb_s, &dr->zb_scale, 4); memcpy(&zb_b, &dr->zb_bias, 4);
+        zb_s = dr->zb_scale; zb_b = dr->zb_bias;
         cull |= (((dr->zb_scale * 2654435761u) ^ dr->zb_bias) | 1u) << 8;
     }
     if (rtfmt == 0) rtfmt = DXGI_FORMAT_R8G8B8A8_UNORM;
@@ -3320,13 +3796,11 @@ static ID3D12PipelineState* vp_get_fp_pso(int vs_idx, u32 fp_addr, u32 blend, in
     extern u32 cellGcmResolveOffset(u32);
     if (!fp_addr || !vm_base) return NULL;
     { static int _off=-1; if(_off<0)_off=getenv("FP_OFF")?1:0; if(_off) return NULL; }
-    /* Resolve the VS: the draw's cached per-VP blob, else the primary. */
-    ID3DBlob* vsb = NULL; u32 vs_hash = 0;
-    if (vs_idx >= 0 && vs_idx < s_d3d.vp_vs_n) {
-        vsb = s_d3d.vp_vs[vs_idx].vs; vs_hash = s_d3d.vp_vs[vs_idx].hash;
-    }
-    if (!vsb) { vsb = s_d3d.vp_vs_blob; vs_idx = -1; }
-    if (!vsb) return NULL;
+    /* Resolve the VS: the draw's own program, else the primary one's shader. */
+    u32 vs_hash = 0;
+    if (vs_idx >= 0 && vs_idx < s_d3d.vp_vs_n) vs_hash = s_d3d.vp_vs[vs_idx].hash;
+    else if (s_d3d.vp_vs_blob) vs_idx = -1;
+    else return NULL;
 
     /* SET_SHADER_PROGRAM low bits = location+1 (same as textures): 1 = LOCAL
      * (VRAM), 2 = MAIN (gcm/cube emits 0x00B90001 for its VRAM-resident FP). */
@@ -3363,6 +3837,7 @@ static ID3D12PipelineState* vp_get_fp_pso(int vs_idx, u32 fp_addr, u32 blend, in
         }
     }
 
+    const u32 code_hash = uhash;
     s_perf_pso_calls++;
     /* Keyed on the code, not on where it lives. The compiled shader reads its
      * inline constants from the draw's own fp_addr (fp_k[], refilled per draw),
@@ -3421,7 +3896,12 @@ static ID3D12PipelineState* vp_get_fp_pso(int vs_idx, u32 fp_addr, u32 blend, in
             !memcmp(s_d3d.vp_fp[i].expand, expand, sizeof expand) &&
             (!unnorm_mask || memcmp(s_d3d.vp_fp[i].unnorm_dim, unnorm_dim, sizeof(s_d3d.vp_fp[i].unnorm_dim)) == 0))
             return s_d3d.vp_fp[i].pso;
-    s_perf_pso_miss++;      /* falls through to a full decompile + D3DCompile */
+    s_perf_pso_miss++;
+    RsxPipeKey pk; memset(&pk, 0, sizeof pk);
+    pk.zs = zs; pk.vs = vs_hash; pk.fs = code_hash; pk.blend = blend; pk.rtfmt = (u32)rtfmt; pk.ctrl = ctrl; pk.cull = cull; pk.cube_mask = cube_mask;
+    pk.unnorm_mask = unnorm_mask; pk.zb_scale = zb_s; pk.zb_bias = zb_b; pk.nrt = (u8)nrt; pk.cmask = (u8)(cmask & 0xFu);
+    for (int i = 0; i < 16; i++) if (unnorm_mask & (1u << i)) memcpy(pk.unnorm_dim[i], unnorm_dim[i], sizeof pk.unnorm_dim[i]);
+    memcpy(pk.gamma, gamma, sizeof gamma); memcpy(pk.expand, expand, sizeof expand); memcpy(pk.shadow, shadow, sizeof shadow);
     /* PSOMISSHIST=1: PSO miss histogram (every 20000 misses): against the cached
      * entry for the same program that differs in the fewest key fields, which
      * fields differ. Names the key that thrashes the cache. */
@@ -3499,504 +3979,25 @@ static ID3D12PipelineState* vp_get_fp_pso(int vs_idx, u32 fp_addr, u32 blend, in
         if (!known && ns < 64) { seen[ns][0] = fp_addr; seen[ns][1] = cube_mask; ns++;
             fprintf(stderr, "[CUBEKEY] fp=0x%X cube_mask=0x%X (distinct pairs=%d)%c",
                     fp_addr, cube_mask, ns, 10); } } }
-    static char hlsl[RSX_FP_HLSL_BUFFER_SIZE];
-    /* The third parameter is the SET_SHADER_CONTROL word; its 0x40 bit picks
-     * the export registers (r0/r2/r3/r4 for 32-bit, h0/h4/h6/h8 for 16-bit).
-     * Each draw records that bit (fp_ctrl, also part of the pipeline key), so
-     * pass it rather than letting the decompiler guess from "was r0 written".
-     * The guess fails on a program that uses r0 as a temp and exports through
-     * h0: God of War HD's 2x-AA resolve computes (B-A)/2 in r0 and the average
-     * in h0, and with r0 exported every 3D frame came out black. The depth
-     * export bits come with it: the same resolve writes the scene depth it
-     * reads from the AA depth surface into the resolved one, and without them
-     * it wrote the quad's own depth there, so every depth-tested pass after it
-     * (shadows, fog, rain, glows) was rejected.
-     * RSX_FP_CTRL_AUTO=1 restores the guess. */
-    static int ctrl_auto = -1;
-    if (ctrl_auto < 0) ctrl_auto = getenv("RSX_FP_CTRL_AUTO") ? 1 : 0;
-    /* The sRGB bit is part of the cache key (ctrl is stored below as is) but
-     * not a SHADER_CONTROL bit: strip it only from what the decompiler sees. */
-    const int srgb_out = (ctrl & FP_CTRL_SRGB_OUT) != 0;
-    u32 fp_ctrl = ctrl_auto ? RSX_FP_CTRL_AUTO : (ctrl & ~FP_CTRL_SRGB_OUT);
-    /* Inline constants come from b1 (fp_k[], refilled from the ucode every draw,
-     * see the b1 upload), not literals: the pipeline cache is keyed on a hash
-     * that skips them, so a literal compile kept the FIRST draw's constants for
-     * every later draw of the program, and every PSO miss produced new HLSL
-     * text (NCAA 14 in-game: 10,000+ distinct pixel-shader compiles a run, no
-     * cache hit across runs). The buffered decompile's own cbuffer is rewritten
-     * onto the backend's b1 layout: 4 texscale + 1 alpha-test float4, then
-     * fp_k[64]. fp_alpha stays zero (WPOS = host position, as before).
-     * FP_NO_KBUF=1 restores literal constants. */
-    int n = -1;
-    { static int nokb = -1; if (nokb < 0) nokb = getenv("FP_NO_KBUF") ? 1 : 0;
-      u32 nk = 0;
-      if (!nokb) {
-          n = rsx_fp_decompile_buffered_shadow_color_expand_vol_ex(fpu, FP_MAX_BYTES, fp_ctrl, 0u,
-                  cube_mask >> 16, shadow, gamma, expand, hlsl, sizeof(hlsl), &nk);
-          if (n > 0) {
-              char from[160], to[256];
-              snprintf(from, sizeof from, "cbuffer PSConstants : register(b1) {\n"
-                       "    float4 fp_constants[%u];\n    float4 fp_alpha;\n};\n", nk ? nk : 1u);
-              snprintf(to, sizeof to, "cbuffer PSConstants : register(b1) {\n"
-                       "    float4 _rsx_b1_head[5];\n    float4 fp_constants[%u];\n};\n"
-                       "static const float4 fp_alpha = float4(0,0,0,0);\n", nk ? nk : 1u);
-              if (nk > FP_K_MAX || !strstr(hlsl, from)) n = -1;
-              else hlsl_replace_all(hlsl, sizeof(hlsl), from, to);
-          }
-      }
-      if (n <= 0 && !nokb) { static int _w = 0; if (PS3_LOG_FIRST(_w, 8))
-          fprintf(stderr, "[FP] fp=0x%08X: %u inline constants, compiled with literals "
-                          "(draws sharing its code reuse these constants)%c", fp_addr, nk, 10); }
-      if (n <= 0) n = rsx_fp_decompile(fpu, FP_MAX_BYTES, fp_ctrl, hlsl, sizeof(hlsl)); }
-    if (n <= 0) { static int _e=0; if(PS3_LOG_FIRST(_e, 16)) printf("[FP] decompile fail (fp=0x%08X)\n", fp_addr); return NULL; }
-    if (unnorm_mask) {
-        rsx_fp_apply_unnorm_scale(hlsl, sizeof(hlsl), unnorm_mask, (const u32 (*)[3])unnorm_dim, cube_mask & 0xFFFFu, 0);
-    }
-    if (nrt > 0 && fp_apply_dynamic_alpha_test(hlsl, sizeof(hlsl)) < 0) {
-        static int _w = 0; if (PS3_LOG_FIRST(_w, 8))
-            fprintf(stderr, "[FP] fp=0x%08X: alpha test not applied (output not found)%c", fp_addr, 10); }
-    if (srgb_out && rsx_fp_apply_srgb_output(hlsl, sizeof(hlsl)) < 0) {
-        static int _w = 0; if (PS3_LOG_FIRST(_w, 8))
-            fprintf(stderr, "[FP] fp=0x%08X: sRGB output requested but not applied%c", fp_addr, 10); }
-    /* FP_LIST=1: every program the title actually compiles, with its size. A
-     * fragment program that hangs the GPU shows up here as an implausible
-     * instruction count long before it shows up as a TDR. */
-    { static int fl = -1; if (fl < 0) fl = getenv("FP_LIST") ? 1 : 0;
-      if (fl) fprintf(stderr, "[FPLIST] fp=0x%08X instrs=%d hlsl=%u bytes%c",
-                      fp_addr, n, (unsigned)strlen(hlsl), 10); }
-    /* FP_DUMP=<n>: the first n compiled programs (1 = the old default of 4). */
-    if (getenv("FP_DUMP")) { static int _d=0, _cap=-1;
-      if (_cap < 0) { _cap = atoi(getenv("FP_DUMP")); if (_cap <= 1) _cap = 4; }
-      if (PS3_LOG_FIRST(_d, _cap)) {
-        FILE* f = fopen("fp_dump.hlsl", _d==1 ? "w" : "a");
-        if (f) {
-            const u8* uc = fpu;
-            fprintf(f, "/* fp_addr=0x%08X vmoff=0x%08X raw:", fp_addr, off);
-            for (int _b = 0; _b < 32; _b++) fprintf(f, " %02X", uc[_b]);
-            fprintf(f, " */\n%s\n", hlsl); fclose(f);
-        } } }
-
-    /* FP_PICK=<hex fp_addr>: write just that program, whatever order it compiles
-     * in. fp_dump.hlsl keeps only the first four, same trap as vp2_dump.hlsl. */
-    { static const char* fpk = (const char*)1; static u32 wantf = 0; static int done = 0;
-      if (fpk == (const char*)1) { fpk = getenv("FP_PICK");
-                                   wantf = fpk ? (u32)strtoul(fpk, NULL, 16) : 0; }
-      if (wantf && !done && fp_addr == wantf) { done = 1;
-          FILE* f = fopen("duck_fp.hlsl", "w");
-          if (f) { fprintf(f, "/* fp_addr=0x%08X, %d instrs */%s", fp_addr, n, hlsl);
-                   fclose(f); }
-          fprintf(stderr, "[DUCKFP] wrote duck_fp.hlsl (fp=0x%08X, %d instrs)%c",
-                  fp_addr, n, 10);
-      } }
-
-    /* Debug FP_ONE=<hex fp_addr>: force that program's colour output to
-     * all-ones (e.g. wave's colour-detect -> full mask -> island borders
-     * everywhere -> the water sim must visibly radiate if it works). */
-    { const char* f1 = getenv("FP_ONE");
-      if (f1 && (u32)strtoul(f1, NULL, 16) == fp_addr) {
-          /* Match the assignment, not one exact spelling of it: the final
-           * register is r[N] for some programs and h[N] for others, and the old
-           * fixed "= r[0];" anchor silently did nothing for every h[] shader --
-           * so this switch appeared to have no effect and was useless for
-           * identifying which program draws what. Rewrite the expression with a
-           * proper length-changing splice. */
-          char* rp = strstr(hlsl, "_po.c0 = ");
-          if (rp) {
-              char* semi = strchr(rp, ';');
-              if (semi) {
-                  static const char rep[] = "_po.c0 = (1.0).xxxx";
-                  size_t oldlen = (size_t)(semi - rp), newlen = sizeof(rep) - 1;
-                  size_t tail = strlen(semi) + 1;
-                  if ((rp - hlsl) + newlen + tail < sizeof(hlsl)) {
-                      memmove(rp + newlen, semi, tail);
-                      memcpy(rp, rep, newlen);
-                  }
-                  (void)oldlen;
-              }
-          }
-      } }
-    /* FP_TEX=1: make every program output its unit-0 texture sample verbatim.
-     * Separates "the texture is wrong" from "the shading tints it" in one run,
-     * without having to identify which program draws which surface first. */
-    /* FP_SHOW=<hlsl expr>: replace a program's colour output with an arbitrary
-     * expression (e.g. FP_SHOW=h[1]) so an intermediate register can be looked
-     * at directly. Restrict with FP_TEX_FP=<hex>. Reading a 69-instruction
-     * shader to guess which term carries a bad value is slower and less certain
-     * than displaying the terms. */
-    /* FP_KILL=<hex fp_addr>: make that program discard every fragment, so what
-     * it covers becomes visible. Distinguishes "this surface shades black" from
-     * "this surface is correct and something else is missing behind it". */
-    { const char* kf = getenv("FP_KILL");
-      if (kf && (u32)strtoul(kf, NULL, 16) == fp_addr) {
-          char* rp = strstr(hlsl, "PSOut _po;");
-          if (rp) {
-              const char* ins = "discard; ";
-              size_t nl = strlen(ins), tail = strlen(rp) + 1;
-              if ((size_t)(rp - hlsl) + nl + tail < sizeof(hlsl)) {
-                  memmove(rp + nl, rp, tail);
-                  memcpy(rp, ins, nl);
-                  fprintf(stderr, "[FPKILL] fp=0x%X discards%c", fp_addr, 10);
-              }
-          }
-      } }
-    { const char* sh = getenv("FP_SHOW");
-      const char* only = getenv("FP_TEX_FP");
-      if (sh && (!only || (u32)strtoul(only, NULL, 16) == fp_addr)) {
-          char* rp = strstr(hlsl, "_po.c0 = ");
-          if (rp) { char* semi = strchr(rp, ';');
-            if (semi) {
-                char rep[256];
-                snprintf(rep, sizeof rep, "_po.c0 = float4((%s).xyz, 1.0)", sh);
-                size_t newlen = strlen(rep), tail = strlen(semi) + 1;
-                if ((size_t)(rp - hlsl) + newlen + tail < sizeof(hlsl)) {
-                    memmove(rp + newlen, semi, tail);
-                    memcpy(rp, rep, newlen);
-                    fprintf(stderr, "[FPSHOW] fp=0x%X output replaced with %s%c",
-                            fp_addr, sh, 10);
-                }
-            } }
-      } }
-    /* Retarget the samplers the guest bound as CUBE textures. The decompiler
-     * always emits 2D samplers; a cube is sampled with a 3-component direction
-     * and no texel-scale, and the emitted coordinate always ends in the fixed
-     * tail ".xy * rsx_texscale[N].xy", so both edits are exact replacements. */
-    /* Volume units: Texture3D, sampled with three coordinates. */
-    if (cube_mask >> 16) {
-        const u32 vol_mask = cube_mask >> 16;
-        { static int _n = 0; if (PS3_LOG_FIRST(_n, 4)) {
-            fprintf(stderr, "[VOLTEX] fp=0x%X compiled with volume units mask 0x%X%c",
-                    fp_addr, vol_mask, 10);
-            const char* dd = getenv("FP_DUMP_VOL");
-            if (dd) { char pth[600]; snprintf(pth, sizeof pth, "%s/vol_%d_fp%08X.hlsl", dd, _n, fp_addr);
-                      FILE* f = fopen(pth, "w"); if (f) { fputs(hlsl, f); fclose(f); } } } }
-    }
-    if (cube_mask & 0xFFFFu) {
-        for (int _u = 0; _u < 4; _u++) {
-            if (!(cube_mask & (1u << _u))) continue;
-            char f1[64], r1[64], f2[64], r2[64];
-            snprintf(f1, sizeof f1, "Texture2D    rsx_tex%d", _u);
-            snprintf(r1, sizeof r1, "TextureCube  rsx_tex%d", _u);
-            hlsl_replace_all(hlsl, sizeof hlsl, f1, r1);
-            snprintf(f1, sizeof f1, "Texture2D rsx_tex%d", _u);
-            snprintf(r1, sizeof r1, "TextureCube rsx_tex%d", _u);
-            hlsl_replace_all(hlsl, sizeof hlsl, f1, r1);
-            snprintf(f2, sizeof f2, ".xy * rsx_texscale[%d].xy", _u);
-            snprintf(r2, sizeof r2, ".xyz");
-            hlsl_replace_all(hlsl, sizeof hlsl, f2, r2);
-        }
-        { static int _n = 0; if (PS3_LOG_FIRST(_n, 4))
-            fprintf(stderr, "[CUBE] fp=0x%X compiled with cube units mask 0x%X%c",
-                    fp_addr, cube_mask, 10); }
-    }
-    /* FP_IDCOLOR=1: give every fragment program a distinct flat colour derived
-     * from its address. One frame then shows which program paints which surface,
-     * instead of one run per candidate to test them by elimination. */
-    if (getenv("FP_IDCOLOR")) {
-        char* rp = strstr(hlsl, "_po.c0 = ");
-        if (rp) {
-            char* semi = strchr(rp, ';');
-            if (semi) {
-                /* Mix properly: every fp address in a title tends to share low
-                 * bits (they all end 0x01/0x81 here), so a single multiply left
-                 * one channel constant across all programs and made distinct
-                 * shaders look like the same colour. */
-                u32 hsh = fp_addr * 2654435761u;
-                hsh ^= hsh >> 13; hsh *= 0x5BD1E995u; hsh ^= hsh >> 15;
-                /* Force the top bit on in each channel: a hash that happens to
-                 * land near black is indistinguishable from "this surface was
-                 * never painted", which is the exact question the mode exists
-                 * to answer. */
-                float cr = (float)(((hsh >> 16) & 0x7F) | 0x80) / 255.0f;
-                float cg = (float)(((hsh >>  8) & 0x7F) | 0x80) / 255.0f;
-                float cb = (float)(((hsh      ) & 0x7F) | 0x80) / 255.0f;
-                char rep[128];
-                snprintf(rep, sizeof rep, "_po.c0 = float4(%.3f,%.3f,%.3f,1.0)", cr, cg, cb);
-                size_t newlen = strlen(rep), tail = strlen(semi) + 1;
-                if ((size_t)(rp - hlsl) + newlen + tail < sizeof(hlsl)) {
-                    memmove(rp + newlen, semi, tail);
-                    memcpy(rp, rep, newlen);
-                    fprintf(stderr, "[FPID] fp=0x%X -> rgb(%.0f,%.0f,%.0f)%c",
-                            fp_addr, cr*255, cg*255, cb*255, 10);
-                }
-            }
-        }
-    }
-    /* FP_TEX=<unit>: output that unit's sample verbatim. FP_TEX_FP=<hex> limits
-     * it to one program, so one surface can be inspected without repainting the
-     * whole scene. FP_TEX_UV=1 samples with the same texcoord the program uses
-     * for that unit rather than tc0. */
-    if (getenv("FP_TEX") && (!getenv("FP_TEX_FP") ||
-        (u32)strtoul(getenv("FP_TEX_FP"), NULL, 16) == fp_addr)) {
-        int _un = atoi(getenv("FP_TEX"));
-        if (_un < 0 || _un > 3) _un = 0;
-        char* rp = strstr(hlsl, "_po.c0 = ");
-        if (rp) {
-            char* semi = strchr(rp, ';');
-            if (semi) {
-                char rep[160];
-                /* FP_TEX_UV=1: sample at a fixed centre UV instead of the
-                 * interpolated texcoord. If the texture is populated but the
-                 * texcoords never arrive, the normal path samples texel (0,0)
-                 * -- usually black -- and looks exactly like an empty texture.
-                 * This tells the two apart. */
-                if (getenv("FP_TEX_UV"))
-                    snprintf(rep, sizeof rep,
-                             "_po.c0 = rsx_tex%d.Sample(rsx_samp%d, float2(0.5, 0.5))",
-                             _un, _un);
-                else
-                snprintf(rep, sizeof rep,
-                         "_po.c0 = rsx_tex%d.Sample(rsx_samp%d, input.tc0.xy * rsx_texscale[%d].xy)",
-                         _un, _un, _un);
-                size_t newlen = strlen(rep), tail = strlen(semi) + 1;
-                fprintf(stderr, "[FP_TEX] program 0x%X rewritten to sample unit %d%c",
-                        fp_addr, _un, 10);
-                if ((size_t)(rp - hlsl) + newlen + tail < sizeof(hlsl)) {
-                    memmove(rp + newlen, semi, tail);
-                    memcpy(rp, rep, newlen);
-                }
-            }
-        }
-    }
-    /* FP_FORCE=1: replace the translated body with solid magenta -- isolates
-     * geometry/transform problems from texture/blend problems. */
-    if (getenv("FP_FORCE")) {
-        char* rp = strstr(hlsl, "return r[0];");
-        if (rp) memcpy(rp, "return float4(1,0,1,1)", 23);
-    }
-    /* FP_FINAL_DIR=<dir>: the HLSL actually compiled, once per program, named
-     * by the same ucode hash RSX_CAP_HLSL uses (final_<hash>.hlsl), so the
-     * capture's plain decompile can be compared with what renders. The hash
-     * is the code hash (the manifest's code=), not the hlsl= file name.
-     * FP_OVERRIDE_DIR=<dir>: if <dir>/fp_<hash>.hlsl exists, compile that text
-     * instead -- a hand-edited shader shows one term on screen. */
-    { static const char* fd = (const char*)1; static const char* od = (const char*)1;
-      if (fd == (const char*)1) fd = getenv("FP_FINAL_DIR");
-      if (od == (const char*)1) od = getenv("FP_OVERRIDE_DIR");
-      if (fd || od) {
-          const u32 fh = uhash;   /* code hash: constants excluded, as the PSO key */
-          char pth[600];
-          if (fd) { snprintf(pth, sizeof pth, "%s/final_%08X.hlsl", fd, fh);
-                    FILE* f = fopen(pth, "r");
-                    if (f) fclose(f); else { f = fopen(pth, "w"); if (f) { fputs(hlsl, f); fclose(f); } } }
-          if (od) { snprintf(pth, sizeof pth, "%s/fp_%08X.hlsl", od, fh);
-                    FILE* f = fopen(pth, "rb");
-                    if (f) { size_t n = fread(hlsl, 1, sizeof(hlsl) - 1, f); hlsl[n] = 0; fclose(f);
-                             static int nlog = 0; if (nlog++ < 20)
-                                 fprintf(stderr, "[FP_OVERRIDE] %s%c", pth, 10); } }
-      } }
-    ID3DBlob* pb = NULL; ID3DBlob* e = NULL;
-    /* Compiled-PS blob cache keyed by the generated HLSL. A PSO miss (new
-     * blend/RT/cull/depth combination of a program already seen) used to
-     * recompile the same HLSL: NCAA 14's in-game frames (1,000+ draws) spent
-     * 94% of the drain thread in D3DCompiler. Open addressing, 64-bit FNV of
-     * the text; the cache holds one reference, each user AddRefs. */
-    enum { PSB_N = 8192 };
-    static struct { u64 h; size_t len; ID3DBlob* b; } s_psb[PSB_N];
-    const size_t hl = strlen(hlsl);
-    u64 hh = 1469598103934665603ull;
-    for (size_t q = 0; q < hl; q++) { hh ^= (u8)hlsl[q]; hh *= 1099511628211ull; }
-    /* FP_DUMP_TINY=<dir>: the final HLSL of draws into a 1x1 target (the
-     * auto-exposure reduction), each distinct text once. */
+    /* FP_DUMP_TINY=<dir>: the HLSL of draws into a 1x1 target (the auto-exposure reduction), each program once. */
     if (s_fp_dump_tiny) {
-        static const char* td = (const char*)1; static u64 seen[32]; static int ns = 0;
+        static const char* td = (const char*)1; static u32 seen[32]; static int ns = 0; static char h[FP_TEXT_MAX], t[FP_TEXT_MAX];
         if (td == (const char*)1) td = getenv("FP_DUMP_TINY");
-        int known = 0; for (int q = 0; q < ns; q++) if (seen[q] == hh) known = 1;
-        if (td && !known && ns < 32) { seen[ns++] = hh;
+        int known = 0; for (int q = 0; q < ns; q++) if (seen[q] == uhash) known = 1;
+        if (td && !known && ns < 32 && pipe_ps_text(&pk, fpu, fp_addr, h, t)) { seen[ns++] = uhash;
             char pth[600]; snprintf(pth, sizeof pth, "%s/tiny_%02d_fp%08X.hlsl", td, ns, fp_addr);
-            FILE* f = fopen(pth, "w"); if (f) { fwrite(hlsl, 1, hl, f); fclose(f); } }
+            FILE* f = fopen(pth, "w"); if (f) { fputs(h, f); fclose(f); } }
     }
-    u32 si = (u32)(hh ^ (hh >> 32)) & (PSB_N - 1);
-    for (int probe = 0; probe < PSB_N && s_psb[si].b; probe++, si = (si + 1) & (PSB_N - 1))
-        if (s_psb[si].h == hh && s_psb[si].len == hl) { pb = s_psb[si].b; pb->lpVtbl->AddRef(pb); s_sc_ps_hit++; break; }
-    HRESULT hr = S_OK;
-    if (!pb) {
-        { static const char* dd = (const char*)1; static int nd = 0;   /* FP_DUMP_DIR: first 40 compiled PS texts */
-          if (dd == (const char*)1) dd = getenv("FP_DUMP_DIR");
-          if (dd && nd < 40 && s_sc_ps_n >= 600) { char pth[600]; snprintf(pth, sizeof pth, "%s/ps_%02d_fp%08X_%016llX.hlsl", dd, nd++, fp_addr, (unsigned long long)hh);
-                               FILE* f = fopen(pth, "w"); if (f) { fwrite(hlsl, 1, hl, f); fclose(f); } } }
-        double _sct = sc_now(), _scc = sc_cpu();
-        /* FP_VARDUMP=<dir>: the same program address compiled with different
-         * HLSL -- write the first text and each new variant (up to 12), to see
-         * which part of the generated source varies between draws. */
-        { static const char* vd = (const char*)1;
-          if (vd == (const char*)1) vd = getenv("FP_VARDUMP");
-          if (vd) {
-              static u32 va[64]; static u64 vh[64]; static int vn = 0, vdump = 0;
-              int k = -1;
-              for (int q = 0; q < vn; q++) if (va[q] == fp_addr) { k = q; break; }
-              if (k < 0 && vn < 64) { k = vn++; va[k] = fp_addr; vh[k] = hh;
-                  char pth[600]; snprintf(pth, sizeof pth, "%s/fp%08X_first.hlsl", vd, fp_addr);
-                  FILE* f = fopen(pth, "w"); if (f) { fwrite(hlsl, 1, hl, f); fclose(f); } }
-              else if (k >= 0 && vh[k] != hh && vdump < 12) {
-                  char pth[600]; snprintf(pth, sizeof pth, "%s/fp%08X_var%02d.hlsl", vd, fp_addr, vdump++);
-                  FILE* f = fopen(pth, "w"); if (f) { fwrite(hlsl, 1, hl, f); fclose(f); } }
-          } }
-        /* Negative cache: a program that fails to compile (NCAA 14: X3504, array
-         * index out of bounds) was recompiled on every draw that used it. */
-        enum { PSFAIL_N = 1024 };
-        static u64 s_psfail[PSFAIL_N]; static unsigned s_psfail_n;
-        for (unsigned q = 0; q < s_psfail_n && q < PSFAIL_N; q++)
-            if (s_psfail[q] == hh) return NULL;
-        pb = fp_disk_load(hh, hl);
-        if (pb) s_sc_ps_hit++;
-        else {
-            static char simp[RSX_FP_HLSL_BUFFER_SIZE];
-            const char* src = fp_hlsl_simplify(hlsl, simp, sizeof simp) ? simp : hlsl;
-            hr = D3DCompile(src, strlen(src), "guest_fp", NULL, NULL,
-                            "main", "ps_5_0", 0, 0, &pb, &e);
-            if (FAILED(hr) && src != hlsl) {   /* the rewrite must never cost a shader */
-                if (e) { e->lpVtbl->Release(e); e = NULL; }
-                hr = D3DCompile(hlsl, hl, "guest_fp", NULL, NULL, "main", "ps_5_0", 0, 0, &pb, &e);
-            }
-            if (SUCCEEDED(hr) && pb) fp_disk_store(hh, hl, pb);
-            else if (s_psfail_n < PSFAIL_N) s_psfail[s_psfail_n++] = hh;
-        }
-        s_sc_cpu += sc_cpu() - _scc;
-        s_sc_ps_t += sc_now() - _sct;
-        { double _dt = sc_now() - _sct;   /* a pathological compile: name it and keep its text */
-          if (_dt > 1.0) {
-              fprintf(stderr, "[SHADERSLOW] fp=0x%08X %.1fs %u bytes hlsl%c", fp_addr, _dt, (unsigned)hl, 10);
-              static const char* sd = (const char*)1; static int ns = 0;
-              if (sd == (const char*)1) sd = getenv("FP_SLOW_DIR");
-              if (sd && ns < 20) { char pth[600]; snprintf(pth, sizeof pth, "%s/slow_%02d_fp%08X.hlsl", sd, ns++, fp_addr);
-                                   FILE* f = fopen(pth, "w"); if (f) { fwrite(hlsl, 1, hl, f); fclose(f); } } } } s_sc_ps_n++; sc_report();
-        if (SUCCEEDED(hr) && pb && !s_psb[si].b) {
-            s_psb[si].h = hh; s_psb[si].len = hl; s_psb[si].b = pb; pb->lpVtbl->AddRef(pb);
-        }
+    ID3D12PipelineState* pso;
+    if (vs_idx < 0) pso = rsx_pipe_now(&pk, s_d3d.vp_vs_blob, fpu, fp_addr);
+    else {
+        u32 usz = scan ? scan->size : rsx_fp_program_size(fpu, FP_MAX_BYTES);
+        rsx_pipe_draw_program(1, code_hash, fpu, usz ? usz : 64);
+        int pending = 0;
+        pso = rsx_pipe_get(&pk, fp_addr, !s_pso_nowait, &pending);
+        if (pending) { s_pso_pending = 1; return NULL; }
     }
-    if (FAILED(hr) || !pb) {
-        static int _e2=0; if (PS3_LOG_FIRST(_e2, 16))
-            printf("[FP] PS compile FAIL (fp=0x%08X): %s\n", fp_addr,
-                   e ? (const char*)e->lpVtbl->GetBufferPointer(e) : "?");
-        if (e) e->lpVtbl->Release(e);
-        return NULL;
-    }
-    if (e) e->lpVtbl->Release(e);
-
-    D3D12_INPUT_ELEMENT_DESC il[16];
-    for (int _i = 0; _i < 16; _i++) {
-        il[_i].SemanticName = "ATTR"; il[_i].SemanticIndex = _i;
-        il[_i].Format = DXGI_FORMAT_R32G32B32A32_FLOAT; il[_i].InputSlot = 0;
-        il[_i].AlignedByteOffset = (UINT)(_i * 16);
-        il[_i].InputSlotClass = D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA;
-        il[_i].InstanceDataStepRate = 0;
-    }
-    D3D12_GRAPHICS_PIPELINE_STATE_DESC pd = {0};
-    pd.pRootSignature = s_d3d.vp_root_sig;
-    pd.VS.pShaderBytecode = vsb->lpVtbl->GetBufferPointer(vsb);
-    pd.VS.BytecodeLength  = vsb->lpVtbl->GetBufferSize(vsb);
-    pd.PS.pShaderBytecode = pb->lpVtbl->GetBufferPointer(pb);
-    pd.PS.BytecodeLength  = pb->lpVtbl->GetBufferSize(pb);
-    pd.InputLayout.pInputElementDescs = il; pd.InputLayout.NumElements = 16;
-    pd.RasterizerState.FillMode = D3D12_FILL_MODE_SOLID;
-    /* Guest face culling. CULL_OFF=1 forces double-sided, the old
-     * unconditional behaviour -- geometry that vanishes under culling is a
-     * winding/front-face problem, not a missing draw. */
-    { static int _co = -1; if (_co < 0) _co = getenv("CULL_OFF") ? 1 : 0;
-      pd.RasterizerState.CullMode = (!_co && (cull & 1u))
-          ? ((cull & 2u) ? D3D12_CULL_MODE_FRONT : D3D12_CULL_MODE_BACK)
-          : D3D12_CULL_MODE_NONE;
-      /* CULL_FLIP=1: invert the front-face convention. Our VP path may hand
-       * D3D the opposite winding from the guest's, in which case honouring
-       * CULL_FACE culls exactly the faces it should keep. */
-      static int _cfl = -1; if (_cfl < 0) _cfl = getenv("CULL_FLIP") ? 1 : 0;
-      pd.RasterizerState.FrontCounterClockwise =
-          (((cull & 4u) ? 1 : 0) ^ _cfl) ? TRUE : FALSE; }
-    if (cull >> 8) {
-        pd.RasterizerState.SlopeScaledDepthBias = zb_s;
-        pd.RasterizerState.DepthBias = (INT)(zb_b < 0 ? zb_b - 0.5f : zb_b + 0.5f);
-        static int nz = 0;
-        if (nz < 6) { nz++; fprintf(stderr, "[ZBIAS] depth-only PSO fp=0x%08X slope=%g bias=%g\n", fp_addr, zb_s, zb_b); }
-    }
-    /* Blend per the guest's packed key (see rsx_blend_key): dbgfont text needs
-     * straight alpha; demosaic's effect passes blend OFF; DeferredShading's
-     * light accumulation is additive ONE,ONE. */
-    pd.BlendState.RenderTarget[0].BlendEnable    = (blend & 1) ? TRUE : FALSE;
-    pd.BlendState.RenderTarget[0].SrcBlend       = (blend & 1) ? (D3D12_BLEND)((blend >> 1)  & 0x1F) : D3D12_BLEND_ONE;
-    pd.BlendState.RenderTarget[0].DestBlend      = (blend & 1) ? (D3D12_BLEND)((blend >> 6)  & 0x1F) : D3D12_BLEND_ZERO;
-    pd.BlendState.RenderTarget[0].BlendOp        = (blend & 1) ? (D3D12_BLEND_OP)((blend >> 21) & 0x7) : D3D12_BLEND_OP_ADD;
-    pd.BlendState.RenderTarget[0].SrcBlendAlpha  = (blend & 1) ? (D3D12_BLEND)((blend >> 11) & 0x1F) : D3D12_BLEND_ONE;
-    pd.BlendState.RenderTarget[0].DestBlendAlpha = (blend & 1) ? (D3D12_BLEND)((blend >> 16) & 0x1F) : D3D12_BLEND_ZERO;
-    pd.BlendState.RenderTarget[0].BlendOpAlpha   = (blend & 1) ? (D3D12_BLEND_OP)((blend >> 24) & 0x7) : D3D12_BLEND_OP_ADD;
-    pd.BlendState.RenderTarget[0].RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_ALL;
-    pd.SampleMask = UINT_MAX;
-    pd.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
-    pd.NumRenderTargets = (UINT)nrt;
-    for (int _r = 0; _r < nrt; _r++) {
-        pd.RTVFormats[_r] = rtfmt;
-        /* Zero-init leaves RenderTargetWriteMask 0 on secondary targets --
-         * every MRT-B write would be masked off. Mirror RT0's blend state. */
-        pd.BlendState.RenderTarget[_r] = pd.BlendState.RenderTarget[0];
-    }
-    /* Guest colour write mask (RGBA nibble, already D3D-ordered). cmask is 0xF
-     * by default (unset colour_mask register decodes to all-on); a literal 0
-     * therefore means the guest EXPLICITLY masked every channel -- a depth-only
-     * pass (e.g. DeferredShading's shadow-map generation). Honour it: forcing 0
-     * back to 0xF splatters the depth pass's fragment colour onto the target. */
-    /* CMASK_FORCE=1: ignore the guest colour mask (write RGBA on every draw).
-     * A mis-decoded mask makes geometry rasterize correctly and write nothing,
-     * which is indistinguishable from "the draw never happened". */
-    { static int _cf = -1; if (_cf < 0) _cf = getenv("CMASK_FORCE") ? 1 : 0;
-      if (_cf) cmask = 0xF; }
-    for (int _r = 0; _r < nrt; _r++)
-        pd.BlendState.RenderTarget[_r].RenderTargetWriteMask = (UINT8)(cmask & 0xF);
-    pd.DSVFormat = DXGI_FORMAT_D24_UNORM_S8_UINT;
-    /* RSX_DEPTH_CLIP=0 retains the old unconditional clamp for comparisons. */
-    {
-        static int enabled = -1;
-        if (enabled < 0) {
-            const char* opt = getenv("RSX_DEPTH_CLIP");
-            enabled = !(opt && opt[0] == '0');
-        }
-        pd.RasterizerState.DepthClipEnable = enabled && (zs & (1ull << 30)) ? TRUE : FALSE;
-    }
-    /* Guest depth/stencil state (rsx_zs_key). This was a fixed LESS_EQUAL
-     * depth test with writes and no stencil, whatever the title set: God of
-     * War HD's stencil shadow volumes then marked nothing and its shadow pass,
-     * a full-screen reverse-subtract quad meant only for the marked pixels,
-     * darkened the whole frame. */
-    {
-        D3D12_DEPTH_STENCIL_DESC* ds = &pd.DepthStencilState;
-        ds->DepthEnable    = (zs & 1u) ? TRUE : FALSE;
-        ds->DepthWriteMask = (zs & 2u) ? D3D12_DEPTH_WRITE_MASK_ALL : D3D12_DEPTH_WRITE_MASK_ZERO;
-        ds->DepthFunc      = (D3D12_COMPARISON_FUNC)(((zs >> 2) & 7u) + 1u);
-        ds->StencilEnable  = (zs & (1u << 5)) ? TRUE : FALSE;
-        ds->StencilReadMask  = (UINT8)(zs >> 32);
-        ds->StencilWriteMask = (UINT8)(zs >> 40);
-        ds->FrontFace.StencilFunc        = (D3D12_COMPARISON_FUNC)(((zs >> 6) & 7u) + 1u);
-        ds->FrontFace.StencilFailOp      = (D3D12_STENCIL_OP)(((zs >> 9) & 7u) + 1u);
-        ds->FrontFace.StencilDepthFailOp = (D3D12_STENCIL_OP)(((zs >> 12) & 7u) + 1u);
-        ds->FrontFace.StencilPassOp      = (D3D12_STENCIL_OP)(((zs >> 15) & 7u) + 1u);
-        ds->BackFace.StencilFunc         = (D3D12_COMPARISON_FUNC)(((zs >> 18) & 7u) + 1u);
-        ds->BackFace.StencilFailOp       = (D3D12_STENCIL_OP)(((zs >> 21) & 7u) + 1u);
-        ds->BackFace.StencilDepthFailOp  = (D3D12_STENCIL_OP)(((zs >> 24) & 7u) + 1u);
-        ds->BackFace.StencilPassOp       = (D3D12_STENCIL_OP)(((zs >> 27) & 7u) + 1u);
-    }
-    /* DEPTH_OFF=1: drop the depth test for guest-FP draws, so submission order
-     * alone decides what is on top. Paired with DRAW_LAST_TEX this puts one
-     * object in front of everything and answers "is it merely occluded?" --
-     * which reordering alone cannot, because a relocated draw still fails the
-     * depth test against whatever is already in the buffer. Diagnostic. */
-    { static int doff = -1;
-      if (doff < 0) { const char* e = getenv("DEPTH_OFF"); doff = e ? atoi(e) : 0; }
-      if (doff) { pd.DepthStencilState.DepthEnable = FALSE;
-                  pd.DepthStencilState.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ZERO; }
-      /* STENCIL_OFF=1: likewise for the stencil test (diagnostic). */
-      static int soff = -1;
-      if (soff < 0) { const char* e = getenv("STENCIL_OFF"); soff = e ? atoi(e) : 0; }
-      if (soff) pd.DepthStencilState.StencilEnable = FALSE; }
-    pd.SampleDesc.Count = 1;
-
-    ID3D12PipelineState* pso = NULL;
-    hr = s_d3d.device->lpVtbl->CreateGraphicsPipelineState(
-        s_d3d.device, &pd, &IID_ID3D12PipelineState, (void**)&pso);
-    pb->lpVtbl->Release(pb);
-    if (FAILED(hr)) {
-        static int _e3=0; if (PS3_LOG_FIRST(_e3, 16)) printf("[FP] PSO FAIL (fp=0x%08X, 0x%08lX)\n", fp_addr, hr);
-        return NULL;
-    }
-    { static int _ok=0; if (PS3_LOG_FIRST(_ok, 32)) printf("[FP] guest FP pipeline ready (fp=0x%08X)\n", fp_addr); }
-    rdoc_name((ID3D12Object*)pso, "pso fp 0x%08X ucode %08X vs %d", fp_addr, uhash, vs_idx);
+    if (!pso) return NULL;
 
     /* insert (evict oldest when full) */
     if (s_d3d.vp_fp_n >= VP_FP_CACHE) {   /* full: drop the oldest quarter at once, reindex once */
@@ -6723,6 +6724,7 @@ static void render_frame(void)
      * (tex_slot 1000+idx) -- no guest-memory upload. */
     double _pre0 = perf_on() ? perf_now() : 0.0;
     for (int _i = 0; _i < VP_TEX_SLOTS; _i++) s_d3d.vp_tex[_i].used = 0;
+    int any_pending = 0;
     for (u32 _d = 0; _d < s_d3d.draw_count && _d < MAX_DRAWS; _d++) {
         D3D12DrawRecord* dr = &s_d3d.draws[_d];
         if (!dr->is_vp || dr->is_clear) continue;
@@ -6969,16 +6971,31 @@ static void render_frame(void)
         u32 unnorm_mask = dr_unnorm_units(dr, unnorm_dim);
         s_fp_ucode_override = (dr->fp_snap && s_fps_arena) ? s_fps_arena + dr->fp_snap - 1u : NULL;
         { int _tr = off_rt_find(dr->rt_off); s_fp_dump_tiny = (_tr >= 0 && s_d3d.off_rt[_tr].w == 1 && s_d3d.off_rt[_tr].h == 1); }
-        dr->pso = NULL;
+        dr->pso = NULL; dr->pso_pending = 0;
+        if (dr->fp_addr) { s_pso_nowait = 1; s_pso_pending = 0; }
         if (dr->fp_addr) dr->pso = vp_get_fp_pso(dr->vs_idx, dr->fp_addr, dr->blend_key,
                                        dr_num_rts(dr),
                                        dr->rt_off ? rsx_surface_dxgi(dr->rt_fmt)
                                                   : DXGI_FORMAT_R8G8B8A8_UNORM,
                                        dr->fp_ctrl, dr_cmask(dr), dr->cull, (dr_cube_mask(dr) | (dr_vol_mask(dr) << 16)),
                                        unnorm_mask, unnorm_dim, dr->zs_key, dr);
-        dr->pso_gen = s_pso_gen;
+        dr->pso_gen = s_pso_gen; dr->pso_pending = s_pso_pending; any_pending |= s_pso_pending;
+        s_pso_nowait = s_pso_pending = 0;
         s_fp_ucode_override = NULL;
         if (perf_on()) s_perf_pso += perf_now() - _ps0;
+    }
+    /* Everything the batch misses is being built by now, on several threads. Wait for it. */
+    for (u32 d = 0; any_pending && d < s_d3d.draw_count && d < MAX_DRAWS; d++) {
+        D3D12DrawRecord* dr = &s_d3d.draws[d];
+        if (!dr->pso_pending) continue;
+        u32 unnorm_dim[16][3]; const u32 unnorm_mask = dr_unnorm_units(dr, unnorm_dim);
+        s_fp_ucode_override = (dr->fp_snap && s_fps_arena) ? s_fps_arena + dr->fp_snap - 1u : NULL;
+        dr->pso = vp_get_fp_pso(dr->vs_idx, dr->fp_addr, dr->blend_key, dr_num_rts(dr),
+                                dr->rt_off ? rsx_surface_dxgi(dr->rt_fmt) : DXGI_FORMAT_R8G8B8A8_UNORM,
+                                dr->fp_ctrl, dr_cmask(dr), dr->cull, (dr_cube_mask(dr) | (dr_vol_mask(dr) << 16)),
+                                unnorm_mask, unnorm_dim, dr->zs_key, dr);
+        dr->pso_gen = s_pso_gen; dr->pso_pending = 0;
+        s_fp_ucode_override = NULL;
     }
 
     /* Transition render target to RENDER_TARGET state */
@@ -8216,7 +8233,8 @@ skip_dump_consider: ;
 
     /* FRAME_LOG=<csv>: one line per presented frame, for frame-time percentiles
      * (the title bar and [WAITS] are averages). Times in ms: end of the present,
-     * time inside render_frame and its three blocking waits, D3DCompile time,
+     * time inside render_frame and its three blocking waits, time spent waiting for
+     * pipelines that were not ready (compiles: how many),
      * time the game held the GPU at a semaphore acquire (its
      * frame limit), GPU time (a batch is read when the next one starts, so a frame's last
      * batch counts towards the next line), time in the draw callbacks and, of
@@ -8233,7 +8251,7 @@ skip_dump_consider: ;
           dr += s_dbg_last_draws; bt++;
           w[0] += wp2 - s_wt_rf0; w[1] += _wstart; w[2] += _wpp - _wp0; w[3] += wp2 - _wp1;
           if (did_present) {
-              const double c = s_sc_vs_t + s_sc_ps_t; const unsigned n = s_sc_vs_n + s_sc_ps_n;
+              double c; unsigned n; rsx_pipe_waited(&n, &c);
               const double hold = cellGcm_acquire_wait_ms();   /* reading it clears it */
               if (g_rsx_frame_hook) {
                   const rsx_frame_stats f = { wp2 * 1e3, w[0] * 1e3, w[1] * 1e3, w[2] * 1e3, w[3] * 1e3, (c - c0) * 1e3,
