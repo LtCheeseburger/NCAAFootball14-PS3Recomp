@@ -1,7 +1,7 @@
 # Picture options
 
 Built 2026-12-27: resolution, edge smoothing and distant turf (W4, W5 and W6 of the [roadmap](roadmap.md), patch 0083), then color, FSR 1,
-shadows, effect strength, contact shadows and HDR (patch 0085). They are off by default: without them the game draws the original PS3 picture,
+shadows, effect strength, contact shadows and HDR (patch 0085), then light beams (patch 0087). They are off by default: without them the game draws the original PS3 picture,
 byte for byte as before (one fault in the original picture was fixed on the way: see the end of this page).
 
 ## Using them
@@ -21,6 +21,7 @@ wins over the file, and `NCAA_PICTURE=0` ignores the file (the measuring scripts
 | Sharpening | `RSX_SHARPEN` | 0 to 100 |
 | Shadows | `RSX_SHADOWS` | 1 (the original), 2, 4 times the shadow maps' width and height |
 | Contact shadows (ambient occlusion) | `RSX_AO` | 0 (off, the original) to 100 |
+| Light beams from the lamps and the sun | `RSX_VOLUMETRIC` | 0 (off, the original) to 100. 50 is meant as the normal strength |
 | Glow around stadium lights | `RSX_BLOOM` | 100 (the original) to 0 (off) |
 | Light flares, the stars on the lamps | `RSX_GLARE` | 100 (the original) to 0 (off) |
 | Background blur in cutscenes and close-ups | `RSX_DOF` | 100 (the original) to 0 (off) |
@@ -37,6 +38,18 @@ tester's report shows them.
 
 They take effect when the game starts. Changing them while it runs, borderless full screen, VSync and a frame limit belong to
 W3 (settings and window modes), which these options do not need.
+
+## Light beams
+
+Air that catches light. It uses the game's own [camera, sun and lamps](camera-and-light.md); if a frame has no camera, as in menus, nothing is drawn.
+
+- **Night:** a soft beam from each bank of lamps, at the places where the game draws their flares, as bright as the game says they are. The game does not say where a
+  bank points, so each is aimed at the field.
+- **Day:** sun shafts, cut by the game's own shadow map of the stadium. They show where the stands throw a shadow across the field, so mostly in the late afternoon. The map holds the
+  stands but no players, and it covers the field and a strip around it. **A stadium that throws no shadow on the field gets no shafts**, and neither does a game at noon. That is
+  how the light falls, not a fault.
+
+Beams stop at whatever is in front of them, and they are added to the scene before the score bar and menus are drawn.
 
 ## HDR
 
@@ -82,9 +95,18 @@ before patch 0084, when the original took 0.9 and 1.5 ms; what each option adds 
 | Shadows 2x, 4x | +0.02, +0.05 | +0.03, +0.1 |
 | Contact shadows at 720p, 1440p, 4K | +0.25, +0.5, +0.9 | +0.2, +0.35, +1.0 |
 | HDR at 720p, 1440p, 4K | +0.06, +0.2, +0.5 | +0.06, +0.2, +0.6 |
+| Light beams at 720p, 1440p, 4K (three frames, below) | +0.2 to 0.3, +0.3 to 0.6, +0.5 to 0.6 | |
 | 1080p shown at 4K: standard, FSR 1 | 1.15, 1.4 ms | 1.15, 1.4 ms |
 | 4K shown at 1440p (supersampling) | 2.3 ms | 2.05 ms |
 | 4K with everything on, HDR too | 4.25 ms | 4.4 ms |
+
+Light beams at 100, timed by themselves (`GPU_PASSES=1`), three runs each. The work is the same at every strength:
+
+| | 720p | 1440p | 4K |
+|---|--:|--:|--:|
+| Night, kickoff show, 42 banks | 0.26, 0.26, 0.48 ms | 0.42, 0.47, 0.54 ms | 0.62, 0.62, 0.83 ms |
+| Dusk, stadium shadow on the field | 0.17, 0.21, 0.26 ms | 0.28, 0.32, 0.32 ms | 0.48, 0.48, 0.48 ms |
+| Day | 0.31, 0.32, 0.33 ms | 0.49, 0.59, 0.62 ms | 0.54, 0.58, 0.58 ms |
 
 A frame at 60 FPS has 16.7 ms. The processor's share did not change: about 4.1 ms and 6.3 ms per frame in every setting.
 4K has 9 times the pixels but costs 2 to 3 times the time, because shadows and small surfaces cost the same as before. A slower card has
@@ -104,6 +126,11 @@ A frame at 60 FPS has 16.7 ms. The processor's share did not change: about 4.1 m
 | Glow, flares, background blur | Each goes without changing the others, the menus or the score bar. Flares are rare: 4 of 87 recorded frames show them |
 | Contact shadows | At feet, arms, folds and cap brims, at 720p, 1440p and 4K. Turf, sky and score bar stay as they are |
 | HDR, measured on recorded frames (peak 1000, white 200) | Lamps reach 650 to 670 nits, big screen, sunlit uniforms and painted logos 215 to 540. The score bar never goes above white. Up to white the picture is the ordinary one |
+| Light beams at 0 | Eight recorded frames at the original settings, two at 1440p and two at 4K with other options on: byte-identical to the build before patch 0087 |
+| Light beams at 50 and 100 | Looked at in night, dusk, day, arena and cutscene frames. At 50 the beams show under the lamps and the stands stay clear. Score bar, menus and the black bars of cutscenes are untouched |
+| Light beams in motion | Night fly-in at 1440p, strength 50, seven sets of three saved scenes, 4 frames apart, camera moving 0.7 to 0.9 yard between them. In the upper stands, where the beams are strongest, the average of a 16x16 block leaves the middle of its neighbors in time by 0.04 to 0.7% (median). In the lower stands crowd detail gives 3 to 4%. Not compared with the same shot without beams |
+| Light beams, live | Strength 50. Final build: a night match at 1440p with SMAA, contact shadows and the turf filter, 10 minutes with the menus, through the fly-in, coin toss, kickoff and several plays. A day match of 7 minutes and a night match of 10 at the original size, with the lamps 57% stronger than in the final build. No crash report in any of them |
+| Light beams, debug layer | At 720p, 1440p and 4K, the last two with HDR, SMAA, contact shadows and shadows 2x: no errors, and the same two warnings as without the beams |
 | Direct3D debug layer, 900p to 4K, all options, with and without HDR | No errors, and no warning that the original settings do not give too |
 | Window dragged, maximized, minimized, restored | The picture follows. Checked in a menu |
 | Field texture read back by the game at 4K (`check_field_mips.py`) | Passes: the game's own memory is not affected |
@@ -134,5 +161,5 @@ settings only.
 The game's focus blur read a stale copy of the scene's depth (patch 0086). This does change the original picture: of 68 recorded frames one gets
 its focus back, single edge pixels change in 21, and 46 stay as they were.
 
-**Not checked:** a full game with any of these options, night, rain, Dynasty and Road to Glory screens, any graphics card but the RTX 4070, and
+**Not checked:** a full game with any of these options, rain, Dynasty and Road to Glory screens, any graphics card but the RTX 4070, and
 HDR by eye on more than one display.

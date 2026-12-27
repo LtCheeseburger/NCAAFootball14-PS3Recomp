@@ -46,9 +46,10 @@ const PICTURE: [(&str, &str, &str, Choices); 6] = [
         &[("off", "Off (original)"), ("on", "On")]),
 ];
 /// The sliders: variable, name, hint, lowest, highest, the original.
-const LEVELS: [(&str, &str, &str, u32, u32, u32); 9] = [
+const LEVELS: [(&str, &str, &str, u32, u32, u32); 10] = [
     ("RSX_SHARPEN", "Sharpening", "0 is off", 0, 100, 0),
     ("RSX_AO", "Contact shadows", "shade at feet and arms, 0 is off", 0, 100, 0),
+    ("RSX_VOLUMETRIC", "Light beams", "from the lamps and the sun, 0 is off", 0, 100, 0),
     ("RSX_BLOOM", "Glow", "the haze around stadium lights", 0, 100, 100),
     ("RSX_GLARE", "Light flares", "the stars on the lamps", 0, 100, 100),
     ("RSX_DOF", "Background blur", "in cutscenes and close-ups", 0, 100, 100),
@@ -592,14 +593,14 @@ mod tests {
     fn picture_options() {
         // A file of the release that had four options.
         let p = Picture::read("RSX_SCALE=1440p\r\nRSX_AA=smaa\nRSX_ANISO=16\nRSX_SHARPEN=30\n");
-        assert_eq!(p, Picture { chosen: [2, 0, 2, 1, 0, 0], level: [30, 0, 100, 100, 100, 100, 100, 100, 200] });
+        assert_eq!(p, Picture { chosen: [2, 0, 2, 1, 0, 0], level: [30, 0, 0, 100, 100, 100, 100, 100, 100, 200] });
         assert!(Picture::read(&p.text()) == p);
-        let p = Picture::read("RSX_UPSCALE=fsr\nRSX_SHADOWS=4\nRSX_HDR=on\nRSX_BLOOM=0\nRSX_CONTRAST=900\nRSX_HDR_WHITE=1\n");
-        assert_eq!(p, Picture { chosen: [0, 1, 0, 0, 2, 1], level: [0, 0, 0, 100, 100, 100, 150, 100, 80] });
+        let p = Picture::read("RSX_UPSCALE=fsr\nRSX_SHADOWS=4\nRSX_HDR=on\nRSX_BLOOM=0\nRSX_VOLUMETRIC=70\nRSX_CONTRAST=900\nRSX_HDR_WHITE=1\n");
+        assert_eq!(p, Picture { chosen: [0, 1, 0, 0, 2, 1], level: [0, 0, 70, 0, 100, 100, 100, 150, 100, 80] });
         assert!(Picture::read(&p.text()) == p);
         assert!(Picture::read("RSX_SCALE=9000p\nRSX_SHARPEN=lots\nPATH=x\n") == Picture::default());
         assert_eq!(Picture::default().text(), "RSX_SCALE=1\nRSX_UPSCALE=cubic\nRSX_AA=off\nRSX_ANISO=1\nRSX_SHADOWS=1\nRSX_HDR=off\n\
-            RSX_SHARPEN=0\nRSX_AO=0\nRSX_BLOOM=100\nRSX_GLARE=100\nRSX_DOF=100\nRSX_BRIGHTNESS=100\nRSX_CONTRAST=100\n\
+            RSX_SHARPEN=0\nRSX_AO=0\nRSX_VOLUMETRIC=0\nRSX_BLOOM=100\nRSX_GLARE=100\nRSX_DOF=100\nRSX_BRIGHTNESS=100\nRSX_CONTRAST=100\n\
             RSX_SATURATION=100\nRSX_HDR_WHITE=200\n");
     }
 }

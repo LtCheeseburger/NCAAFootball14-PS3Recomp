@@ -44,8 +44,9 @@ Our documents gave three answers for the 640x640 surface. It holds the **players
 At Bryant-Denny Stadium the stands block the sun in the 512x512 map. On the high-school field it is even, because there is nothing tall enough beside
 the field. In three older recordings (178, 182, 184 in the list used here) it holds garbage, because the recorder did not save it.
 
-The dark patch on the field in some recorded fly-ins (2, 178, 206, 210 in that list) is not a shadow. Those recordings are from 13 to 15 December 2026, before patch 0048 repaired
-the field's texture, and hold the damaged texture. Today's game does not show it.
+The dark patch on the field in some recorded fly-ins of 13 to 15 December 2026 is not a shadow. `tools/rpcs3ref/check_field_mips.py`
+finds a band of the field texture's smaller copies (rows 256 to 767 of level 1 in five of the six checked, levels 2 and 3 in the sixth) that does not match the full-size
+picture: the fault patch 0048 repaired on 15 December. A recording from after the repair passes, and the fly-ins of the live matches are clean.
 
 ## The lamps
 
