@@ -1,12 +1,15 @@
 # Optimization and graphics plan: 30-60+ FPS on old and new PCs
 
-Plan, 2026-12-15. This is the master plan: it sets the targets, the order and the gates. Details of each item stay in
+> **The order of work is in [roadmap.md](roadmap.md) since December 24, 2026.** Much of P0 to P3 is built, and frame times below are
+> from December 15. Current numbers: [performance baseline](performance-baseline.md).
+
+Plan, 2026-12-15. It sets the targets and the gates. Details of each item stay in
 the [60 FPS](60fps-roadmap.md), [resolution](resolution-scaling-roadmap.md),
 [modern graphics](modern-graphics-roadmap.md), [uncapped FPS](uncapped-fps-roadmap.md) and
 [settings](graphics-settings-design.md) documents. Codes such as Q2 or R3 refer to them.
 
 **Measured** means recorded on the test PC (Ryzen 9 9900X, RTX 4070). **Estimate** means worked out from that and
-unproven. The game has never been run on any other PC for this project.
+unproven. Two other PCs have run it since, see N10 in the roadmap.
 
 ## The short version
 

@@ -4,6 +4,9 @@ Native 1280x720, patches 0001-0051, no RenderDoc and no captures. In the stadium
 **13-24 FPS (median 17.4)**. The limit is one CPU thread, the one that turns the game's GPU commands
 into D3D12 work. The graphics card is mostly idle.
 
+> **Newest results:** [a full game on December 25](#a-full-game-2026-12-25) at 60 FPS in plays, and
+> [the first other PC and cheaper graphics work](#the-first-other-pc-and-cheaper-graphics-work-2026-12-26).
+>
 > **Update, same day.** Patches 0052 and 0053 are measured under
 > [After patch 0052](#after-patch-0052). The rest of this page is the state before them.
 

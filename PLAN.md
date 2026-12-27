@@ -1,5 +1,8 @@
 # NCAA Football 14 (PS3, BLUS31159) — Static Recompilation Plan
 
+> **What is done and what comes next is in [docs/roadmap.md](docs/roadmap.md).** This page keeps the technical history. Its
+> roadmaps, frame rates and "next tasks" describe the dates they carry, not today.
+
 Base tool: **ps3recomp** (https://github.com/sp00nznet/ps3recomp, MIT).
 Host target: **Windows 11 x64, D3D12** (ps3recomp's only backend that runs retail games today).
 Reference emulator: **RPCS3**.
@@ -36,7 +39,7 @@ kickoff index split, shadow texture bindings and limits of single-frame replays.
 > **Forward plan:** [docs/road-to-good.md](docs/road-to-good.md) defines "good", orders the
 > remaining work (M0-M7) and has a goal prompt for an agent session. It supersedes the roadmap below.
 
-## Roadmap to a full recomp (current, 2026-12-11)
+## Roadmap to a full recomp (2026-12-11, replaced by docs/roadmap.md)
 
 Done: reproducible build (fresh clone -> `lift_all.bat` -> `build_game.bat` -> tests), official v1.02
 EBOOT boots through FMV, menus, coin toss and kickoff with CFBR data; SDL3 controller input.
@@ -313,13 +316,13 @@ NCAAFB14/
   demand and a frame log. All were checked in gameplay. The full series of 51 was
   verified on the pinned commit.
 
-## Unified roadmap (2026-12-15)
+## Unified roadmap (2026-12-15, replaced by docs/roadmap.md)
 
 **Current order of work and hardware targets: [optimization plan](docs/optimization-plan.md).** It moves idle CPU use to
 the front, because the game keeps 9 cores busy and older or 6-core PCs do not have them. The table below stays as the overview.
 
 Order: correctness, speed, scalability, then enhancements. This replaces the Phase 7 order above.
-Only stage 1 is built. Stadium frames run at 13-24 FPS today.
+On that day only stage 1 was built and stadium frames ran at 13-24 FPS. On 2026-12-25 plays ran at 60 and cutscenes at 30 on the test PC.
 
 | Stage | Goal | Plan | Done when |
 |--:|---|---|---|
@@ -364,9 +367,8 @@ Set by the project owner. It decides what to work on next; the stages above keep
 
 ### Function map (2026-12-18)
 
-[Naming the game's functions](docs/function-naming.md) covers 16,398 of 96,812 real PPU functions. 8,713 of those names
-describe what the function is. Next: follow the named menu functions into the engine code they call.
+[Naming the game's functions](docs/function-naming.md) covers 28,053 of 96,812 real PPU functions (2026-12-25). 10,693 of those names
+say what the function is or does. Next: follow the named menu functions into the engine code they call.
 
 **Build finding:** 87.6% of the generated C++ (5.80 of 6.62 GB) is read-only data decoded as code. Stopping the lift at
-016D9F00 should shorten the one-hour build and its memory use. Not tried yet. It needs a comparison of the remaining functions and a
-boot to gameplay before it is adopted.
+016D9F00 shortens the build. Done on 2026-12-24 (N2 in the roadmap): a full build takes 24 minutes, and the game reaches live plays.

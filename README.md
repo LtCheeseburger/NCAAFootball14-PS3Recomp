@@ -14,7 +14,7 @@ built on [ps3recomp](https://github.com/sp00nznet/ps3recomp) with a D3D12 backen
 
 ## Status
 
-**December 26, 2026 · [PerfTest-Dev](https://github.com/LtCheeseburger/NCAAFootball14-PS3Recomp/releases/tag/PerfTest-Dev) · Windows x64 · Patch 0079**
+**December 27, 2026 · [PerfTest-Dev](https://github.com/LtCheeseburger/NCAAFootball14-PS3Recomp/releases/tag/PerfTest-Dev) · Windows x64 · Patch 0079**
 
 > **Have a different PC? [Send a performance log](docs/perf-test.md).** The game writes one small text
 > file per run. It shows us what holds the frame rate back on your processor and graphics card.
@@ -22,7 +22,9 @@ built on [ps3recomp](https://github.com/sp00nznet/ps3recomp) with a D3D12 backen
 **Full games and a Dynasty season work on the test PC.** Four computer-controlled games finished
 without a crash, two of them in one 2-hour run, with the official v1.02 executable and CFBR data. A
 Dynasty went through a whole season into its second year, and settings, rosters and Dynasties reload
-after a restart. That is one PC: expect crashes and freezes elsewhere. Road to Glory and the other
+after a restart. Those games ran on
+versions up to December 25. The current one has not played a full game yet, and a test build close to it froze once while
+a stadium loaded. Expect crashes and freezes. Road to Glory and the other
 modes need testing.
 
 The [release](https://github.com/LtCheeseburger/NCAAFootball14-PS3Recomp/releases/tag/PerfTest-Dev) is a ZIP with a
@@ -32,13 +34,13 @@ from your own copy: [how that works](docs/setup-program.md).
 | Area | Latest evidence |
 |---|---|
 | Boot and menus | Official v1.02 gets past the intro. Menus run at 60 FPS. |
-| Performance | One full game on a Ryzen 9 9900X and RTX 4070 at 1280x720: plays average 59.8 FPS (slowest 1%: 45), cutscenes 29.9 (slowest 1%: 20, short stalls at scene cuts). One other PC has been measured, a Ryzen 5 2600X with a Radeon RX 5500 XT: plays 23 FPS and cutscenes 26 before patches 0078 and 0079, which nearly halve the graphics work. **Not measured there since.** |
+| Performance | One full game on a Ryzen 9 9900X and RTX 4070 at 1280x720: plays average 59.8 FPS (slowest 1%: 45), cutscenes 29.9 (slowest 1%: 20, short stalls at scene cuts). One other PC has been measured, a Ryzen 5 2600X with a Radeon RX 5500 XT: plays 23 FPS and cutscenes 26 before patches 0078 and 0079, which nearly halve the graphics work. **Not measured there since.** A Ryzen 9 5900X with an RTX 3070 averages 59 in plays and 30 in cutscenes, with dips while new shaders are prepared. |
 | Saves | The last 10 versions of each save are kept. **Saves** in the launcher puts one back, deleted ones included. |
 | Gameplay | The game and play clocks keep real time. Kicks, movement and animation speed are not compared with a console yet. |
 | Sound | No gaps in a full game on the test PC, once it has loaded. Slower PCs are not measured. |
 | Field, players, score bar | Patches 0047 to 0050 fixed the turf, pink shoulders, torn sleeves and the score bar. |
 | Stadium | Glare, haze and night lighting still need comparison against an independent reference. Crowd and exposure differ slightly from the RPCS3 replay. |
-| Crashes and freezes | Each writes a report to `run\reports`. Its `.dmp` file holds game memory: do not post it. |
+| Crashes and freezes | Known: a rare freeze while the stadium loads, cause not found. Each writes a report to `run\reports`. Its `.dmp` file holds game memory: do not post it. |
 
 RPCS3 comparisons replay frames recorded from this build. They check our graphics
 work, not the game memory behind it. No independent RPCS3 gameplay was available.
@@ -46,7 +48,7 @@ work, not the game memory behind it. No independent RPCS3 gameplay was available
 The game sets its own frame rate: 60 FPS in plays, 30 in cutscenes. This release follows
 it. v0.1.0-alpha.2 is much slower. Set `GCM_SEMA_ACQUIRE=0` to remove the limit.
 
-[Renderer status and known issues](docs/renderer-handoff.md) · [Performance](docs/performance-baseline.md) · [Performance test](docs/perf-test.md) · [Roadmap](docs/roadmap.md) · [Technical plan](PLAN.md) · [Optimization and graphics plan](docs/optimization-plan.md) · [60 FPS plan](docs/60fps-roadmap.md) · [Progress log](docs/progress.md)
+[Renderer status and known issues](docs/renderer-handoff.md) · [Performance](docs/performance-baseline.md) · [Performance test](docs/perf-test.md) · [Roadmap](docs/roadmap.md) · [PC port roadmap](docs/pc-port-roadmap.md) · [Technical plan](PLAN.md) · [Optimization and graphics plan](docs/optimization-plan.md) · [60 FPS plan](docs/60fps-roadmap.md) · [Progress log](docs/progress.md)
 
 ## Play it (no build tools needed)
 

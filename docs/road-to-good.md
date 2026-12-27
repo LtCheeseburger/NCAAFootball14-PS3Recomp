@@ -4,8 +4,10 @@ This plan takes the recomp from "boots and reaches gameplay with visible errors"
 someone could play a full game on without noticing it isn't the console. It defines "good" in
 measurable terms, orders the work, and ends with a goal prompt for an agent session.
 
-`PLAN.md` keeps the historical phases and the per-fix status notes. This document is the forward
-plan. When they disagree about what to do next, this one wins; record results in `PLAN.md`'s
+> **Replaced by [roadmap.md](roadmap.md) on December 24, 2026.** The state and the numbers below are from December 13.
+
+`PLAN.md` keeps the historical phases and the per-fix status notes. This document was the forward
+plan until then; record results in `PLAN.md`'s
 status notes and `docs/progress.md` as before.
 
 ---

@@ -1,7 +1,7 @@
 # Roadmap above 60 FPS
 
-Plan, 2026-12-15. It starts after [60fps-roadmap.md](60fps-roadmap.md): the game presents about 18 FPS in
-play today, so none of this can be tried yet. Nothing here is built.
+Plan, 2026-12-15. It starts after [60fps-roadmap.md](60fps-roadmap.md): the game presented about 18 FPS in
+play on that day, and holds 60 there on fast PCs since 2026-12-24. Nothing here is built.
 
 ## Recommendation
 
