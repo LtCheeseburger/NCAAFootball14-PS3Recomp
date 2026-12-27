@@ -101,25 +101,25 @@ the original game and with College Football Revamped.
 
 | # | Item | Notes | Size |
 |--:|---|---|:-:|
-| W4 | **16x anisotropic filtering** | First, because it is small and the field is always seen at a flat angle | S |
-| W5 | **1080p, 1440p and 4K rendering** | Steps R1 to R4 in the [resolution roadmap](resolution-scaling-roadmap.md). 1440p and 4K (whole multiples) before 1080p | L |
-| W6 | **Edge smoothing** | FXAA, then SMAA | M |
+| W4 | **16x anisotropic filtering** | Built 2026-12-27, off by default: [picture options](picture-options.md) | S |
+| W5 | **1080p, 1440p and 4K rendering** | Built 2026-12-27, off by default. Full games at 1440p and 4K are still to be played | L |
+| W6 | **Edge smoothing** | FXAA, SMAA and sharpening built 2026-12-27, off by default | M |
 | PC15 | **Sharp menus and score bar** | Shapes sharpen with W5, but letters and logos stay at 720p detail. Larger font and logo textures come through W7 | M |
 | X2 | **HD texture packs** | Made by the community, loaded through W7 | M |
 
-**What 4K may cost (an estimate, not a measurement).** The test PC's RTX 4070 draws a stadium frame of 1,700 to 1,900 draws at 720p in
-1.7 ms at full clock. Multiplied by the number of pixels:
+**What it costs**, measured on the test PC's RTX 4070 with a recorded frame before the snap (1,765 draws, 1.5 ms at 720p). The estimate made
+before it was built multiplied the time by the pixels and came out far too high: shadows and small surfaces do not grow.
 
-| Rendering | Pixels | Estimate | Left of 16.7 ms (60 FPS) |
-|---|--:|--:|--:|
-| 1080p | 2.25x | 4 ms | 13 ms |
-| 1440p | 4x | 7 ms | 10 ms |
-| 4K | 9x | 15 ms | 1 ms |
+| Rendering | Pixels | Estimate | Measured | Left of 16.7 ms (60 FPS) |
+|---|--:|--:|--:|--:|
+| 1080p | 2.25x | 4 ms | 1.75 ms | 14.9 ms |
+| 1440p | 4x | 7 ms | 2.1 to 2.3 ms | 14.4 ms |
+| 4K | 9x | 15 ms | 2.9 ms | 13.8 ms |
+| 4K, SMAA, sharpening, 16x turf | 9x | | 3.5 ms | 13.2 ms |
 
-So 4K at 60 looks possible on that card but leaves nothing for new effects. **Ray tracing should be planned for 1080p and 1440p, with
-upscaling to 4K.**
+So 4K at 60 leaves room for new effects on that card. Slower cards are not measured.
 
-**Move on when:** a full game at 1440p and one at 4K show no new defect, and the frame costs above are replaced by measured ones.
+**Move on when:** the slow stretches seen at 4K are explained, and a full game at 1440p and one at 4K show no new defect. The frame costs above are measured.
 
 ## Stage 4. Modern lighting
 

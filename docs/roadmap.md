@@ -64,10 +64,10 @@ If a real 6-core PC then falls short of 30 in heavy shots, W1 becomes a need.
 |--:|---|---|---|:-:|---|
 | W1 | **Graphics on several cores** (A2, A3) | The speed for 60 FPS and for older PCs. The largest and riskiest engineering item | N5 | XL | Not built. First findings are in: see N5 and N10 |
 | W2 | **60 FPS in plays** (U2, T4) | Reached on the test PC on 2026-12-24 without changing the game, which asks for 60 itself. Left: the timing table (N6) and slower PCs (W1) | N6 | M | Partly: reached on two fast PCs |
-| W3 | **Settings and window modes** (B1, R1, U1) | Borderless, any window size, VSync, frame limiter, a settings file | N1 | M | Not built |
-| W4 | **16x anisotropic filtering** | A sharp field into the distance. Best result for the effort | W3 | S | Not built. Only what the game itself asks for |
-| W5 | **1080p to 4K rendering** (R2-R4) | The largest visible improvement. The GPU already has room | W3 | L | Not built |
-| W6 | **Edge smoothing** | FXAA first, then SMAA, plus sharpening | W3 | M | Not built |
+| W3 | **Settings and window modes** (B1, R1, U1) | Borderless, any window size, VSync, frame limiter, a settings file | N1 | M | Not built. With W4 to W6 on, the picture already follows any window size; their choices are in `run\picture.txt` |
+| W4 | **16x anisotropic filtering** | A sharp field into the distance. Best result for the effort | - | S | Built 2026-12-27, **not released**. Off by default: [picture options](picture-options.md) |
+| W5 | **1080p to 4K rendering** (R2-R4) | The largest visible improvement. The GPU already has room | - | L | Built 2026-12-27, **not released**. Off by default. 4K costs 1.4 to 1.6 ms of GPU time on the test PC. Left: [slow stretches at 4K](picture-options.md#what-was-checked), full games at 1440p and 4K, a slower card |
+| W6 | **Edge smoothing** | FXAA first, then SMAA, plus sharpening | - | M | Built 2026-12-27, **not released**. Off by default. About 0.1 ms or less each |
 | W7 | **Mod folders** | Load College Football Revamped and other mods from a folder, without replacing original files | N3 | M | Not built |
 | W8 | **Finished launcher** | Presets, safe start. Folder pickers, file check and setup are done | N11, W3 | M | Partly |
 | W9 | **No first-play stutter** | Shaders and pipelines prepared in the background | N5 | M | Built 2026-12-26, **not released**. In one run each, waiting for shaders fell from 2.6 s to 0.02 s once the list of pipelines was known. Left: a slow card, a true first start, a check of the picture in the game |

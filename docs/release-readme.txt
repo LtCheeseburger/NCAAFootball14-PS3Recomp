@@ -47,6 +47,10 @@ If something goes wrong
     never the .dmp file: that one holds game memory.
   - Do not send anyone game.dll or EBOOT.ELF. They contain the game.
 
+"Picture" in the launcher draws the game at 1080p, 1440p or 4K, smooths edges,
+sharpens the picture and the distant turf. The original PS3 picture is the
+default. If the game slows down, choose a lower resolution.
+
 Saves are in your user folder, under
 Saved Games\NCAA Football 14 Recompiled. A new release, or a deleted one,
 keeps them. "Saves" in the launcher puts an older version back, deleted ones

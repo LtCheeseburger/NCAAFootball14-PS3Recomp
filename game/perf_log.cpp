@@ -242,7 +242,8 @@ IDXGIAdapter3* put_computer()
     put("game files on: %s, shader cache on: %s\r\n", drive_kind(getenv("NCAA14_DISC")), drive_kind(getenv("RSX_FP_CACHE_DIR")));
     put("settings:");
     for (const char* n : { "GCM_SEMA_ACQUIRE", "GCM_FLIP_VSYNC", "GCM_FLIP_AT", "D3D12_VSYNC", "GPU_OVERLAP", "RSX_LIVE_DRAW", "MESH_CACHE", "SHADER_READ_AHEAD",
-                           "AUDIO_HOLD", "NCAA_CUTSCENE_FPS", "NCAA_SPU_IDLE", "PS3_MUTE", "PS3_NO_AUDIO", "PS3_VERBOSE" })
+                           "AUDIO_HOLD", "NCAA_CUTSCENE_FPS", "NCAA_SPU_IDLE", "PS3_MUTE", "PS3_NO_AUDIO", "PS3_VERBOSE",
+                           "RSX_SCALE", "RSX_ANISO", "RSX_AA", "RSX_SHARPEN" })
         if (const char* e = getenv(n)) if (strlen(e) <= 6 && !strpbrk(e, "/\\:")) put(" %s=%s", n, e);
     put("\r\ntimes in ms per frame. render: graphics thread, with gpuwait and present in it. hold: the game's own frame limit. gpu: graphics card.\r\nclock: a value for each second, the card's MHz.\r\n\r\n");
     return a;

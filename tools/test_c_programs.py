@@ -1,4 +1,4 @@
-"""Compile and run the tests written in C: tools/test_*.c, and the toolkit's test of runs of graphics commands.
+"""Compile and run the tests written in C: tools/test_*.c, and the toolkit's tests of runs of graphics commands and of the picture options.
 Each prints PASS or FAILED."""
 import glob, os, shutil, subprocess, sys, tempfile
 
@@ -11,9 +11,10 @@ bad = []
 KIT = os.path.join(os.path.dirname(HERE), 'external', 'ps3recomp')
 VIDEO = os.path.join(KIT, 'libs', 'video')
 KIT_TEST = os.path.join(VIDEO, 'tests', 'test_rsx_vp_run.c')      # patch 0079 copies such runs in one go
+ENHANCE_TEST = os.path.join(VIDEO, 'tests', 'test_enhance.c')     # patch 0083
 KIT_ARGS = [os.path.join(VIDEO, 'rsx_commands.c'), '-std=gnu17', '-I', os.path.join(KIT, 'include'), '-I', VIDEO]
 with tempfile.TemporaryDirectory() as d:
-    for src in sorted(glob.glob(os.path.join(HERE, 'test_*.c'))) + [KIT_TEST]:
+    for src in sorted(glob.glob(os.path.join(HERE, 'test_*.c'))) + [KIT_TEST, ENHANCE_TEST]:
         name = os.path.basename(src); exe = os.path.join(d, name[:-2] + '.exe')
         libs = ['-lsynchronization', '-lwinmm'] if os.name == 'nt' else ['-lm']
         r = subprocess.run([cc, '-O2', '-w', '-ffp-contract=off', src] + (KIT_ARGS if src == KIT_TEST else []) + ['-o', exe] + libs, capture_output=True, text=True, env=env)

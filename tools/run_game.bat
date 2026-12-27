@@ -64,6 +64,12 @@ rem which is an offscreen RT binds the RT (D3D12 backend). RT_DISPLAY_BY_SIZE (t
 rem 1280x720 surface as the backbuffer) split every frame at that surface's clear and
 rem showed ~5 of ~26 draws, so it is opt-in: NCAA_RT_BY_SIZE=1.
 if defined NCAA_RT_BY_SIZE set "RT_DISPLAY_BY_SIZE=1"
+rem Picture options (docs\picture-options.md): NAME=VALUE lines the launcher's Picture screen writes. No file: the original
+rem PS3 picture. A variable that is set already wins over the file. NCAA_PICTURE=0 leaves the file alone.
+if "%NCAA_PICTURE%"=="0" goto picture_set
+if not exist "%ROOT%\run\picture.txt" goto picture_set
+for /f "usebackq tokens=1,2 delims== " %%a in ("%ROOT%\run\picture.txt") do for %%n in (RSX_SCALE RSX_ANISO RSX_AA RSX_SHARPEN) do if "%%a"=="%%n" if not defined %%n set "%%n=%%b"
+:picture_set
 rem After the intro NCAA moves its command stream into a main-memory ring whose
 rem segments are never linked by JUMPs (patch 0007): continue the walker at each new
 rem segment's begin. And publish fences faster than the 200us default (~6600/s).

@@ -372,3 +372,21 @@ Test: `test_nv3089_engine_read.c`. Upstream candidate: yes.
 - `cellGcmSys.c`: counts the waits for a fence (`cellGcmFinish`) and how long they took.
 
 Upstream candidate: yes.
+
+## Picture options: render size, edge smoothing, anisotropic filtering (patch 0083)
+
+New: `rsx_enhance.h` (settings and shaders) and `rsx_d3d12_enhance.h` (the passes), used by `rsx_d3d12_backend.c`. What they do for a player is
+in [picture-options.md](picture-options.md). With no variable set, the renderer takes the paths it took before.
+
+- `RSX_SCALE`: a surface of exactly the display's size gets a host texture 1.25 to 3 times as large (`OffRT.s4`, `OffDS.s4`, in quarters). Every
+  recorded size stays the title's; viewports, scissors, clears and copies are multiplied where they are bound. A pass that is not enlarged
+  samples a reduced copy (`rt_low`), and so do readbacks by the title. A depth surface that enlarged and other passes share by address has one
+  host surface for each. A pixel program that reads its position gets it in the title's pixels.
+- The display target is then a texture, filtered into a swap chain that follows the window: averaged when smaller, Catmull-Rom when larger.
+- `RSX_AA`, `RSX_SHARPEN`: run on the surface the display is composed from, after the last full-screen triangle that reads another target and
+  before the first draw behind the clear that follows. **That rule is NCAA 14's frame.** Another title may need its own.
+- `RSX_ANISO`: raises the filter only of samplers that are linear between mip levels.
+
+Limits: point sampling between surfaces of different scale is averaged first; depth read as colour is not. Shadow comparison against an enlarged depth
+surface with unnormalised coordinates would divide by the host size; NCAA 14 has none.
+Test: `test_enhance.c` (settings and window fit). Upstream candidate: yes, apart from the rule above.

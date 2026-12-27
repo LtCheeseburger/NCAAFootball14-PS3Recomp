@@ -1,6 +1,7 @@
 # Graphics settings design
 
-Planning document, 2026-12-15. Nothing here is implemented. The preset line-up, with a *Performance* preset below the
+Planning document, 2026-12-15. Render scale, anti-aliasing, sharpening and anisotropy exist since 2026-12-27 as start-up options
+([picture-options.md](picture-options.md)). The rest is not implemented. The preset line-up, with a *Performance* preset below the
 original quality, is in [optimization-plan.md](optimization-plan.md#presets) and replaces the preset columns below where they differ. Features are described in
 [modern-graphics-roadmap.md](modern-graphics-roadmap.md),
 [resolution-scaling-roadmap.md](resolution-scaling-roadmap.md),

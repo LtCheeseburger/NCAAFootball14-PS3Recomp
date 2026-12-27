@@ -28,6 +28,44 @@ struct Setup {
     done: bool,
 }
 
+/// The picture options: variable, name, hint, choices (value, name). The first choice is the original PS3 picture.
+/// run_game.bat reads them from run\picture.txt.
+type Choices = &'static [(&'static str, &'static str)];
+const PICTURE: [(&str, &str, &str, Choices); 3] = [
+    ("RSX_SCALE", "Resolution", "how large the game is drawn",
+        &[("1", "720p (original)"), ("1080p", "1080p"), ("1440p", "1440p"), ("2160p", "4K")]),
+    ("RSX_AA", "Edge smoothing", "FXAA is softer, SMAA keeps more detail",
+        &[("off", "Off (original)"), ("fxaa", "FXAA"), ("smaa", "SMAA")]),
+    ("RSX_ANISO", "Distant turf", "sharper yard lines and logos far down the field",
+        &[("1", "Original"), ("16", "16x")]),
+];
+
+#[derive(Clone, Debug, Default, PartialEq)]
+struct Picture {
+    chosen: [usize; PICTURE.len()],
+    sharpen: u32,
+}
+
+impl Picture {
+    /// Anything not understood stays at the original.
+    fn read(text: &str) -> Picture {
+        let mut p = Picture::default();
+        for (name, value) in text.lines().filter_map(|l| l.trim().split_once('=')) {
+            if name == "RSX_SHARPEN" { p.sharpen = value.parse().map_or(0, |v: u32| v.min(100)); }
+            for (i, (var, _, _, all)) in PICTURE.iter().enumerate() {
+                if *var == name { p.chosen[i] = all.iter().position(|c| c.0 == value).unwrap_or(0); }
+            }
+        }
+        p
+    }
+
+    fn text(&self) -> String {
+        let mut t: String = PICTURE.iter().zip(self.chosen).map(|((var, _, _, all), i)| format!("{var}={}\n", all[i].0)).collect();
+        t.push_str(&format!("RSX_SHARPEN={}\n", self.sharpen));
+        t
+    }
+}
+
 /// What the saves screen shows. `open`: the save whose older versions are listed.
 struct Saves {
     live: Vec<saves::Save>,
@@ -47,6 +85,8 @@ struct Launcher {
     setup: Option<(Child, Receiver<String>, Setup)>,
     home: PathBuf,         // the folder of the saves
     saves: Option<Saves>,  // the saves screen, while it is open
+    picture: Picture,
+    picture_open: bool,
     backdrop: egui::TextureHandle,
     logo: egui::TextureHandle,
 }
@@ -318,6 +358,48 @@ impl Launcher {
         }
     }
 
+    fn picture_screen(&mut self, ui: &mut egui::Ui, busy: bool) {
+        let before = self.picture.clone();
+        let note = |ui: &mut egui::Ui, t: &str| { ui.label(RichText::new(t).small().color(GREY)); };
+        let mark = |on: bool, t: &str| {
+            let b = egui::Button::new(if on { RichText::new(t).strong().color(Color32::BLACK) } else { RichText::new(t) });
+            if on { b.fill(GOLD) } else { b }
+        };
+        ui.label(RichText::new("Picture").strong().size(19.));
+        note(ui, "The original PS3 picture is the default. Changes take effect the next time you press PLAY.");
+        if busy { ui.label(RichText::new("The game keeps its picture until you start it again.").color(GOLD)); }
+        for (i, (_, name, hint, all)) in PICTURE.iter().enumerate() {
+            ui.add_space(6.);
+            ui.horizontal(|ui| { ui.label(RichText::new(*name).strong()); note(ui, hint); });
+            ui.horizontal(|ui| {
+                for (n, (_, choice)) in all.iter().enumerate() {
+                    if ui.add(mark(self.picture.chosen[i] == n, choice)).clicked() { self.picture.chosen[i] = n; }
+                }
+            });
+        }
+        ui.add_space(6.);
+        ui.horizontal(|ui| { ui.label(RichText::new("Sharpening").strong()); note(ui, "0 is off, and the original"); });
+        ui.add(egui::Slider::new(&mut self.picture.sharpen, 0..=100));
+        ui.add_space(6.);
+        note(ui, "Higher resolutions need a faster graphics card. If the game slows down, choose a lower one. Drag or maximize the game's window to see the extra detail.");
+        ui.add_space(6.);
+        ui.horizontal(|ui| {
+            if ui.button("Back").clicked() { self.picture_open = false; }
+            if ui.add_enabled(self.picture != Picture::default(), egui::Button::new("Original PS3 picture")).clicked() {
+                self.picture = Picture::default();
+            }
+        });
+        if self.picture != before {
+            let dir = self.root.join("run");
+            let _ = fs::create_dir_all(&dir);
+            self.status = match fs::write(dir.join("picture.txt"), self.picture.text()) {
+                Ok(()) => String::new(),
+                Err(e) => format!("The picture options could not be saved: {e}"),
+            };
+        }
+        if !self.status.is_empty() { ui.label(&self.status); }
+    }
+
     fn open(&mut self, folder: &str) {
         let p = self.root.join(folder);
         let _ = fs::create_dir_all(&p);
@@ -384,6 +466,7 @@ impl eframe::App for Launcher {
                 ui.add_space(6.);
                 let busy = self.setup.is_some() || self.game.is_some();
                 if self.saves.is_some() { return self.saves_screen(ui, busy); }
+                if self.picture_open { return self.picture_screen(ui, self.game.is_some()); }
                 ui.add_enabled_ui(!busy, |ui| {
                     row(ui, "Disc folder", "the folder that contains PS3_GAME", &mut self.disc,
                         |now| folder("Disc folder of BLUS31159", now).map(disc_folder));
@@ -429,6 +512,7 @@ impl eframe::App for Launcher {
                 }
                 ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
                     ui.horizontal(|ui| {
+                        if ui.button("Picture").clicked() { self.picture_open = true; self.status.clear(); self.problems.clear(); }
                         if ui.button("Saves").clicked() { self.list_saves(None); self.status.clear(); self.problems.clear(); }
                         if ui.button("Performance logs").clicked() { self.open(r"run\perf"); }
                         if ui.button("Crash reports").clicked() { self.open(r"run\reports"); }
@@ -461,9 +545,24 @@ fn main() -> eframe::Result {
         let backdrop = picture("backdrop", include_bytes!("../assets/backdrop.png"))?;
         let logo = picture("logo", include_bytes!("../assets/logo.png"))?;
         let home = saves::home(&root);
-        let mut l = Launcher { home, root, disc, elf, update, ready: false, status: String::new(), problems: vec![],
+        let picture = Picture::read(&fs::read_to_string(root.join("run/picture.txt")).unwrap_or_default());
+        let mut l = Launcher { home, picture, picture_open: false, root, disc, elf, update, ready: false, status: String::new(), problems: vec![],
             game: None, setup: None, saves: None, backdrop, logo };
         l.check_ready();
         Ok(Box::new(l))
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Picture;
+
+    #[test]
+    fn picture_options() {
+        let p = Picture::read("RSX_SCALE=1440p\r\nRSX_AA=smaa\nRSX_ANISO=16\nRSX_SHARPEN=30\n");
+        assert_eq!(p, Picture { chosen: [2, 2, 1], sharpen: 30 });
+        assert!(Picture::read(&p.text()) == p);
+        assert!(Picture::read("RSX_SCALE=9000p\nRSX_SHARPEN=lots\nPATH=x\n") == Picture::default());
+        assert_eq!(Picture::default().text(), "RSX_SCALE=1\nRSX_AA=off\nRSX_ANISO=1\nRSX_SHARPEN=0\n");
+    }
 }

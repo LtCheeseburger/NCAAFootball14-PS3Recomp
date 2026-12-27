@@ -27,6 +27,7 @@ if (Get-Process -Name ncaa14 -ErrorAction SilentlyContinue) { throw 'A game is a
 # when one started another game. So the only START presses are those for the title screens.
 $menu=@((5100,16384),(5700,32),(6120,16384),(7800,16384),(9000,16384),(10200,16384))
 $settings=@{
+    NCAA_PICTURE='0'   # measure the original picture, whatever the launcher is set to. RSX_SCALE and the others still work
     PS3_MUTE='1'; NCAA_NO_SDL='1'; PAD_CLOCK='flips'; RSX_CAP_KEY_CLOCK='flips'
     RSX_CAP_KEY_AFTER='1200:999999'; FRAME_LOG="$prefix.csv"
     PAD_SCRIPT='720:8,1200:8,1680:8,'+(($menu | ForEach-Object { "$($_[0]-$MenuShift):$($_[1])" }) -join ',')+',+600:16384,+4100:16384,+5600:16384,+7100:16384'
