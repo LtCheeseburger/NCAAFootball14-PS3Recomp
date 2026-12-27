@@ -413,24 +413,33 @@ static SRWLOCK s_mfc_claim_lock = SRWLOCK_INIT;
 /* SPU_PCSAMPLE=<secs>: every <secs>, print image and pc of every context
  * holding an MFC slot -- i.e. every live SPU that has done DMA. Answers
  * "which SPU task never returned, and where is it" without a debugger. */
+void spu_report_contexts(void)      /* also for a host's own freeze report */
+{
+    int i = 0;
+    AcquireSRWLockShared(&s_mfc_claim_lock);
+    for (spu_mfc_slot* slot = s_mfc_slots; slot; slot = slot->next, i++) {
+        spu_context* c = slot->ctx;
+        if (c) fprintf(stderr, "[pcsample] slot=%d img=%d spu=0x%X pc=0x%05X lr=0x%05X"
+                               " r3=0x%08X r81=0x%08X r84=0x%X r13=0x%08X r14=0x%08X\n",
+                       i, c->image_id, c->spu_id, (unsigned)(c->pc & SPU_LS_MASK),
+                       (unsigned)(c->gpr[0]._u32[0] & SPU_LS_MASK), c->gpr[3]._u32[0],
+                       c->gpr[81]._u32[0], c->gpr[84]._u32[0], c->gpr[13]._u32[0], c->gpr[14]._u32[0]);
+    }
+    ReleaseSRWLockShared(&s_mfc_claim_lock);
+    fflush(stderr);
+}
+/* For a host's report: calls `visit` for each of these contexts with its local store. Not while the list changes hands: a
+ * crashed thread may hold it for good. */
+void spu_visit_contexts(void (*visit)(void* user, uint32_t spu_id, uint32_t pc, const uint8_t* ls), void* user)
+{
+    if (!TryAcquireSRWLockShared(&s_mfc_claim_lock)) return;
+    for (spu_mfc_slot* slot = s_mfc_slots; slot; slot = slot->next)
+        if (slot->ctx) visit(user, (uint32_t)slot->ctx->spu_id, (uint32_t)(slot->ctx->pc & SPU_LS_MASK), slot->ctx->ls);
+    ReleaseSRWLockShared(&s_mfc_claim_lock);
+}
 static DWORD WINAPI spu_pcsample_thread(LPVOID p)
 {
-    const DWORD ms = (DWORD)(uintptr_t)p;
-    for (;;) {
-        Sleep(ms);
-        int i = 0;
-        AcquireSRWLockShared(&s_mfc_claim_lock);
-        for (spu_mfc_slot* slot = s_mfc_slots; slot; slot = slot->next, i++) {
-            spu_context* c = slot->ctx;
-            if (c) fprintf(stderr, "[pcsample] slot=%d img=%d spu=0x%X pc=0x%05X lr=0x%05X"
-                                   " r3=0x%08X r81=0x%08X r84=0x%X r13=0x%08X r14=0x%08X\n",
-                           i, c->image_id, c->spu_id, (unsigned)(c->pc & SPU_LS_MASK),
-                           (unsigned)(c->gpr[0]._u32[0] & SPU_LS_MASK), c->gpr[3]._u32[0],
-                           c->gpr[81]._u32[0], c->gpr[84]._u32[0], c->gpr[13]._u32[0], c->gpr[14]._u32[0]);
-        }
-        ReleaseSRWLockShared(&s_mfc_claim_lock);
-        fflush(stderr);
-    }
+    for (;;) { Sleep((DWORD)(uintptr_t)p); spu_report_contexts(); }
 }
 
 /* Default-off memoization of the last virtual owner used by this host thread.

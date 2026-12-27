@@ -953,6 +953,16 @@ extern "C" void ppu_report_guest_lrs(void)
                 (unsigned)c->thread_id, (uint32_t)c->lr,
                 (uint32_t)c->gpr[3], (uint32_t)c->gpr[1],
                 (uint32_t)c->gpr[13], (uint32_t)c->gpr[28], (uint32_t)c->gpr[29], (uint32_t)c->gpr[30], (uint32_t)c->gpr[31]);
+        /* Who called it: the return addresses up its stack. Only pages of a live stack are read. */
+        { uint32_t sp = (uint32_t)c->gpr[1]; int n_ra = 0;
+          for (int k = 0; k < 12 && sp >= 0x10000u && !(sp & 7u); k++) {
+              const uint32_t up = (uint32_t)vm_read64(sp);
+              if (up <= sp || up - sp > 0x100000u) break;
+              const uint32_t ra = (uint32_t)vm_read64(up + 16);
+              if (ra) fprintf(stderr, n_ra++ ? " %08X" : "[WATCHDOG]     called from %08X", ra);
+              sp = up;
+          }
+          if (n_ra) fprintf(stderr, "\n"); }
         /* NCAA_WD_STACK=<tid>: also walk that thread's guest stack (back-chain). */
         { /* A comma-separated list of tids. */
           static long s_sts[16]; static int s_nst = -1;

@@ -26,6 +26,8 @@
 #include <errno.h>
 #include <mutex>
 #include <atomic>
+#include <chrono>
+#include <atomic>
 #include <sys/stat.h>
 #include "../platform/win32_dirent.h"   /* <dirent.h>, or a Win32 stand-in */
 #include "../platform/ps3_dev_flash.h"   /* ps3_dev_flash_path: PS3_DEV_FLASH may name several roots */
@@ -480,6 +482,28 @@ static inline void fs_prefault(uint32_t buf, uint64_t len)
     p[len - 1] = p[len - 1];
 }
 
+/* Time spent waiting for the host's files, for a port's own statistics. FS_SLOW_MS=<n> prints every read that took longer,
+ * FS_TRACE=<file> writes all of them: seconds, microseconds waited, bytes, position, descriptor. */
+extern "C" { std::atomic<uint64_t> ps3_fs_reads{0}, ps3_fs_bytes{0}, ps3_fs_us{0}, ps3_fs_worst_us{0}; }
+static size_t fs_timed_read(void* to, size_t size, FILE* f, int fd)
+{
+    const auto a = std::chrono::steady_clock::now();
+    const size_t n = fread(to, 1, size, f);
+    const uint64_t us = (uint64_t)std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - a).count();
+    ps3_fs_reads.fetch_add(1, std::memory_order_relaxed); ps3_fs_bytes.fetch_add(n, std::memory_order_relaxed);
+    ps3_fs_us.fetch_add(us, std::memory_order_relaxed);
+    if (us > ps3_fs_worst_us.load(std::memory_order_relaxed)) ps3_fs_worst_us.store(us, std::memory_order_relaxed);
+    static const int slow = [] { const char* e = getenv("FS_SLOW_MS"); return e ? atoi(e) : -1; }();
+    static FILE* const trace = [] { const char* e = getenv("FS_TRACE"); return e && *e ? fopen(e, "w") : nullptr; }();
+    if (trace) fprintf(trace, "%.4f,%llu,%zu,%lld,%d,%s\n", std::chrono::duration<double>(a.time_since_epoch()).count(),
+                       (unsigned long long)us, n, (long long)(FS_TELL64(f) - (int64_t)n), fd, fd >= 0 && fd < 64 ? g_fd_path[fd] : "");
+    if (slow >= 0 && us >= (uint64_t)slow * 1000)
+        fprintf(stderr, "[fsslow] t=%.3f %.1f ms, %zu bytes at %lld, fd %d %s\n",
+                std::chrono::duration<double>(a.time_since_epoch()).count(), us / 1000.0, n, (long long)(FS_TELL64(f) - (int64_t)n), fd,
+                fd >= 0 && fd < 64 ? g_fd_path[fd] : "");
+    return n;
+}
+
 static void cellFsRead(ppu_context* ctx)
 {
     int fd          = (int)(uint32_t)ctx->gpr[3];
@@ -493,7 +517,7 @@ static void cellFsRead(ppu_context* ctx)
     if (ppu_vm_size && (uint64_t)buf + nbytes > ppu_vm_size) nbytes = ppu_vm_size - buf;
     fs_prefault(buf, nbytes);
     fs_set_dir(fd, f, 1);
-    size_t n = fread(vm_base + buf, 1, (size_t)nbytes, f);   /* raw bytes, no swap */
+    size_t n = fs_timed_read(vm_base + buf, (size_t)nbytes, f, fd);   /* raw bytes, no swap */
     /* PS3_FSLOG_EOF=<fd>,<bytes>: report end-of-file past <bytes> on one descriptor.
      * The intro cinematic is 28 seconds and this port renders it at a few frames
      * a second, so it cannot be watched to its end -- truncating the stream makes
@@ -1019,7 +1043,7 @@ static void cellFsAioRead(ppu_context* ctx)
         HOST_LOCKFILE(f);
         const int64_t pos = (int64_t)HOST_FTELL64(f);
         if (HOST_FSEEK64(f, offset) == 0)
-            n = fread(vm_base + buf, 1, (size_t)size, f);
+            n = fs_timed_read(vm_base + buf, (size_t)size, f, fd);
         if (pos >= 0) HOST_FSEEK64(f, pos);
         HOST_UNLOCKFILE(f);
         err = CELL_OK;

@@ -2166,10 +2166,22 @@ unsigned long long ps3_qpc_us(void)
     return (unsigned long long)(n.QuadPart / (f.QuadPart / 1000000));
 }
 
+/* Waits for a fence (cellGcmFinish): how many, how long, and how much of it until the walker woke up. For a host's statistics. */
+volatile long long g_gcm_finish_count, g_gcm_finish_us, g_gcm_finish_wake_us;
+static volatile LONGLONG s_finish_t0;                       /* when a reader first found no fence to publish; 0 = nobody waits */
+static long long gcm_us_since(LONGLONG t0)
+{
+    static LONGLONG f; LARGE_INTEGER n;
+    if (!f) { QueryPerformanceFrequency(&n); f = n.QuadPart; }
+    QueryPerformanceCounter(&n);
+    return (n.QuadPart - t0) * 1000000 / f;
+}
+
 static void gcm_ref_publish_one(void)
 {
     u32 h = s_ref_qhead;
     if (h == s_ref_qtail) return;
+    { const LONGLONG t0 = s_finish_t0; if (t0) { g_gcm_finish_us += gcm_us_since(t0); g_gcm_finish_count++; s_finish_t0 = 0; } }
     vm_write32(GCM_CONTROL_GUEST_ADDR + 8, s_ref_q[h % GCM_REF_QLEN]);
     /* stderr, deliberately: [DRAIN] uses printf and stdout is block-buffered
      * when redirected, so its interleaving with an stderr probe is not a
@@ -2222,7 +2234,7 @@ void cellGcm_fifo_kick_wait(unsigned ms)
     static int on = -1;
     if (on < 0) { const char* e = getenv("GCM_FIFO_KICK"); on = (e && *e == '0') ? 0 : 1; }
     HANDLE ev = on ? (HANDLE)cellGcm_fifo_kick_event() : NULL;
-    if (ev) WaitForSingleObject(ev, ms);
+    if (ev) { if (WaitForSingleObject(ev, ms) == WAIT_OBJECT_0) { const LONGLONG t0 = s_finish_t0; if (t0) g_gcm_finish_wake_us += gcm_us_since(t0); } }
     else    Sleep(ms);
 }
 
@@ -2256,6 +2268,7 @@ void cellGcm_ref_on_poll(void)
         gcm_ref_publish_one();
         s_last_pub = now.QuadPart;
         dry = (s_ref_qhead == s_ref_qtail);
+        if (dry && !s_finish_t0 && vm_read32(GCM_CONTROL_GUEST_ADDR) != vm_read32(GCM_CONTROL_GUEST_ADDR + 4)) s_finish_t0 = now.QuadPart;
     }
     ReleaseSRWLockExclusive(&s_ref_pub_lock);
     if (dry && s_gcm_kick_ev)
