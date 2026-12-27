@@ -1797,6 +1797,9 @@ static void gcm_2d_method(u32 subch, u32 method, u32 data)
              * transfers use format Y32 (4 bytes/px, one row per point.y).
              * DMA 0xFEED0000 = local memory, 0xFEED0001 = main memory. */
             u32 idx = (method - 0x0400) >> 2;
+            /* Only SIZE_OUT pixels are written. cellGcmSetInlineTransfer sends an even number of words: a transfer of
+             * one word has a zero behind it that the chip drops. Written, it cleared the word after the destination. */
+            if (idx >= (s_gcm2d.size_out & 0xFFFF)) return;
             u32 px  = (s_gcm2d.point & 0xFFFF) + idx;
             u32 py  = s_gcm2d.point >> 16;
             u32 dst_pitch = s_gcm2d.pitch >> 16;

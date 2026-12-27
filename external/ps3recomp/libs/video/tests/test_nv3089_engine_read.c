@@ -215,6 +215,24 @@ static void blit_tiled_source_case(const char* what, u32 out, u32 scale, int swi
     fails += !ok;
 }
 
+/* cellGcmSetInlineTransfer of one word: SIZE_OUT says one pixel, a second word pads the packet. The pad is not written. */
+static void inline_pad_case(void)
+{
+    memset(&s_gcm2d, 0, sizeof s_gcm2d);
+    memset(&s_nv309e, 0, sizeof s_nv309e);
+    s_gcm2d.dst_dma    = 0xFEED0001u;
+    s_gcm2d.pitch      = 0x1000u << 16;
+    s_gcm2d.point      = 1u;
+    s_gcm2d.size_out   = 0x00010001u;
+    vm_write32(main_ea(4), 0u);
+    vm_write32(main_ea(8), 0x55667788u);
+    gcm_2d_method(5, 0x0400, 0x3F00AA4Au);
+    gcm_2d_method(5, 0x0404, 0u);
+    const int ok = vm_read32(main_ea(4)) == 0x3F00AA4Au && vm_read32(main_ea(8)) == 0x55667788u;
+    printf("[%s] the word that pads an inline transfer is not written\n", ok ? "PASS" : "FAIL");
+    fails += !ok;
+}
+
 /* An NV308A inline word into the tile lands at its tiled address. */
 static void inline_tiled_case(void)
 {
@@ -225,6 +243,7 @@ static void inline_tiled_case(void)
     s_gcm2d.dst_offset = TILE_IO;
     s_gcm2d.pitch      = s_tile.pitch << 16;
     s_gcm2d.point      = (5u << 16) | 3u;                       /* row 5, pixel 3 */
+    s_gcm2d.size_out   = 0x00010003u;                           /* three pixels, one row */
     gcm_2d_method(4, 0x0400 + 2u * 4u, 0x11223344u);            /* COLOR[2]: pixel 5 */
     const u32 at = TILE_IO + 5u * s_tile.pitch + 5u * 4u;
     const int ok = vm_read32(main_ea(at)) == 0x11223344u && main_ea(at) != MAIN_EA + at;
@@ -256,6 +275,7 @@ int main(void)
     blit_tiled_source_case("1:1 copy out of a tile in main memory", 16, 1, 0);
     blit_tiled_source_case("NV309E swizzled 2:1 copy out of a tile in main memory", 16, 2, 1);
     inline_tiled_case();
+    inline_pad_case();
     printf("[nv3089_engine_read] %s (%d failed)\n", fails ? "FAIL" : "PASS", fails);
     free(vm_base);
     return fails ? 1 : 0;
