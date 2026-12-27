@@ -34,7 +34,8 @@ smaller than the older plans assumed.
 | The game's engine sets shader values **by name**: `WorldViewProjection`, `gViewProjectionInverse`, `CameraViewMatrix`, `gCameraPos`, `gXYZLightDirWenvNightScale`, `gLightShadowTransform` | The camera and the light were the main unknowns for ambient occlusion, HDR, upscaling and ray tracing. We now have named places to look |
 | It also names **last frame's** matrices: `gBlurPrevLtwViewProjMatrix`, `gBlurPrevViewMatrix`, `gSkinningPrevLast` | Possible source of motion vectors, which DLSS and FSR need. They were rated "very high" difficulty |
 
-A name in the executable proves that code refers to it, not that it is used during a match. PC16 checks that first.
+A name in the executable proves that code refers to it, not that it is used during a match. PC16 checked it: the camera, sun and shadow values
+are live in a match, see [camera and light](camera-and-light.md).
 
 ## Stage 1. Behaves like a PC program
 
@@ -125,10 +126,11 @@ So 4K at 60 leaves room for new effects on that card. Slower cards are not measu
 
 | # | Item | What the player gets | Needs | Size |
 |--:|---|---|---|:-:|
-| PC16 | **Find camera and light** | Nothing visible; opens the rest of this page. Follow the names above to the values in a live match and compare them with the picture | - | M |
+| PC16 | **Find camera and light** | Done 2026-12-27: camera, sun, stadium shadow map and lamp positions, in recorded frames and live matches. [How and what is missing](camera-and-light.md) | - | M |
 | PC17 | **Sharper, softer shadows** | 2x and 4x shadow maps are built (2026-12-27, [picture options](picture-options.md)). A wider, softer filter is not | W5 | M |
 | PC18 | **Ambient occlusion** | Built 2026-12-27, off by default. It reads the projection from the vertex constants, so it did not need PC16 | - | M |
 | PC19 | **HDR** | Built 2026-12-27, off by default: highlights from the sun, floodlights and white uniforms | - | L |
+| PC24 | **Light beams** | Built 2026-12-27, off by default: beams from the stadium lamps at night, sun shafts where the stands block the sun ([picture options](picture-options.md#light-beams)) | PC16 | M |
 | PC20 | **DLSS, FSR and XeSS** | 4K quality at a fraction of the cost. Needs motion vectors: try the game's own previous-frame matrices first | PC16, W5 | XL |
 
 B4 (score bar separate from the scene) and B5 (readable depth) are in [modern graphics](modern-graphics-roadmap.md#shared-building-blocks).
@@ -145,13 +147,16 @@ place to insert the result.
 
 | # | Item | Why this order | Size |
 |--:|---|---|:-:|
-| PC21 | **Ray-traced sun and stadium shadows** | The most visible effect in this game: the stadium's shadow across the field and every player's shadow under them. The game already draws a **shadow mask** (640x640) that its lighting reads. We would fill that mask with traced shadows and leave the game's shaders alone | L |
+| PC21 | **Ray-traced sun and stadium shadows** | The most visible effect in this game: the stadium's shadow across the field and every player's shadow under them. The [small test](ray-tracing-test.md) says yes. The 640x640 surface is not the shadow mask this plan took it for: it holds the players' shadows on the field. So traced shadows would first fill the two field maps, players and stadium | L |
 | PC22 | **Ray-traced ambient occlusion** | Reuses the scene built for PC21 and replaces PC18's result | M |
 | PC23 | **Ray-traced reflections** on helmets and wet fields | Last and uncertain. A reflection shows things outside the picture, with their materials, and the game does not send us those | XL |
 
 Fully ray-traced lighting is not planned: it would replace every material in the game.
 
 ### The small test
+
+**Result, 2026-12-27: yes.** The shadows line up, and building and tracing cost 1.0 to 1.1 ms per frame at 1440p on the RTX 4070. Turning the players' meshes into world
+positions inside the game was not measured. [Numbers and limits](ray-tracing-test.md). The plan was:
 
 One recorded stadium frame, outside the game, before any promise is made:
 
@@ -187,11 +192,11 @@ compiled before release. The game's own shaders stay as they are.
 |--:|---|---|
 | 1 | W3, W4 | Borderless window and a visibly sharper field |
 | 2 | PC5, PC6, then Circle to exit | First native menu action |
-| 3 | PC16, beside step 2 | Tells us whether stages 4 and 5 are realistic |
+| 3 | PC16, beside step 2 | Done: [camera and light](camera-and-light.md) found, stages 4 and 5 are realistic |
 | 4 | PC8, PC9 | Settings inside the game |
 | 5 | W5, W6 | 1440p and 4K |
 | 6 | W7, PC10, PC11, PC12 | Exit Game tile and menus as a mod |
-| 7 | Ray tracing small test | Yes or no to PC21 |
+| 7 | Ray tracing small test | Done: [yes](ray-tracing-test.md) |
 | 8 | PC17 to PC20, PC21 to PC23 as far as the tests allow | Modern picture |
 | 9 | Stage 6 | Release 3.0 |
 

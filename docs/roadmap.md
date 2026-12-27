@@ -101,7 +101,7 @@ W4 and W5 are the first visible upgrades to do, then W7.
 | Sending general fixes to ps3recomp | Fewer patches for us to carry. Candidates are marked in [upstream.md](upstream.md) | M |
 | Benchmark page in the launcher | Collects results from other PCs | S |
 | Automatic test player | Plays a match on every new build and reports crashes, freezes and slowdowns. The scripts used for N3 are the start of it | M |
-| Free camera and photo mode | Shares its first step with X4: find the game's camera matrix | M |
+| Free camera and photo mode | Shares its first step with X4. The camera matrix [is found](camera-and-light.md); moving it is not tried | M |
 | Dynasty exporter | Stats, recruits and schedules in a spreadsheet or web page. Build it with X5 | M |
 | Full function documentation | [29.0% have names](function-naming.md), 11.0% say what the function does. Name what a feature needs, not everything | XL |
 
@@ -114,7 +114,7 @@ Run the small test before planning anything larger. Ranked by payoff against cos
 | X1 | **A modding platform** | New playbooks, AI, sliders, menus and Dynasty rules, changed in code and not only in data files | The menus are scripts that call the game through **one** function, 0056D39C. 2,699 of the functions behind it already have names | Log every menu call, then change the result of one from outside the game | Gameplay code is less mapped than menus. Better since 2026-12-25: the [player states](gameplay-states.md) are listed, from reading the code and not yet from a live play |
 | X2 | **HD texture packs with live reload** | Modern uniforms, fields and helmets, seen in the game seconds after saving | Textures already pass through our decoder with a checksum. Your OpenCFX Editor knows the formats | Replace one helmet texture by its checksum while the game runs | Fields and jerseys are assembled while running, so their parts must be replaced instead |
 | X3 | **Steam Deck and Linux** | A portable NCAA 14 | ps3recomp has a Vulkan backend, and its README reports a game running under Proton | Start the current build under Proton and see how far it gets | Four small cores, so it probably depends on W1 |
-| X4 | **120 FPS and above** | Modern smoothness with the original game speed | Extra frames are drawn between game steps, so physics never changes. The same data enables DLSS and FSR | Find the camera matrix in one captured play and draw one in-between frame | Matching players between frames is research |
+| X4 | **120 FPS and above** | Modern smoothness with the original game speed | Extra frames are drawn between game steps, so physics never changes. The same data enables DLSS and FSR | The camera matrix [is found](camera-and-light.md). Next: draw one in-between frame of a captured play | Matching players between frames is research |
 | X5 | **Live game data** | Stream overlays, league websites and automatic box scores for online leagues | `peek_guest.py` already reads the running game's memory | Show score, clock and down in a browser page | Addresses move, so each value needs a stable route |
 | X6 | **More EA PS3 sports games** | One toolset, several games | Much of the work concerns EA's job system, audio and graphics code, which other titles may share | Run the SPU module extractor on a second game you own and count matches | The sharing is an assumption |
 | X7 | **Online play and shared Dynasty** | Friends in one Dynasty again | 829 classes already have names, and most are messages to EA's servers | List what the game asks for when Dynasty goes online. Research only | Needs a complete replacement server. The hardest item here, with open legal questions |
@@ -152,7 +152,7 @@ A crash or a failed setup in a tester's log goes ahead of all of them.
 | Item | Reason |
 |---|---|
 | Running the simulation uncapped | No way to prove physics and AI stay correct. X4 gives the smoothness instead |
-| Vendor frame generation, hardware MSAA | High cost and poor fit, see [modern graphics](modern-graphics-roadmap.md). Ray tracing was on this line until 2026-12-27; it now gets a [small test](pc-port-roadmap.md#stage-5-ray-tracing) |
+| Vendor frame generation, hardware MSAA | High cost and poor fit, see [modern graphics](modern-graphics-roadmap.md). Ray tracing was on this line until 2026-12-27; its [small test](ray-tracing-test.md) said yes the same day |
 | Ultrawide | The game itself would have to change its camera, culling and scoreboard. Black bars come with W3 |
 | Ultimate Team | Depends on EA's servers |
 | Sharing a ready-made game or any game files | Everyone builds from their own copy |
