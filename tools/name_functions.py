@@ -19,9 +19,12 @@ IDENT = re.compile(r'[A-Za-z_]\w*(?:::[A-Za-z_]\w*)*')
 
 # Strongest first. Names below the reviewed tier are machine derived.
 RULES = ('script_impl', 'script_stub', 'lua_library', 'abi_helper', 'syscall_wrapper', 'type_getter', 'command_getter',
-         'string_hint', 'class_install', 'class_slot', 'global_leaf')
+         'state_slot', 'string_hint', 'method_tag', 'slot_role', 'state_query', 'db_query', 'class_install', 'class_slot', 'state_user', 'db_user', 'member_tag', 'db_codes', 'global_leaf')
+WEAK_RULES = ('used_by', 'text_clue')      # applied last, to functions nothing else could name
 # These describe where a function sits or what one instruction does, not its purpose.
 MECHANICAL = ('leaf', 'class_slot', 'class_install', 'global_leaf')
+# These describe what a function works on or who uses it, not what it does.
+CONTEXT = ('state_user', 'db_user', 'db_codes', 'member_tag', 'used_by', 'text_clue')
 
 SCHEMA = """
 create table if not exists claim(addr integer,name text,rule text,evidence text,primary key(addr,rule,name));
@@ -322,9 +325,9 @@ def derive(db, elf):
     db.executemany('insert or ignore into claim values(?,?,?,?)', (c for c in claims if c[0] in known))
 
 
-def promote(db):
+def promote(db, rules=RULES):
     """Add at most one label per unnamed address. A rule that disagrees with itself is skipped."""
-    for rule in RULES:
+    for rule in rules:
         db.execute("""insert or ignore into label
             select 'ppu',addr,min(name),rule,min(evidence) from claim where rule=?
             group by addr having count(distinct name)=1""", (rule,))
@@ -332,12 +335,15 @@ def promote(db):
 
 def coverage(db):
     """Named share of real entries. Data decoded as code is excluded from the total."""
-    out = [dict(zip(('kind', 'entries', 'named', 'semantic'), row)) for row in db.execute("""
+    def marks(rules):
+        return ','.join(f"'{r}'" for r in rules)
+    return [dict(zip(('kind', 'entries', 'named', 'purpose', 'context', 'mechanical'), row)) for row in db.execute(f"""
         select kind,count(*),count(l.name),
-               sum(l.confidence is not null and l.confidence not in (?,?,?,?))
+               count(l.name)-coalesce(sum(l.confidence in ({marks(CONTEXT+MECHANICAL)})),0),
+               coalesce(sum(l.confidence in ({marks(CONTEXT)})),0),
+               coalesce(sum(l.confidence in ({marks(MECHANICAL)})),0)
         from entry_kind k left join label l on l.module='ppu' and l.addr=k.addr
-        group by kind order by count(*) desc""", MECHANICAL)]
-    return out
+        group by kind order by count(*) desc""")]
 
 
 def worklist(db, limit):

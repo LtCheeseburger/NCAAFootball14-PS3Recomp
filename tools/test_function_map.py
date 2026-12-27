@@ -106,6 +106,64 @@ class NamingRuleTest(unittest.TestCase):
         self.assertIsNone(self.nf.command_name([(4,'goto'),(8,'gotoxy [a] - other')]))
 
 
+class CodeFactsTest(unittest.TestCase):
+    """The whole-function reader and its naming rules, on hand-made input."""
+    def setUp(self):
+        import sys
+        sys.path.insert(0,str(Path(__file__).resolve().parent))
+        import code_facts
+        self.cf = code_facts
+
+    def test_constants_survive_calls_only_in_saved_registers(self):
+        code = [0x3FE0018D,0x3BFFEF30,0x3C80018D,0x48000101,0x60000000,0x4E800020]   # r31 = 018CEF30, r4 = 018D0000, bl
+        facts = self.cf.flow(lambda pc: code[pc//4] if 0<=pc//4<len(code) else None,0,4*len(code))
+        self.assertEqual((facts[12].get(31),facts[12].get(4)),(0x18CEF30,0x18D0000))
+        self.assertEqual((facts[16].get(31),facts[16].get(4)),(0x18CEF30,None))
+
+    def test_paths_that_disagree_give_no_constant(self):
+        code = [0x38800001,0x41820008,0x38800002,0x60000000,0x4E800020]              # li r4,1; beq +8; li r4,2
+        facts = self.cf.flow(lambda pc: code[pc//4] if 0<=pc//4<len(code) else None,0,4*len(code))
+        self.assertEqual(facts[8].get(4),1)
+        self.assertIsNone(facts[12].get(4))
+
+    def test_method_names_in_text(self):
+        self.assertEqual(self.cf.method_in('GameSetup::Start - begin'),'GameSetup::Start')
+        self.assertIsNone(self.cf.method_in('Imex::SharedPtr-Fixed'))                # a type, used as an allocation tag
+        self.assertIsNone(self.cf.method_in('GameSetup::mList: x'))
+
+    def test_text_can_follow_binary_data(self):
+        elf = b'\0\0\0\0'+b'Abcdefg\0'+b'\xc5\x48\xf8\xf8'+b'Text\0'
+        start = self.cf.CODE_START
+        self.assertEqual([self.cf.starts_text(elf,start+n) for n in (4,8,16)],[True,False,True])
+
+    def test_only_state_handlers_have_an_owner(self):
+        self.assertEqual(self.cf.owner_of('PlayState.Juke.Enter'),'PlayState.Juke')
+        self.assertIsNone(self.cf.owner_of('PlayState.SharedBy3.Exit_00B00000'))
+        self.assertIsNone(self.cf.owner_of('PlayState.Checks_Punt_00D90038'))
+
+    def families(self,methods):
+        """Five tables of four slots. Slots 0 and 4 are shared, slots 8 and C are each class's own."""
+        db = sqlite3.connect(':memory:')
+        self.addCleanup(db.close)
+        db.executescript("""create table slot(location,run_start,descriptor); create table opd(descriptor,addr);
+            create table class_table(base,name); create table entry_kind(addr,kind);""")
+        for i in range(5):
+            base = 0x1800000+i*0x100
+            db.execute('insert into class_table values(?,?)',(base,f'Class{i}'))
+            for n,addr in enumerate((0x20000,0x20100,0x30000+i*0x100,0x40000+i*0x100)):
+                db.execute('insert into slot values(?,?,?)',(base+4*n,base,addr))
+                db.execute('insert or ignore into opd values(?,?)',(addr,addr))
+        db.executescript("delete from opd where rowid not in (select min(rowid) from opd group by descriptor); insert into entry_kind select addr,'descriptor' from opd")
+        return {a: n for a,n,_,_ in self.cf.role_claims(db,methods)}
+
+    def test_slot_names_need_three_siblings_that_agree(self):
+        known = {0x30000+i*0x100: f'Class{i}::Start' for i in range(3)}
+        self.assertEqual(self.families(known),{0x30300:'Class3::Start',0x30400:'Class4::Start'})
+        self.assertEqual(self.families({**known,0x30300:'Class3::Stop'}),{})
+        known.pop(0x30200)
+        self.assertEqual(self.families(known),{})
+
+
 class FunctionMapTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -179,6 +237,15 @@ class FunctionMapTest(unittest.TestCase):
         self.assertGreater(len(rows),100)
         for hint,slot in rows:
             self.assertEqual(hint.split('::')[-2],slot.split('.')[0].split('@')[0].split('::')[-1])
+
+    def test_player_states(self):
+        """The number comes from the code that builds the states, the name from each state's own GetName."""
+        self.assertEqual(self.db.execute('select count(*),count(distinct number) from play_state').fetchone(),(116,103))
+        states = dict(self.db.execute('select number,name from play_state where number is not null'))
+        self.assertEqual([states[n] for n in (0x0F,0x13,0x1D,0x40,0x4D)],['RunBlock','ManCoverage','Punt','Pass','StiffArm'])
+        self.assertIsNone(self.db.execute('select 1 from fn_state where number not in (select number from play_state where number is not null)').fetchone())
+        self.assertEqual(self.db.execute("""select confidence from label join opd using(addr) join slot using(descriptor) join play_state on base=run_start
+            where module='ppu' and play_state.name='StiffArm' and location=base+8""").fetchone(),('state_slot',))
 
     def test_data_is_not_named_as_code(self):
         self.assertIsNone(self.db.execute("""select 1 from label join entry_kind using(addr)

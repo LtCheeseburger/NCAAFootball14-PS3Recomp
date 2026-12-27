@@ -29,7 +29,7 @@ Addresses in these commands are hexadecimal. A lookup returns the generated file
 | PPU indirect calls | 143,815 generated occurrences across 38,682 bodies | Targets require register, vtable or runtime evidence |
 | SPU definitions | 47,093 across 353 images | All headers agree and every image entry is registered |
 | SPU dispatch tables | 46,739 registered, 347 dispatch stubs, 7 other bodies | The source count overstates registered targets |
-| Hand annotations | 11 verified, 41 observed, 16 inferred | Reviewed names. Rules add about 16,700 more |
+| Hand annotations | 11 verified, 78 observed, 21 inferred | Reviewed names. Rules add about 28,000 more |
 
 The ELF SHA-256 check pins the executable. Generated sources are local inputs and their provenance still depends on the lift process. The tool reads descriptors from ELF load segments using loader-provided bounds. An OPD is a pair of code address and table-of-contents pointer. The latter initializes r2 so guest code can reach globals. Calling a raw address without its expected r2 can yield valid instructions and wrong data.
 
@@ -41,7 +41,7 @@ See the [dispatch trace and virtual table investigation](dispatch-trace.md) for 
 
 See [address references and class clues](address-references.md) for the provisional method names from diagnostic text, descriptor-table writes, and transfer and job synchronization paths.
 
-See [naming the game's functions](function-naming.md) for coverage, name types, the checks behind them and the next steps.
+See [naming the game's functions](function-naming.md) for coverage, name types, the checks behind them and the next steps. See [player states](gameplay-states.md) for the on-field code.
 
 See [CPU and SPU profile analysis](profile-atlas.md) for the worker queue scan, static operation counts, and the repeatable exhibition test.
 

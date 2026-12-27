@@ -14,6 +14,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(Path(__file__).resolve().parent))
 import name_functions
+import code_facts
 BUILD = ROOT / 'build'
 DB = BUILD / 'functions.sqlite'
 ELF_SHA = '7e91ba62d99f61e5da2aa05c3cd8879ad85ceaf5d464e3c42cf082fc238ca2ec'
@@ -172,7 +173,17 @@ def refresh(db):
                        (addr,'Leaf.'+contract,f'ELF entry {addr:08X} ends in blr within two instructions. Mechanical behavior only.'))
     if db.execute("select 1 from sqlite_master where name='method_hint'").fetchone():
         name_functions.derive(db,elf)
+        code_facts.index(db,elf,ROOT/'inputs/EBOOT.ELF')
+        insert = 'insert or ignore into claim values(?,?,?,?)'
+        code_facts.index_states(db,elf)
+        db.executemany(insert,list(code_facts.claims(db))+list(code_facts.state_claims(db)))
+        methods = {a: n for a,n in db.execute('''select addr,min(name) from claim where rule in ('string_hint','method_tag')
+                   group by addr having count(distinct name)=1''')}
+        db.executemany(insert,list(code_facts.role_claims(db,methods)))
         name_functions.promote(db)
+        strong = [r for r in name_functions.RULES if r not in name_functions.CONTEXT+('leaf','global_leaf','abi_helper','syscall_wrapper','db_query')]
+        db.executemany(insert,list(code_facts.callers_claims(db,strong+['verified','observed','inferred'])))
+        name_functions.promote(db,name_functions.WEAK_RULES)
 
 
 def spu_facts(body):
@@ -601,7 +612,7 @@ def index_syscalls(db):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('action',choices=['build','refresh','report','find','show','sites','handlers','trace','targets','tables','index-refs','refs','classes','index-spu','op','index-syscalls','syscall','coverage','subsystems','worklist','claims','export'])
+    parser.add_argument('action',choices=['build','refresh','report','find','show','sites','handlers','trace','targets','tables','index-refs','refs','classes','index-spu','op','index-syscalls','syscall','coverage','subsystems','worklist','claims','export','facts','search','field','state'])
     parser.add_argument('term',nargs='?')
     parser.add_argument('--module',default='ppu')
     parser.add_argument('--limit',type=int,default=30)
@@ -610,7 +621,7 @@ def main():
         build()
     if not DB.exists():
         parser.error('Run build first')
-    if args.action in ('show','find','sites','handlers','trace','targets','tables','refs','classes','op','syscall','claims') and not args.term:
+    if args.action in ('show','find','sites','handlers','trace','targets','tables','refs','classes','op','syscall','claims','facts','search','field','state') and not args.term:
         parser.error('Supply an address, search text or log path')
     with sqlite3.connect(DB) as db:
         db.row_factory = sqlite3.Row
@@ -621,7 +632,7 @@ def main():
             print('Sites, numbers, names',*db.execute('select count(*),count(number),count(name) from syscall_site').fetchone())
         elif args.action == 'coverage':
             for row in name_functions.coverage(db):
-                print(f"{row['kind']:<11} entries {row['entries']:>6}  named {row['named']:>6}  meaningful {row['semantic']:>6}")
+                print(f"{row['kind']:<11} entries {row['entries']:>6}  named {row['named']:>6}  purpose {row['purpose']:>6}  context {row['context']:>6}  mechanical {row['mechanical']:>6}")
         elif args.action == 'subsystems':
             for start,total,named,names in name_functions.subsystems(db):
                 print(f'{start:08X} entries {total:>5} named {named:>5} ',', '.join(f'{n} {c}' for n,c in names))
@@ -631,6 +642,14 @@ def main():
         elif args.action == 'claims':
             for name,rule,evidence in db.execute('select name,rule,evidence from claim where addr=? order by rule,name',(int(args.term,16),)):
                 print(f'{rule}: {name}\n  {evidence}')
+        elif args.action == 'facts':
+            code_facts.show_facts(db,int(args.term,16),args.limit)
+        elif args.action == 'search':
+            code_facts.search(db,args.term,args.limit)
+        elif args.action == 'field':
+            code_facts.show_code(db,args.term.upper(),args.limit)
+        elif args.action == 'state':
+            code_facts.show_state(db,args.term,args.limit)
         elif args.action == 'export':
             path = Path(args.term) if args.term else BUILD/'function-names.csv'
             with path.open('w',newline='',encoding='utf8') as stream:
