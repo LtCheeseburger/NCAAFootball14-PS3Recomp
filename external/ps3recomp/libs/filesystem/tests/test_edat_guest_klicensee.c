@@ -8,6 +8,9 @@
  * own AES/CMAC primitives (NPD version 3, license 3, flags 0, three blocks,
  * the last one partial). No key or file from any title is used.
  *
+ * Then the cache edat_resolve() keeps: one that was cut off, because the process
+ * ended while it was written, must not be taken for a whole one.
+ *
  * Second file: test_edat_guest_klicensee_np.c (sceNp.c). Built and run by
  * tools/test_edat_guest_klicensee.py, which passes a scratch directory as
  * argv[1] and removes it afterwards.
@@ -91,6 +94,19 @@ static int build_edat(const char* path, const uint8_t* plain)
     return 0;
 }
 
+static long size_of(const char* path)
+{
+    FILE* f = fopen(path, "rb");
+    if (!f) return -1;
+    fseek(f, 0, SEEK_END);
+    const long n = ftell(f);
+    fclose(f);
+    return n;
+}
+
+static void write_file(const char* path, const uint8_t* data, size_t n)
+{ FILE* f = fopen(path, "wb"); if (f) { fwrite(data, 1, n, f); fclose(f); } }
+
 static int s_failed;
 static void check(int ok, const char* what)
 {
@@ -144,6 +160,37 @@ int main(int argc, char** argv)
         snprintf(what, sizeof what, "plaintext: %zu bytes, matches", n);
         check(n == FSIZE && memcmp(got, plain, FSIZE) == 0, what);
     }
+
+    /* The cache of a process that ended in the middle of it. */
+    char part[1100], buf[1200];
+    snprintf(part, sizeof part, "%s.part", out);
+    check(size_of(part) < 0, "nothing is left under the .part name");
+    write_file(out, plain, BLOCK);
+    const char* use = edat_resolve(in, buf, sizeof buf);
+    snprintf(what, sizeof what, "a cut-off cache is made again (%ld bytes)", size_of(out));
+    check(use == buf && size_of(out) == (long)FSIZE, what);
+    remove(out);
+    write_file(part, plain, BLOCK);
+    use = edat_resolve(in, buf, sizeof buf);
+    check(use == buf && size_of(out) == (long)FSIZE && size_of(part) < 0, "a left-over .part file does no harm");
+
+    /* A whole cache is used as it is. */
+    static uint8_t mark[FSIZE];
+    write_file(out, mark, FSIZE);
+    use = edat_resolve(in, buf, sizeof buf);
+    { uint8_t first[4] = {1, 1, 1, 1}; FILE* f = fopen(out, "rb"); if (f) { fread(first, 1, 4, f); fclose(f); }
+      check(use == buf && !memcmp(first, mark, 4), "a whole cache is not made again"); }
+
+    /* A source that breaks off in its last block: no cache, and the whole one from before stays. */
+    remove(out);
+    { static uint8_t src[4096]; FILE* f = fopen(in, "rb"); const size_t n = f ? fread(src, 1, sizeof src, f) : 0; if (f) fclose(f);
+      write_file(in, src, n - 64); }
+    use = edat_resolve(in, buf, sizeof buf);
+    check(use == in && size_of(out) < 0 && size_of(part) < 0, "a source that breaks off leaves no cache behind");
+    write_file(out, mark, FSIZE);
+    rc = edat_decrypt_file(in, out);
+    check(rc != 0 && size_of(out) == (long)FSIZE, "and does not touch one that was there");
+    check(edat_progress() == -1, "no progress is shown when nothing runs");
 
     remove(out); remove(in);
     free(vm_base);

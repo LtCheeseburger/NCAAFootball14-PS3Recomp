@@ -28,6 +28,7 @@
 #include "rsx_enhance.h"
 #include "rsx_light.h"
 #include "rsx_grass.h"
+#include "../filesystem/edat.h"
 #include <stdio.h>
 #include <string.h>
 #include <stdlib.h>
@@ -8465,7 +8466,9 @@ skip_dump_consider: ;
         if (tnow - s_tt0 >= 1000 && s_d3d.hwnd) {
             extern char g_rsx_title_base[128];
             char tb[256];
-            snprintf(tb, sizeof(tb), "%s | FPS: %.2f | draws: %u | %ux%u",
+            const int prep = edat_progress();
+            if (prep >= 0) snprintf(tb, sizeof(tb), "%s | Preparing files, %d%% done. Keep this window open.", g_rsx_title_base, prep);
+            else snprintf(tb, sizeof(tb), "%s | FPS: %.2f | draws: %u | %ux%u",
                      g_rsx_title_base,
                      s_tframes * 1000.0 / (double)(tnow - s_tt0),
                      s_dbg_last_draws, s_d3d.hw, s_d3d.hh);

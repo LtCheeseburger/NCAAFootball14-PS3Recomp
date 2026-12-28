@@ -25,6 +25,28 @@
 #include <string.h>
 #include <sys/stat.h>
 
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+static SRWLOCK s_cache_lock = SRWLOCK_INIT;
+static void cache_lock(void)   { AcquireSRWLockExclusive(&s_cache_lock); }
+static void cache_unlock(void) { ReleaseSRWLockExclusive(&s_cache_lock); }
+static int  replace_file(const char* from, const char* to)
+{ return MoveFileExA(from, to, MOVEFILE_REPLACE_EXISTING) ? 0 : -1; }
+typedef struct _stat64 stat64_t;                /* struct stat has a 32-bit size here */
+#define stat_file _stat64
+#else
+#include <pthread.h>
+static pthread_mutex_t s_cache_lock = PTHREAD_MUTEX_INITIALIZER;
+static void cache_lock(void)   { pthread_mutex_lock(&s_cache_lock); }
+static void cache_unlock(void) { pthread_mutex_unlock(&s_cache_lock); }
+static int  replace_file(const char* from, const char* to) { return rename(from, to); }
+typedef struct stat stat64_t;
+#define stat_file stat
+#endif
+
+static volatile int s_progress = -1;            /* edat_progress() */
+
 /* ---------------------------------------------------------------------------
  * AES-128
  * -----------------------------------------------------------------------*/
@@ -572,12 +594,17 @@ int edat_decrypt_file(const char* in_path, const char* out_path)
     const int hash_alg = !(flags & EDAT_FLAG_0x10) ? 2 : (!(flags & EDAT_FLAG_0x20) ? 4 : 1);
     const uint8_t* erk = (version == 4) ? EDAT_KEY_1 : EDAT_KEY_0;
 
-    FILE* out = fopen(out_path, "wb");
+    /* Written under another name and renamed when it is whole. The process can end at
+     * any moment (a closed window), and a cut-off file under the real name looked
+     * finished to the next start: the title then read zeros past the cut. */
+    char part[1300];
+    if ((size_t)snprintf(part, sizeof part, "%s.part", out_path) >= sizeof part) { fclose(in); return -7; }
+    FILE* out = fopen(part, "wb");
     if (!out) { fclose(in); return -7; }
 
     uint8_t* enc = (uint8_t*)malloc(block_size + 16);
     uint8_t* dec = (uint8_t*)malloc(block_size + 16);
-    if (!enc || !dec) { free(enc); free(dec); fclose(in); fclose(out); return -8; }
+    if (!enc || !dec) { free(enc); free(dec); fclose(in); fclose(out); remove(part); return -8; }
 
     uint8_t rk_file[176];
     aes128_expand(key, rk_file);
@@ -585,6 +612,7 @@ int edat_decrypt_file(const char* in_path, const char* out_path)
     int rc = 0;
     uint64_t written = 0;
     for (uint32_t b = 0; b < total_blocks; b++) {
+        s_progress = (int)((uint64_t)b * 100 / total_blocks);
         uint64_t meta_off = meta_leads
             ? 0x100 + (uint64_t)b * (meta_size + block_size)
             : 0x100 + (uint64_t)b * meta_size;
@@ -658,14 +686,37 @@ int edat_decrypt_file(const char* in_path, const char* out_path)
 
     free(enc); free(dec);
     fclose(in);
-    fclose(out);
+    if (fclose(out) != 0 && rc == 0) rc = -12;      /* the last of it did not fit on the disk */
+    if (rc == 0 && replace_file(part, out_path) != 0) rc = -13;
+    s_progress = -1;
 
     if (rc == 0)
         fprintf(stderr, "[edat] decrypted %llu bytes -> %s\n",
                 (unsigned long long)written, out_path);
-    else
-        remove(out_path);   /* never leave a half-written cache behind */
+    else {
+        fprintf(stderr, "[edat] %s not decrypted (%d)\n", in_path, rc);
+        remove(part);
+    }
     return rc;
+}
+
+int edat_progress(void) { return s_progress; }
+
+/* The cache is newer than its source and has the size the source's header gives. The size
+ * also finds the cut-off files that versions before the .part name left behind. */
+static int cache_valid(const char* host_path, const char* cache)
+{
+    stat64_t ss, ds;
+    if (stat_file(host_path, &ss) != 0 || stat_file(cache, &ds) != 0 || ds.st_mtime < ss.st_mtime) return 0;
+    uint8_t hdr[0x90];
+    FILE* f = fopen(host_path, "rb");
+    const size_t n = f ? fread(hdr, 1, sizeof hdr, f) : 0;
+    if (f) fclose(f);
+    if (n != sizeof hdr) return 0;
+    if ((uint64_t)ds.st_size == be64(hdr + 0x88)) return 1;
+    fprintf(stderr, "[edat] %s has %llu bytes, not %llu: making it again\n", cache,
+            (unsigned long long)ds.st_size, (unsigned long long)be64(hdr + 0x88));
+    return 0;
 }
 
 const char* edat_resolve(const char* host_path, char* buf, size_t cap)
@@ -679,10 +730,12 @@ const char* edat_resolve(const char* host_path, char* buf, size_t cap)
 
     if ((size_t)snprintf(buf, cap, "%s.dec", host_path) >= cap) return host_path;
 
-    struct stat ss, ds;
-    if (stat(host_path, &ss) == 0 && stat(buf, &ds) == 0 && ds.st_mtime >= ss.st_mtime)
-        return buf;                                    /* cache still valid */
+    if (cache_valid(host_path, buf)) return buf;
 
-    if (edat_decrypt_file(host_path, buf) != 0) return host_path;
-    return buf;
+    /* One at a time: a title opens files from several threads, and the second one to want
+     * this file waits for it here. */
+    cache_lock();
+    const int ok = cache_valid(host_path, buf) || edat_decrypt_file(host_path, buf) == 0;
+    cache_unlock();
+    return ok ? buf : host_path;
 }

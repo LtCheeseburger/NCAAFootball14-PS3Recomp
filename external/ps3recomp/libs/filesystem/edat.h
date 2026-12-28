@@ -35,8 +35,13 @@ extern "C" {
 /* True if the file at host_path starts with the NPD magic. Cheap: one 4-byte read. */
 int edat_is_npd(const char* host_path);
 
-/* Decrypt in_path -> out_path. 0 on success, negative on failure (reason logged). */
+/* Decrypt in_path -> out_path. 0 on success, negative on failure (reason logged).
+ * out_path appears only when it is whole: until then the data is in "<out_path>.part". */
 int edat_decrypt_file(const char* in_path, const char* out_path);
+
+/* How far a decryption that is running now has come, 0 to 99. -1: none is running.
+ * Hundreds of MB take a minute or more, with nothing on the screen: say so somewhere. */
+int edat_progress(void);
 
 /* The path the FS layer should actually open for `host_path`.
  *
@@ -44,7 +49,8 @@ int edat_decrypt_file(const char* in_path, const char* out_path);
  * caller then opens the original and the guest reports its own error -- better than
  * an open() failure it cannot attribute). Otherwise returns a cache path, written
  * into `buf`. The cache lives beside the source as "<name>.dec" and is reused while
- * it is newer than the source. Set PS3_EDAT=0 to disable the whole path. */
+ * it is newer than the source and as large as the source says. Safe from several
+ * threads. Set PS3_EDAT=0 to disable the whole path. */
 const char* edat_resolve(const char* host_path, char* buf, size_t cap);
 
 /* Hand the runtime a klicensee the guest supplied. On hardware a game that owns
