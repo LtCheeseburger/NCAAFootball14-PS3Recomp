@@ -68,7 +68,7 @@ rem Picture options (docs\picture-options.md): NAME=VALUE lines the launcher's P
 rem PS3 picture. A variable that is set already wins over the file. NCAA_PICTURE=0 leaves the file alone.
 if "%NCAA_PICTURE%"=="0" goto picture_set
 if not exist "%ROOT%\run\picture.txt" goto picture_set
-for /f "usebackq tokens=1,2 delims== " %%a in ("%ROOT%\run\picture.txt") do for %%n in (RSX_SCALE RSX_UPSCALE RSX_AA RSX_ANISO RSX_SHARPEN RSX_SHADOWS RSX_AO RSX_VOLUMETRIC RSX_BLOOM RSX_GLARE RSX_DOF RSX_BRIGHTNESS RSX_CONTRAST RSX_SATURATION RSX_HDR RSX_HDR_WHITE RSX_HDR_PEAK) do if "%%a"=="%%n" if not defined %%n set "%%n=%%b"
+for /f "usebackq tokens=1,2 delims== " %%a in ("%ROOT%\run\picture.txt") do for %%n in (RSX_SCALE RSX_UPSCALE RSX_AA RSX_ANISO RSX_SHARPEN RSX_SHADOWS RSX_AO RSX_VOLUMETRIC RSX_GRASS RSX_BLOOM RSX_GLARE RSX_DOF RSX_BRIGHTNESS RSX_CONTRAST RSX_SATURATION RSX_HDR RSX_HDR_WHITE RSX_HDR_PEAK) do if "%%a"=="%%n" if not defined %%n set "%%n=%%b"
 :picture_set
 rem After the intro NCAA moves its command stream into a main-memory ring whose
 rem segments are never linked by JUMPs (patch 0007): continue the walker at each new

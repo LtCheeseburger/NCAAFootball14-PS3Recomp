@@ -15,6 +15,9 @@ applied here, by function, with the reason, and re-applied after every lift.
 2. func_00F0EB90, func_00F0ECD8, func_00F0F0EC (LoopRender: start a shader patch
    job): wait for the slot's last job before its control block is cleared, not
    after. See slot_wait below. NCAA_SLOT_WAIT=0 restores the game's own order.
+
+3. func_0061AF98 (which parts of the field a camera draws): RSX_GRASS=on also draws
+   the 3D grass for the cameras of a match. See match_grass below.
 """
 import glob, os, re, sys
 
@@ -82,6 +85,20 @@ def dbg_5c31f0(body):
            '            if (k != lk || n % 2000 == 0) { lk = k; fprintf(stderr, "[5C31F0] n=%ld tid=%llu obj=%08X [+8]=%08X [+24]=%08X [..+44]=%08X gate=%02X b4=%08X lr=%08X\\n",' + nl +
            '              n, (unsigned long long)ctx->thread_id, o, a8, a24, g44, gb, a8 ? vm_read32(a8 + 0xB4) : 0, (uint32_t)ctx->gpr[0]); } } }')
     return body.replace(old, new)
+
+def match_grass(body):
+    # Halfword 0x18 of the camera's record holds 0x0101 in cutscenes and 0x0100 in a match; the low byte is the
+    # strips of 3D grass. The renderer leaves them out when the camera is higher than 5 yards (rsx_grass.h), where
+    # they show as rows and cut into the ring under a player, so this adds them to huddles and close-ups.
+    # Without RSX_GRASS=on nothing changes. 0061B098 is where every path through the function ends.
+    nl = '\r\n' if '\r\n' in body else '\n'
+    old = nl + 'loc_0061B098:' + nl
+    if body.count(old) != 1:
+        raise SystemExit('match grass: %d places' % body.count(old))
+    return body.replace(old, old +
+           '        { static int on = -1; ' + MARK + nl +
+           '          if (on < 0) { const char* e = getenv("RSX_GRASS"); on = e && ((e[0] == \'1\' && !e[1]) || ((e[0] | 32) == \'o\' && (e[1] | 32) == \'n\' && !e[2])); }' + nl +
+           '          if (on && vm_read16(ctx->gpr[31] + 0x18) == 0x0100) vm_write16(ctx->gpr[31] + 0x18, 0x0101); }' + nl)
 
 def vt_guard(site):
     # LoopRender's render-object walks call a vtable slot on each object; once
@@ -151,7 +168,7 @@ SLOT_WAITS = [('func_00F0EB90', slot_wait(31, '        ctx->gpr[5] = vm_read32(c
               ('func_00F0F0EC', slot_wait(30, clear(27, 3), clear(27, 7)))]
 
 FIXES = [('func_00ED5F10', bounded_segment), ('func_005D044C', frontend_arena_size), ('func_00F0F0EC', dbg_f0f0ec),
-         ('func_005C31F0', dbg_5c31f0),
+         ('func_005C31F0', dbg_5c31f0), ('func_0061AF98', match_grass),
          ('func_006FE7FC', vt_guard('006FE858')), ('func_006FE91C', vt_guard('006FE964')),
          ('func_006FE980', vt_guard('006FE9C8'))]
 

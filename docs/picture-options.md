@@ -1,7 +1,7 @@
 # Picture options
 
 Built 2026-12-27: resolution, edge smoothing and distant turf (W4, W5 and W6 of the [roadmap](roadmap.md), patch 0083), then color, FSR 1,
-shadows, effect strength, contact shadows and HDR (patch 0085), then light beams (patch 0087). They are off by default: without them the game draws the original PS3 picture,
+shadows, effect strength, contact shadows and HDR (patch 0085), then light beams (patch 0087) and grass (patch 0088). They are off by default: without them the game draws the original PS3 picture,
 byte for byte as before (one fault in the original picture was fixed on the way: see the end of this page).
 
 ## Using them
@@ -22,6 +22,7 @@ wins over the file, and `NCAA_PICTURE=0` ignores the file (the measuring scripts
 | Shadows | `RSX_SHADOWS` | 1 (the original), 2, 4 times the shadow maps' width and height |
 | Contact shadows (ambient occlusion) | `RSX_AO` | 0 (off, the original) to 100 |
 | Light beams from the lamps and the sun | `RSX_VOLUMETRIC` | 0 (off, the original) to 100. 50 is meant as the normal strength |
+| Grass | `RSX_GRASS` | `off` (the original), `turf` (better turf), `on` (better turf, and 3D blades when the camera is low) |
 | Glow around stadium lights | `RSX_BLOOM` | 100 (the original) to 0 (off) |
 | Light flares, the stars on the lamps | `RSX_GLARE` | 100 (the original) to 0 (off) |
 | Background blur in cutscenes and close-ups | `RSX_DOF` | 100 (the original) to 0 (off) |
@@ -50,6 +51,16 @@ Air that catches light. It uses the game's own [camera, sun and lamps](camera-an
   how the light falls, not a fault.
 
 Beams stop at whatever is in front of them, and they are added to the scene before the score bar and menus are drawn.
+
+## Grass
+
+- **Better turf** (`turf`): the flat field gets depth between the blades, light through them, mowing bands and slow changes of color. It is a shader on the game's own field,
+  so lines, logos, wear and shadows stay where they are. Far away it fades into the original.
+- **3D blades** (`on`): the game has strips of 3D grass, but draws them only in cutscenes. This also asks for them in a match (`match_grass` in `tools/ppu_hotfix.py`) and
+  draws separate blades on them. They fade out between 4 and 5 yards of camera height: from higher up the strips show as horizontal rows. So huddles, close-ups
+  and cutscenes have blades, and the normal play camera has the better turf only.
+
+The blades need a `game.dll` built with that hotfix. With an older one they appear in cutscenes only.
 
 ## HDR
 
@@ -108,6 +119,18 @@ Light beams at 100, timed by themselves (`GPU_PASSES=1`), three runs each. The w
 | Dusk, stadium shadow on the field | 0.17, 0.21, 0.26 ms | 0.28, 0.32, 0.32 ms | 0.48, 0.48, 0.48 ms |
 | Day | 0.31, 0.32, 0.33 ms | 0.49, 0.59, 0.62 ms | 0.54, 0.58, 0.58 ms |
 
+Grass, whole frame, three runs each. Both frames were recorded with the blades switched on in the game:
+
+| | Off | `turf` | `on` |
+|---|--:|--:|--:|
+| Huddle, 1440p | 2.52, 2.45, 2.18 ms | 2.56, 2.43, 2.43 ms | 3.56, 3.49, 3.70 ms |
+| Huddle, 4K | 3.53, 3.94, 4.21 ms | 3.51, 3.54, 4.26 ms | 5.31, 5.33, 5.28 ms |
+| Play camera, 1440p | 1.67, 1.53, 1.75 ms | 1.65, 1.92, 1.70 ms | 1.82, 1.67, 2.18 ms |
+| Play camera, 4K | 2.78, 2.37, 2.87 ms | 2.92, 3.65, 2.91 ms | 3.39, 2.94, 3.26 ms |
+
+The runs differ by up to 0.8 ms, so the cost of `turf` is too small to tell from this. What the extra strips cost the processor in a match was **not** measured.
+The new shaders take 0.2 to 0.3 s to compile, once; after that they are read from disk.
+
 A frame at 60 FPS has 16.7 ms. The processor's share did not change: about 4.1 ms and 6.3 ms per frame in every setting.
 4K has 9 times the pixels but costs 2 to 3 times the time, because shadows and small surfaces cost the same as before. A slower card has
 **not** been measured.
@@ -131,6 +154,10 @@ A frame at 60 FPS has 16.7 ms. The processor's share did not change: about 4.1 m
 | Light beams in motion | Night fly-in at 1440p, strength 50, seven sets of three saved scenes, 4 frames apart, camera moving 0.7 to 0.9 yard between them. In the upper stands, where the beams are strongest, the average of a 16x16 block leaves the middle of its neighbors in time by 0.04 to 0.7% (median). In the lower stands crowd detail gives 3 to 4%. Not compared with the same shot without beams |
 | Light beams, live | Strength 50. Final build: a night match at 1440p with SMAA, contact shadows and the turf filter, 10 minutes with the menus, through the fly-in, coin toss, kickoff and several plays. A day match of 7 minutes and a night match of 10 at the original size, with the lamps 57% stronger than in the final build. No crash report in any of them |
 | Light beams, debug layer | At 720p, 1440p and 4K, the last two with HDR, SMAA, contact shadows and shadows 2x: no errors, and the same two warnings as without the beams |
+| Grass off | Eight recorded frames, option unset and `off`: byte-identical to the build before patch 0088 |
+| Grass, pictures | Huddle, cutscene and play cameras at 4K, and cameras 3 to 5 yards high: no horizontal rows |
+| Turf, detail finer than a pixel | Four frames, each compared with a nine times larger picture: as far from it as the original turf in two, 11 and 23% further near the camera in the two low ones. This is measured on still frames |
+| Grass, live, 1440p, `on` | Final build: one match of 7 minutes through the menus, coin toss, kickoff, huddles and two plays, in dry weather. The field, hands and score bar look right. One report of 30 s without a new frame: that is the time the test recorder took to save a frame, with four other tests running |
 | Direct3D debug layer, 900p to 4K, all options, with and without HDR | No errors, and no warning that the original settings do not give too |
 | Window dragged, maximized, minimized, restored | The picture follows. Checked in a menu |
 | Field texture read back by the game at 4K (`check_field_mips.py`) | Passes: the game's own memory is not affected |
@@ -160,6 +187,15 @@ one after it, and none of the 20-frame stretches was left. The longest single fr
 settings only.
 The game's focus blur read a stale copy of the scene's depth (patch 0086). This does change the original picture: of 68 recorded frames one gets
 its focus back, single edge pixels change in 21, and 46 stay as they were.
+
+**Fixed: colored rings on the field.** In one live match the field was covered with cyan rings and the end zones were purple. The game laid a sheet over the whole field whose
+shader reads a texture that is switched off. On a PS3 that reads as nothing, so the sheet is invisible; the renderer used the texture of the draw before it (patch 0089). Of 20
+recorded frames, 18 are byte-identical before and after and the two with rings are repaired. Why the game drew the sheet in that match and not in others is not known.
+
+**Not checked with the grass options:** shimmer while the camera moves, rain and snow, live daylight, the Direct3D debug layer.
+
+**Known fault, not fixed: spikes on hands.** In one live match gloves and hands were stretched into long spikes. While the game started, one block of memory (7480 bytes)
+could not be reserved, so the shape of the hand was never loaded. It happened before any stadium was loaded, so the grass is not the cause. Seen in one match; why the memory ran out is not known.
 
 **Not checked:** a full game with any of these options, rain, Dynasty and Road to Glory screens, any graphics card but the RTX 4070, and
 HDR by eye on more than one display.

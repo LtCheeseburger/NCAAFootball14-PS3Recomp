@@ -445,3 +445,20 @@ checked, is in [camera-and-light.md](camera-and-light.md). A camera counts only 
 
 With neither variable set nothing is read, and the frame takes the path it took before.
 Test: `test_enhance.c`. Upstream candidate: no, the constants are this game's.
+
+## Better grass (patch 0088)
+
+`libs/video/rsx_grass.h` replaces the color of two of NCAA 14's fragment programs, known by what they read: the flat turf and the strips of 3D grass. A program that is not
+recognized is not touched. `RSX_GRASS` is `off`, `turf` or `on` (turf and blades).
+
+- The camera's height and the direction to the sun go into parts of b1 that are otherwise zero.
+- Blades fade out between 4 and 5 yards of camera height. Higher up the strips show as rows.
+- The game draws the strips in cutscenes only. `match_grass` in `tools/ppu_hotfix.py` (func_0061AF98) asks for them in a match too, with `RSX_GRASS=on` only.
+
+Without the variable the shaders are the ones from before: eight recorded frames are byte-identical. Upstream candidate: no, the programs are this game's.
+
+## Switched-off textures read nothing (patch 0089)
+
+Bit 31 of TEXTURE_CONTROL0 switches a texture unit on. `d3d12_bind_texture` ignored it, so a program that read a switched-off unit got the texture of an earlier draw. The unit is
+now bound as empty, like one without a size. NCAA 14 showed it as colored rings over the whole field (func_0064DE68 draws that sheet). Of 20 recorded frames 18 are
+byte-identical, and the two with rings are repaired. Upstream candidate: yes.

@@ -93,6 +93,7 @@ W4 and W5 are the first visible upgrades to do, then W7.
 | Sharper shadows | 2x and 4x shadow maps built 2026-12-27, off by default | M |
 | Bloom, glare and depth-of-field controls | Built 2026-12-27, original by default | M |
 | Ambient occlusion | Built 2026-12-27, off by default | M |
+| Better grass | Turf and 3D blades built 2026-12-27, off by default: [picture options](picture-options.md#grass). Not checked in motion, rain or snow | M |
 | HDR output | Built 2026-12-27, off by default. Still to be judged by eye on more than one display | L |
 | In-game settings overlay | After W3 | M |
 | Button icons for the connected controller | Probably a texture swap, after W7 | S |

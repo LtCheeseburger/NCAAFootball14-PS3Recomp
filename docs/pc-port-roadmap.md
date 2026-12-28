@@ -4,7 +4,7 @@ Plan, December 27, 2026. Nothing here is built unless it says so.
 
 [roadmap.md](roadmap.md) makes the recompiled game work, then makes it better than the console. This page covers the step after
 that: a game that looks and behaves as if it had been released on PC. Items that already have a number there (W3, W5 ...) keep it
-and are only placed in order here. New items are numbered PC1 to PC23. Sizes are S, M, L, XL, as there.
+and are only placed in order here. New items are numbered PC1 to PC25. Sizes are S, M, L, XL, as there.
 
 ## The goal
 
@@ -131,6 +131,7 @@ So 4K at 60 leaves room for new effects on that card. Slower cards are not measu
 | PC18 | **Ambient occlusion** | Built 2026-12-27, off by default. It reads the projection from the vertex constants, so it did not need PC16 | - | M |
 | PC19 | **HDR** | Built 2026-12-27, off by default: highlights from the sun, floodlights and white uniforms | - | L |
 | PC24 | **Light beams** | Built 2026-12-27, off by default: beams from the stadium lamps at night, sun shafts where the stands block the sun ([picture options](picture-options.md#light-beams)) | PC16 | M |
+| PC25 | **Better grass** | Built 2026-12-27, off by default: better turf in every view, 3D blades in huddles, close-ups and cutscenes ([picture options](picture-options.md#grass)). Motion, rain and snow are not checked | PC16 | M |
 | PC20 | **DLSS, FSR and XeSS** | 4K quality at a fraction of the cost. Needs motion vectors: try the game's own previous-frame matrices first | PC16, W5 | XL |
 
 B4 (score bar separate from the scene) and B5 (readable depth) are in [modern graphics](modern-graphics-roadmap.md#shared-building-blocks).
