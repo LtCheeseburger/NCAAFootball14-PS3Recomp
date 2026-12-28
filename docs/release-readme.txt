@@ -27,7 +27,9 @@ Set up and play
   4. Press SET UP. It takes 10 to 60 minutes, once. You can use the PC
      meanwhile. If you stop it, it continues later where it was.
   5. Press PLAY. The keyboard works, and so do Xbox, PlayStation and Switch
-     controllers.
+     controllers. The first start takes a minute or two longer: the window
+     stays empty and its title shows how far it is. Leave it open. If you
+     close it, the next start does that part again.
 
 Your game folders are only read, never changed.
 

@@ -36,6 +36,7 @@ extern "C" int ncaa_spu_recent(int queue, int i, uint32_t job[4], long long* end
 extern "C" void ncaa_perf_note(const char* what);        /* perf_log.cpp */
 extern "C" void ncaa_describe_run(char* to, size_t size);        /* perf_log.cpp */
 extern "C" uint8_t* vm_base;
+extern "C" int edat_progress(void);                     /* libs/filesystem/edat.c */
 extern "C" void (*g_rsx_device_lost_hook)(const char* where, long reason);   /* rsx_d3d12_backend.c, patch 0063 */
 
 extern "C" { volatile long g_ncaa_test_freeze = 0; }      /* read by frame_clock in main.cpp */
@@ -407,6 +408,7 @@ static DWORD WINAPI watch_frames(LPVOID p)
             ncaa_dump_watch_words();
             spu_report_contexts();
         }
+        if (!last && edat_progress() >= 0) since = t;     /* the first start of a folder: a large file is being decrypted */
         if (now != last) {
             if (reported) {
                 char path[MAX_PATH]; _snprintf_s(path, sizeof path, _TRUNCATE, "%s.txt", base);

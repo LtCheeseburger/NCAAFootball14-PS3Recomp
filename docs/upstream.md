@@ -462,3 +462,16 @@ Without the variable the shaders are the ones from before: eight recorded frames
 Bit 31 of TEXTURE_CONTROL0 switches a texture unit on. `d3d12_bind_texture` ignored it, so a program that read a switched-off unit got the texture of an earlier draw. The unit is
 now bound as empty, like one without a size. NCAA 14 showed it as colored rings over the whole field (func_0064DE68 draws that sheet). Of 20 recorded frames 18 are
 byte-identical, and the two with rings are repaired. Upstream candidate: yes.
+
+## A decrypted file counts only when it is whole (patch 0090)
+
+`edat_resolve` decrypts an EDAT once, to `<name>.dec`, and opened that whenever it was newer than its source. NCAA 14's update has one of 522 MB. The first start of a folder
+decrypts it with an empty window, which looks like a freeze. Whoever closed the window then left a cut-off file behind, and every later start read zeros past the cut: the game
+waited for an archive header for good (`func_00EAD050`, `draws: 0`).
+
+- The file is written as `<name>.dec.part` and renamed when it is whole.
+- A `.dec` must have the size that the source's header gives, so folders that were already broken repair themselves.
+- One decryption at a time. A second thread that opened the file meanwhile got the part that was there: 34 of 2,400 opens in a test with eight threads, now none.
+- `edat_progress()` gives the percentage. The window's title shows it, and the freeze report does not count that time.
+
+Test: `tools/test_edat_guest_klicensee.py` in the toolkit; four of its new checks fail without the patch. Upstream candidate: yes.
