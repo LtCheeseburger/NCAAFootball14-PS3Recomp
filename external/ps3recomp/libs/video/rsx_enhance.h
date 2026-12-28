@@ -20,6 +20,8 @@
  *                   depth of field is kept: 0 to 100 (100 = the title's own)
  *   RSX_AO          ambient occlusion: 1 to 100
  *   RSX_VOLUMETRIC  light in the air, from the sun and from the lamps: 1 to 100
+ *   RSX_GRASS       turf: a field with depth and colour of its own. on: that, and drawn
+ *                   blades where the title has its 3D grass (rsx_grass.h)
  *   RSX_BRIGHTNESS, RSX_CONTRAST, RSX_SATURATION
  *                   of the finished picture: 50 to 150 (100 = unchanged)
  *   RSX_HDR         on: HDR output where the display has it switched on.
@@ -38,6 +40,7 @@
 #include <string.h>
 
 enum { RSX_AA_OFF, RSX_AA_FXAA, RSX_AA_SMAA };
+enum { RSX_GRASS_OFF, RSX_GRASS_TURF, RSX_GRASS_ON };
 enum { RSX_HDR_OFF, RSX_HDR_ON, RSX_HDR_FORCE };
 
 typedef struct {
@@ -51,6 +54,7 @@ typedef struct {
     float    bloom, glare, dof;             /* 0 to 1: 1 = the title's own */
     float    ao;            /* 0 to 1 */
     float    fog;           /* light in the air: 0 to 1 */
+    int      grass;         /* RSX_GRASS_* */
     float    brightness, contrast, saturation;      /* 1 = unchanged */
     int      hdr;           /* RSX_HDR_* */
     float    hdr_white, hdr_peak;           /* nits; peak 0 = the display's */
@@ -136,6 +140,11 @@ static void rsx_enhance_parse(rsx_enhance* s, rsx_enhance_get get, char* bad, un
     s->brightness = rsx_enhance_number(get, "RSX_BRIGHTNESS", 50, 150, 100, bad, bad_size) / 100.0f;
     s->contrast   = rsx_enhance_number(get, "RSX_CONTRAST", 50, 150, 100, bad, bad_size) / 100.0f;
     s->saturation = rsx_enhance_number(get, "RSX_SATURATION", 50, 150, 100, bad, bad_size) / 100.0f;
+    if ((v = get("RSX_GRASS")) && *v) {
+        if (rsx_enhance_same(v, "turf")) s->grass = RSX_GRASS_TURF;
+        else if (rsx_enhance_same(v, "on") || !strcmp(v, "1")) s->grass = RSX_GRASS_ON;
+        else if (!rsx_enhance_same(v, "off") && strcmp(v, "0")) rsx_enhance_bad(bad, bad_size, "RSX_GRASS", v);
+    }
     if ((v = get("RSX_HDR")) && *v) {
         if (rsx_enhance_same(v, "on") || !strcmp(v, "1")) s->hdr = RSX_HDR_ON;
         else if (rsx_enhance_same(v, "force")) s->hdr = RSX_HDR_FORCE;

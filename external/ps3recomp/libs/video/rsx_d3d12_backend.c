@@ -27,6 +27,7 @@
 #include "rsx_texture_layout.h"
 #include "rsx_enhance.h"
 #include "rsx_light.h"
+#include "rsx_grass.h"
 #include <stdio.h>
 #include <string.h>
 #include <stdlib.h>
@@ -3424,6 +3425,10 @@ static int pipe_ps_text(const RsxPipeKey* k, const u8* fpu, u32 fp_addr, char* h
     if (fp_wpos_to_guest(hlsl, FP_TEXT_MAX) < 0) {
         static int _w = 0; if (PS3_LOG_FIRST(_w, 8))
             fprintf(stderr, "[FP] fp=0x%08X: pixel position not scaled%c", fp_addr, 10); }
+    if (s_gfx.grass && !literal) {                                      /* RSX_GRASS */
+        const int g = rsx_grass_apply(hlsl, FP_TEXT_MAX, s_gfx.grass);
+        static int _w = 0; if (g && PS3_LOG_FIRST(_w, 16))
+            fprintf(stderr, "[GRASS] fp=0x%08X: %s%c", fp_addr, g < 0 ? "not replaced" : g == RSX_GRASS_TURF ? "the turf" : "the blades", 10); }
     if (srgb_out && rsx_fp_apply_srgb_output(hlsl, FP_TEXT_MAX) < 0) {
         static int _w = 0; if (PS3_LOG_FIRST(_w, 8))
             fprintf(stderr, "[FP] fp=0x%08X: sRGB output requested but not applied%c", fp_addr, 10); }
@@ -4935,6 +4940,11 @@ static void vp_record_cb(u32 slot, int vs_idx, const D3D12DrawRecord* dr)
             ts[16] = 0.0f; ts[17] = 0.0f; ts[18] = 7.0f; ts[19] = 0.0f;
         }
         if (dr && gx_scaled()) ts[19] = 4.0f / (float)dr_scale(dr);     /* fp_wpos_to_guest */
+        if (s_gfx.grass) {                                              /* rsx_grass.h: the camera's height, the sun */
+            const float (*c)[4] = st->vertex_constants;
+            const int sun = fabsf(rsx_dot3(c[204], c[204]) - 1.0f) < 1e-3f && c[204][1] > 0.02f;
+            ts[3] = c[208][1]; ts[7] = sun ? c[204][0] : 0.0f; ts[11] = sun ? c[204][1] : 1.0f; ts[15] = sun ? c[204][2] : 0.0f;
+        }
 
         /* fp_k[]: the program's inline fragment constants, re-read from the
          * guest ucode every draw. The decompiler emits fp_k[i] lookups instead

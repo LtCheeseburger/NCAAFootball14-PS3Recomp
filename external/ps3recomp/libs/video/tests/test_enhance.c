@@ -1,11 +1,13 @@
 /* The picture options' settings, the projection found in vertex constants and
  * the fitting of a picture into a window (rsx_enhance.h). The camera, the sun
- * and the lamps found in them (rsx_light.h).
+ * and the lamps found in them (rsx_light.h). The programs that get better
+ * grass (rsx_grass.h).
  *
  * gcc -std=gnu17 libs/video/tests/test_enhance.c -o /tmp/test_enhance
  */
 #include "../rsx_enhance.h"
 #include "../rsx_light.h"
+#include "../rsx_grass.h"
 
 static int bad_checks;
 #define CHECK(c) do { if (!(c)) { printf("line %d: %s\n", __LINE__, #c); bad_checks++; } } while (0)
@@ -27,7 +29,7 @@ static void set(const char* scale, const char* aniso, const char* aa, const char
 static int off(void)
 {
     return s.s4 == 4 && !s.aniso && !s.aa && s.sharpen == 0 && !s.out_w && !s.out_h && !s.fsr && s.shadow4 == 4 && s.bloom == 1 &&
-           s.glare == 1 && s.dof == 1 && s.ao == 0 && s.fog == 0 && !rsx_enhance_grades(&s) && !s.hdr;
+           s.glare == 1 && s.dof == 1 && s.ao == 0 && s.fog == 0 && !s.grass && !rsx_enhance_grades(&s) && !s.hdr;
 }
 static int near_to(float a, float b) { return fabsf(a - b) <= 1e-4f * fabsf(b); }
 
@@ -126,7 +128,7 @@ int main(void)
     set("a very long value that does not fit into the list of bad ones", "another long one", "and another", "x", "y");
     CHECK(off() && strlen(bad) < sizeof bad);
 
-    SET("RSX_UPSCALE", "cubic", "RSX_SHADOWS", "1", "RSX_BLOOM", "100", "RSX_GLARE", "100", "RSX_DOF", "100", "RSX_AO", "0", "RSX_VOLUMETRIC", "0",
+    SET("RSX_UPSCALE", "cubic", "RSX_SHADOWS", "1", "RSX_BLOOM", "100", "RSX_GLARE", "100", "RSX_DOF", "100", "RSX_AO", "0", "RSX_VOLUMETRIC", "0", "RSX_GRASS", "off",
         "RSX_BRIGHTNESS", "100", "RSX_CONTRAST", "100", "RSX_SATURATION", "100", "RSX_HDR", "off");
     CHECK(off() && !*bad);
     SET("RSX_UPSCALE", "FSR", "RSX_SHADOWS", "4", "RSX_BLOOM", "0", "RSX_GLARE", "25", "RSX_DOF", "50", "RSX_AO", "100", "RSX_VOLUMETRIC", "50",
@@ -138,6 +140,9 @@ int main(void)
     CHECK(off() && strstr(bad, "RSX_UPSCALE=dlss") && strstr(bad, "RSX_SHADOWS=3") && strstr(bad, "RSX_BLOOM=101") && strstr(bad, "RSX_AO=-1"));
     SET("RSX_VOLUMETRIC", "101"); CHECK(off() && strstr(bad, "RSX_VOLUMETRIC=101"));
     SET("RSX_CONTRAST", "1.1", "RSX_HDR", "yes", "RSX_HDR_WHITE", "50"); CHECK(off() && s.hdr_white == 200);
+    SET("RSX_GRASS", "turf"); CHECK(s.grass == RSX_GRASS_TURF && !*bad);
+    SET("RSX_GRASS", "ON"); CHECK(s.grass == RSX_GRASS_ON && !*bad);
+    SET("RSX_GRASS", "2"); CHECK(off() && strstr(bad, "RSX_GRASS=2"));
     SET("RSX_HDR", "force"); CHECK(s.hdr == RSX_HDR_FORCE && s.hdr_peak == 0 && !*bad);
 
     /* The projection and view-projection of a recorded frame, by columns. */
@@ -153,6 +158,29 @@ int main(void)
         { 0.99847f, 0.00967509f, -0.0544431f, 0, 0.000286f, 0.983657f, 0.180053f, 0, 0.0552952f, -0.179793f, 0.982149f, 0, -0.0009f, -1.1145f, -0.215f, 1 } };
     for (size_t i = 0; i < sizeof none / sizeof none[0]; i++) CHECK(!rsx_enhance_projection(none[i], p));
     { float nan[16]; memcpy(nan, proj, sizeof nan); nan[5] = strtof("nan", NULL); CHECK(!rsx_enhance_projection(nan, p)); }
+
+    /* Better grass: which programs, and what becomes of them. */
+#define HEAD "cbuffer PSConstants : register(b1) {\n    float4 _rsx_b1_head[5];\n};\n"
+#define TURF "    float4 cc1 = (float4)0;\n rsx_tex[4].Sample rsx_tex[5].Sample(rsx_samp[5], ((input.tc1).xyzw).xy)" \
+             " rsx_tex[1].Sample(rsx_samp[1], ((input.tc0).xyzw).xy) rsx_tex[2].Sample(rsx_samp[2], ((input.tc0).zwzz).xy)\n"
+#define BLADE " exp2(r[0].w) rsx_tex[2].Sample abs((r[2]).xzxz)\n"
+    { static char t[65536], was[4096];
+      static const struct { const char* text; int want, got; const char* call; } g[] = {
+        { HEAD "float4 main(PSInput input) : SV_TARGET {\n" TURF "    float4 _o = h[0];\n}\n", RSX_GRASS_TURF, RSX_GRASS_TURF, "float4 _o = grass_turf(input, h[0], h[1].xyz);" },
+        { HEAD "PSOutput main(PSInput input) {\n" TURF "    float4 _o0 = h[0];\n}\n", RSX_GRASS_ON, RSX_GRASS_TURF, "float4 _o0 = grass_turf(input, h[0], h[1].xyz);" },
+        { HEAD "PSOutput main(PSInput input) {\n" BLADE "    float4 _o0 = h[0];\n}\n", RSX_GRASS_ON, RSX_GRASS_ON, "float4 _o0 = grass_blade(input);" },
+        { HEAD "PSOutput main(PSInput input) {\n" BLADE "    float4 _o0 = h[0];\n}\n", RSX_GRASS_TURF, 0, NULL },        /* the turf only */
+        { HEAD "PSOutput main(PSInput input) {\n    float4 _o0 = h[0];\n}\n", RSX_GRASS_ON, 0, NULL },                    /* another program */
+        { HEAD "PSOutput main(PSInput input) {\n" BLADE "    float4 _o0 = r[0];\n}\n", RSX_GRASS_ON, -1, NULL },
+        { "PSOutput main(PSInput input) {\n" BLADE "    float4 _o0 = h[0];\n}\n", RSX_GRASS_ON, -1, NULL },               /* no constants */
+        { HEAD "PSOutput main(PSInput input) {\n" TURF TURF "    float4 _o0 = h[0];\n}\n", RSX_GRASS_ON, -1, NULL } };
+      for (size_t i = 0; i < sizeof g / sizeof g[0]; i++) {
+        strcpy(t, g[i].text); strcpy(was, t);
+        CHECK(rsx_grass_apply(t, sizeof t, g[i].want) == g[i].got);
+        if (g[i].call) CHECK(strstr(t, g[i].call) && strstr(t, g[i].got == RSX_GRASS_ON ? "grass_blade(PSInput i)" : "grass_turf(PSInput i") < strstr(t, "main(PSInput input)") && !strcmp(t + strlen(t) - 2, "}\n"));
+        else CHECK(!strcmp(t, was));
+      }
+      strcpy(t, g[2].text); CHECK(rsx_grass_apply(t, strlen(t) + 400, RSX_GRASS_ON) == -1 && !strcmp(t, g[2].text)); }     /* no room */
 
     unsigned x, y, w, h;
     rsx_enhance_fit(1920, 1080, 1280, 720, &x, &y, &w, &h); CHECK(x == 0 && y == 0 && w == 1920 && h == 1080);
