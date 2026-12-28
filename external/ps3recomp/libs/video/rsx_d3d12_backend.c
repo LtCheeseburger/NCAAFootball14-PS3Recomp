@@ -11178,7 +11178,11 @@ static void d3d12_bind_texture(void* ud, u32 unit, const rsx_texture_state* tex)
      * left the previous draw's texture bound, and shaders that read the unit
      * (the LED ribbon's glow term) sampled that instead: a bright yellow band.
      * Unset, the unit gets the null SRV and samples zero, as in RPCS3. */
-    if (unit < 16 && (width == 0 || height == 0 || offset == 0xFFFFFFFFu)) {
+    /* The same for a unit that is switched off (bit 31 of TEXTURE_CONTROL0). NCAA 14
+     * lays a sheet over the whole field whose program reads unit 0 while it is off:
+     * black, so the sheet does not show. The texture of the draw before it painted
+     * the field blue, or with colored rings. */
+    if (unit < 16 && (width == 0 || height == 0 || offset == 0xFFFFFFFFu || !(tex->control0 & 0x80000000u))) {
         s_d3d.cur_texs[unit].set = 0;
         return;
     }
