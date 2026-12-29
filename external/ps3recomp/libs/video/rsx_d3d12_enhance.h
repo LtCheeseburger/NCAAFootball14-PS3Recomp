@@ -133,7 +133,7 @@ static ID3D12Resource* gx_tex(ID3D12GraphicsCommandList* cl, int i, u32 w, u32 h
         s_gxt[i].res = gx_texture(w, h, fmt, st, NULL);
         if (!s_gxt[i].res) return NULL;
         s_gxt[i].w = w; s_gxt[i].h = h; s_gxt[i].fmt = fmt; s_gxt[i].st = st;
-        s_d3d.device->lpVtbl->CreateRenderTargetView(s_d3d.device, s_gxt[i].res, NULL, gx_rtv(MAX_OFF_RTS + (u32)i));
+        rec_sync(); s_d3d.device->lpVtbl->CreateRenderTargetView(s_d3d.device, s_gxt[i].res, NULL, gx_rtv(MAX_OFF_RTS + (u32)i));
     }
     gx_barrier(cl, s_gxt[i].res, s_gxt[i].st, st);
     s_gxt[i].st = st;
@@ -337,7 +337,7 @@ static ID3D12Resource* rt_low(int slot)
     r->low = gx_texture(r->w, r->h, (DXGI_FORMAT)r->dxgi, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, NULL);
     if (!r->low) return r->res;
     r->low_st = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE; r->low_seq = 0;
-    s_d3d.device->lpVtbl->CreateRenderTargetView(s_d3d.device, r->low, NULL, gx_rtv((u32)slot));
+    rec_sync(); s_d3d.device->lpVtbl->CreateRenderTargetView(s_d3d.device, r->low, NULL, gx_rtv((u32)slot));
     return r->low;
 }
 static void rt_low_to(ID3D12GraphicsCommandList* cl, OffRT* r, D3D12_RESOURCE_STATES to)
@@ -956,7 +956,7 @@ static int gx_out_buffers(void)
     }
     for (u32 i = 0; i < FRAME_COUNT; i++) {
         if (FAILED(s_d3d.swap_chain->lpVtbl->GetBuffer(s_d3d.swap_chain, i, &IID_ID3D12Resource, (void**)&s_out.bb[i]))) return 0;
-        s_d3d.device->lpVtbl->CreateRenderTargetView(s_d3d.device, s_out.bb[i], NULL, gx_rtv(MAX_OFF_RTS + GX_TEXES + i));
+        rec_sync(); s_d3d.device->lpVtbl->CreateRenderTargetView(s_d3d.device, s_out.bb[i], NULL, gx_rtv(MAX_OFF_RTS + GX_TEXES + i));
     }
     return 1;
 }
