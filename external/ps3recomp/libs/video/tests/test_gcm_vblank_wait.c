@@ -35,6 +35,9 @@ void ppu_resv_break_store(uint64_t ea) { (void)ea; }
 void ps3_ww_report_inline(uint32_t a, uint64_t v, int w) { (void)a; (void)v; (void)w; }
 int spu_coh_is_reserved(uint32_t a) { (void)a; return 0; }
 void spu_coh_notify_write(uint32_t a) { (void)a; }
+/* cellGcm_rest watches the title's writes; no test here rests. */
+void spu_coh_watch_add(spu_coh_watch* w, uint32_t ea, void (*f)(void*), void* u) { (void)w; (void)ea; (void)f; (void)u; }
+void spu_coh_watch_remove_unmark(spu_coh_watch* w, int m) { (void)w; (void)m; }
 void spu_lockline_lock(void) {}
 void spu_lockline_unlock(void) {}
 ps3_guest_caller_fn g_ps3_guest_caller;

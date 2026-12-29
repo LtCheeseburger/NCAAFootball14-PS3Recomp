@@ -214,6 +214,15 @@ void spu_coh_watch_remove(spu_coh_watch* watch)
     }
 }
 
+/* The same for a line that was watched only once and is no SPU's: takes the mark away again, so that stores to it are plain
+ * ones. was_marked is what spu_coh_is_reserved said before the watch was added; a line that was marked then stays marked. */
+void spu_coh_watch_remove_unmark(spu_coh_watch* watch, int was_marked)
+{
+    const uint32_t line = watch->line >> SPU_COH_LINE_SHIFT;
+    spu_coh_watch_remove(watch);
+    if (!was_marked) s_coh_bitmap[line >> 3] &= (unsigned char)~(1u << (line & 7));
+}
+
 static void spu_coh_wake_watches(uint32_t line)
 {
     for (spu_coh_watch* w = s_coh_watches; w; w = w->next)

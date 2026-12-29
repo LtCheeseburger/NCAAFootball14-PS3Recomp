@@ -105,6 +105,11 @@ u32 cellGcm_flip_request_count(void)
 {
     return s_flip_request_count;
 }
+/* The title's own time of each picture, in ns, for a host that knows it: given while the picture is built
+ * (cellGcm_frame_time), kept with the flip that ends it, and read when the drain has executed that flip. 0 = unknown. */
+static volatile u64 s_frame_time_now, s_frame_time_of[64], s_frame_time_shown;
+void cellGcm_frame_time(u64 ns) { s_frame_time_now = ns; }
+u64  cellGcm_flip_frame_time(void) { return s_frame_time_shown; }
 static u32  s_debug_level = CELL_GCM_DEBUG_LEVEL0;
 
 /* Display buffers */
@@ -174,7 +179,7 @@ static int gcm_flip_at_queue(u32 io, u32 buffer)
     s_flip_at[t % GCM_FLIP_AT_N].buffer = buffer;
     s_flip_at[t % GCM_FLIP_AT_N].ms = ps3_ms_now();
     atomic_thread_fence(memory_order_release);
-    s_fifo_flips_queued++;
+    s_frame_time_of[s_fifo_flips_queued & 63u] = s_frame_time_now; s_fifo_flips_queued++;
     s_flip_at_tail = t + 1u;
     static int n = 0;
     if (PS3_LOG_FIRST(n, 4))
@@ -1095,7 +1100,8 @@ void ppu_gcm_pump(void)
 
 /* Back-compat: the old direct entry points now just mark a tick pending (so any
  * caller other than the ticker still works) -- delivery stays on the main thread. */
-void cellGcmTickVBlank(void) { s_vblank_count++; GCM_VBLANK_ADD(); GCM_PENDING_SET(1); }
+void cellGcm_rest_wake(void);
+void cellGcmTickVBlank(void) { s_vblank_count++; GCM_VBLANK_ADD(); GCM_PENDING_SET(1); cellGcm_rest_wake(); }
 /* Only deliver a flip completion when a flip is actually outstanding.
  *
  * Ticking unconditionally at 60 Hz fires the guest's flip handler even when
@@ -1168,6 +1174,9 @@ unsigned long long ps3_ms_now(void)
 
 static u32 s_sema_offset = 0;   /* NV406E semaphore offset (label window) */
 static int s_sema_blocked_pass = 0;   /* this drain stopped on a semaphore acquire */
+/* What the last drain pass stopped at, for cellGcm_rest. */
+enum { REST_CAUGHT_UP, REST_BUSY, REST_LABEL, REST_FLIP, REST_PARK };
+static int s_rest_why; static u32 s_rest_ea, s_rest_word;
 static unsigned long long s_acq_t0;   /* GCM_SEMA_ACQUIRE: ms when the current wait began, 0 = none */
 static s64 s_acq_ns0, s_acq_ns;       /* the same in ns, and the total since the last take */
 static void gcm_acquire_done(void)
@@ -2410,6 +2419,86 @@ int cellGcm_fifo_kick_pending(void)
     const u32 ea = gcm_io2ea(s_fifo_getoff);
     return ea && vm_read32(ea) != s_kick_park_w;
 }
+/* The drain thread's rest. Between passes it used to poll: a core at full load, at a high priority, for the two thirds of
+ * a frame in which the title or its frame limit decides when the next command comes. On a processor with four cores that
+ * core is what the title's own threads lack.
+ *
+ * What ends each wait is known: a write to `put`, to the label an ACQUIRE waits for, or to the park word, or a vblank. The
+ * coherence layer reports writes to a watched line (spu_coherency.h), and the vblank tick calls cellGcm_rest_wake. After
+ * spin_us of looking the thread sleeps until one of them comes, for max_ms at most: nothing depends on a wake-up arriving.
+ * Returns 1 if it slept. Drain thread only. GCM_REST_LOG=1: every 10 s, how often and how long for each reason. */
+void spu_coh_watch_remove_unmark(spu_coh_watch* watch, int was_marked);
+static volatile LONG s_rest_asleep;
+static void rest_wake(void* unused)
+{
+    (void)unused;
+    if (s_rest_asleep && InterlockedExchange(&s_rest_asleep, 0)) SetEvent(cellGcm_fifo_kick_event());
+}
+void cellGcm_rest_wake(void) { rest_wake(NULL); }
+static int rest_over(void)
+{
+    const u32 put = vm_read32(GCM_CONTROL_GUEST_ADDR);
+    switch (s_rest_why) {
+    case REST_CAUGHT_UP: return put != s_fifo_getoff || gcm_flip_at_due(s_fifo_getoff, put);
+    case REST_LABEL:     return vm_read32(s_rest_ea) == s_rest_word;
+    case REST_FLIP:      return s_vblank_count != s_flip_vsync_at;
+    case REST_PARK:      return !s_rest_ea || vm_read32(s_rest_ea) != s_rest_word;
+    default:             return 1;
+    }
+}
+int cellGcm_rest(unsigned spin_us, unsigned max_ms)
+{
+    if (rest_over()) return 0;
+    static LONGLONG f; LARGE_INTEGER t0, t;
+    if (!f) { QueryPerformanceFrequency(&t0); f = t0.QuadPart; }
+    QueryPerformanceCounter(&t0);
+    const LONGLONG spin = f * spin_us / 1000000;
+    for (unsigned k = 1;; k++) {
+        if (rest_over()) return 0;
+        for (int i = 0; i < 8; i++) _mm_pause();
+        if (k % 16 == 0) { QueryPerformanceCounter(&t); if (t.QuadPart - t0.QuadPart >= spin) break; }
+    }
+    /* `put` and the labels stay watched. They are few, and the drain itself writes to these lines all the time. */
+    static spu_coh_watch control, label[4], park; static int labels; int marked = 0, parked = 0;
+    if (!control.wake || (s_rest_why == REST_LABEL && labels < 4)) {
+        int known = s_rest_why != REST_LABEL;
+        for (int i = 0; i < labels; i++) known |= label[i].line == (s_rest_ea & ~127u);
+        if (!control.wake || !known) {
+            spu_lockline_lock();
+            if (!control.wake) spu_coh_watch_add(&control, GCM_CONTROL_GUEST_ADDR, rest_wake, NULL);
+            if (!known) spu_coh_watch_add(&label[labels++], s_rest_ea, rest_wake, NULL);
+            spu_lockline_unlock();
+        }
+    }
+    /* A park is a word of the command ring, and every store to a marked line takes the lock: unmark it afterwards. */
+    if (s_rest_why == REST_PARK) {
+        parked = 1; spu_lockline_lock();
+        marked = spu_coh_is_reserved(s_rest_ea);
+        spu_coh_watch_add(&park, s_rest_ea, rest_wake, NULL);
+        spu_lockline_unlock();
+    }
+    HANDLE ev = (HANDLE)cellGcm_fifo_kick_event();
+    InterlockedExchange(&s_rest_asleep, 1);                /* before the last look: a writer writes, then reads this */
+    const int over = rest_over();
+    const DWORD r = over ? WAIT_OBJECT_0 : WaitForSingleObject(ev, max_ms);
+    InterlockedExchange(&s_rest_asleep, 0);
+    if (parked) { spu_lockline_lock(); spu_coh_watch_remove_unmark(&park, marked); spu_lockline_unlock(); }
+    { static int log = -1; if (log < 0) { const char* e = getenv("GCM_REST_LOG"); log = e && *e == '1'; }
+      if (log) {
+          static struct { unsigned n, late, end; double ms; } st[5]; static LONGLONG due;
+          QueryPerformanceCounter(&t);
+          st[s_rest_why].n++; st[s_rest_why].ms += (double)(t.QuadPart - t0.QuadPart) * 1e3 / (double)f;
+          if (r == WAIT_TIMEOUT) { st[s_rest_why].end++; st[s_rest_why].late += (unsigned)rest_over(); }     /* a write nobody reported */
+          if (t.QuadPart > due) {
+              static const char* const name[5] = { "caught up", "busy", "label", "flip", "park" };
+              if (due) for (int i = 0; i < 5; i++) if (st[i].n)
+                  fprintf(stderr, "[rest] %s: %u rests, %.0f ms, %u ended by the limit, %u of them late%c", name[i], st[i].n, st[i].ms, st[i].end, st[i].late, 10);
+              memset(st, 0, sizeof st); due = t.QuadPart + 10 * f;
+          }
+      } }
+    return !over;
+}
+
 void cellGcm_rsx_process_fifo(void)
 {
     wprof_note_walker();
@@ -2816,6 +2905,7 @@ static void gcm_rsx_process_fifo_unlocked(void)
             s_flip_at_head++;
             s_flip_pending = 1;
             s_flip_request_count++;
+            s_frame_time_shown = s_frame_time_of[s_fifo_flips_reached & 63u];
             if (s_fifo_flips_reached != s_fifo_flips_queued) s_fifo_flips_reached++;
             if (gcm_fifo_backlog(put, s_fifo_getoff) < GCM_FIFO_CATCHUP_BYTES) { why = "flip"; break; }
             continue;
@@ -2996,6 +3086,7 @@ static void gcm_rsx_process_fifo_unlocked(void)
                 gcm_set_current_display_buffer(w & 7u);
                 s_flip_pending = 1;
                 s_flip_request_count++;
+                s_frame_time_shown = s_frame_time_of[s_fifo_flips_reached & 63u];
                 /* Not past `queued`: a resync may already have written off
                  * this flip. */
                 if (s_fifo_flips_reached != s_fifo_flips_queued) s_fifo_flips_reached++;
@@ -3246,7 +3337,7 @@ static void gcm_rsx_process_fifo_unlocked(void)
                 }
                 if (!blk_ms || now - s_acq_t0 < blk_ms) {
                     if (PS3_FT_ON() && !s_ft_sema_t0) s_ft_sema_t0 = ps3_ft_now();
-                    sem_blocked = 1; break;
+                    sem_blocked = 1; s_rest_ea = la; s_rest_word = v; break;
                 }
                 { static int tn; if (PS3_LOG_FIRST(tn, 12))
                     fprintf(stderr, "[SEMA] acquire off=0x%X == 0x%08X gave up after %u ms (label 0x%08X)\n",
@@ -3547,6 +3638,9 @@ static void gcm_rsx_process_fifo_unlocked(void)
      * for good that way in about one New Marais run in five ("stuck-get" at a
      * self-jump with no "jump-park" before it). */
     { static u32 last = 0xFFFFFFFFu; static int stuck = 0;
+      s_rest_why = s_sema_blocked_pass ? REST_LABEL : s_flip_hold_pass ? REST_FLIP : s_park_pass ? REST_PARK :
+                   s_report_hold_pass || s_fifo_getoff != put ? REST_BUSY : REST_CAUGHT_UP;
+      if (s_rest_why == REST_PARK) { s_rest_ea = gcm_io2ea(s_fifo_getoff); s_rest_word = s_kick_park_w; }
       if (s_sema_blocked_pass || s_park_pass || s_report_hold_pass || s_flip_hold_pass) {
           stuck = 0; last = s_fifo_getoff;
           s_sema_blocked_pass = 0; s_park_pass = 0; s_report_hold_pass = 0; s_flip_hold_pass = 0; }
@@ -4062,7 +4156,7 @@ static int gcm_flip_into_fifo(u32 ctx, u32 bufferId)
     const u32 end = vm_read32(ctx + 4), cur = vm_read32(ctx + 8);
     if (gcm_ea2io(cur) == 0xFFFFFFFFu) return 0;
     vm_write32(cur, GCM_FLIP_MARKER | bufferId);
-    s_fifo_flips_queued++;
+    s_frame_time_of[s_fifo_flips_queued & 63u] = s_frame_time_now; s_fifo_flips_queued++;
     /* Wrap here, on the guest thread, once the ring is nearly used -- what the
      * SDK's buffer-full callback does. Otherwise the drain thread recycles it
      * (see "recycled the title's own ring"), rewriting ctx->current and put

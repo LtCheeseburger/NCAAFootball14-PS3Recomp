@@ -347,7 +347,9 @@ static void rt_low_to(ID3D12GraphicsCommandList* cl, OffRT* r, D3D12_RESOURCE_ST
 static void rt_low_refresh(ID3D12GraphicsCommandList* cl, int slot)
 {
     OffRT* r = &s_d3d.off_rt[slot];
-    if (r->s4 == 4u || !rt_low(slot) || !r->low || r->low_seq == s_rt_wseq[slot]) return;
+    if (r->s4 == 4u || !rt_low(slot) || !r->low) return;
+    if (cl == s_d3d.cmd_list) BT_USE(BT_LOW + slot, r->low_seq == s_rt_wseq[slot] ? BT_OLD : BT_WHOLE);
+    if (r->low_seq == s_rt_wseq[slot]) return;
     const D3D12_RESOURCE_STATES was = r->st;
     gx_barrier(cl, r->res, was, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
     rt_low_to(cl, r, D3D12_RESOURCE_STATE_RENDER_TARGET);
@@ -921,7 +923,7 @@ static int gx_hdr_display(void)
 }
 
 /* The finished picture goes through a pass of ours on its way to the window. */
-static int gx_out_wanted(void) { return s_gfx.s4 != 4u || s_gfx.out_w || s_gfx.fsr || s_gfx.hdr || rsx_enhance_grades(&s_gfx); }
+static int gx_out_wanted(void) { return s_bt_on || s_gfx.s4 != 4u || s_gfx.out_w || s_gfx.fsr || s_gfx.hdr || rsx_enhance_grades(&s_gfx); }
 
 static const char* gx_no_settings(const char* name) { (void)name; return NULL; }
 
@@ -954,8 +956,10 @@ static int gx_out_buffers(void)
         const HRESULT hr = s_d3d.swap_chain->lpVtbl->SetColorSpace1(s_d3d.swap_chain, cs);
         if (FAILED(hr)) fprintf(stderr, "[ENHANCE] HDR: colour space %d refused (0x%08lX)\n", (int)cs, (unsigned long)hr);
     }
+    if (s_bt_on && !bt_buffers()) return 0;
     for (u32 i = 0; i < FRAME_COUNT; i++) {
-        if (FAILED(s_d3d.swap_chain->lpVtbl->GetBuffer(s_d3d.swap_chain, i, &IID_ID3D12Resource, (void**)&s_out.bb[i]))) return 0;
+        if (s_bt_on) { if (!(s_out.bb[i] = gx_texture(s_out.w, s_out.h, gx_out_format(), D3D12_RESOURCE_STATE_PRESENT, NULL))) return 0; }     /* copied into the swap chain by another thread */
+        else if (FAILED(s_d3d.swap_chain->lpVtbl->GetBuffer(s_d3d.swap_chain, i, &IID_ID3D12Resource, (void**)&s_out.bb[i]))) return 0;
         rec_sync(); s_d3d.device->lpVtbl->CreateRenderTargetView(s_d3d.device, s_out.bb[i], NULL, gx_rtv(MAX_OFF_RTS + GX_TEXES + i));
     }
     return 1;
@@ -979,10 +983,10 @@ static void gx_out_resize(void)
     const int hdr = s_gfx.hdr && gx_hdr_display();
     const u32 w = !s_gfx.out_w && want >> 16 ? want >> 16 : s_out.w, h = !s_gfx.out_w && (want & 0xFFFFu) ? want & 0xFFFFu : s_out.h;
     if (w == s_out.w && h == s_out.h && hdr == s_out.hdr) return;
-    wait_for_gpu();
+    wait_for_gpu(); bt_chain(1);
     for (u32 i = 0; i < FRAME_COUNT; i++) if (s_out.bb[i]) { s_out.bb[i]->lpVtbl->Release(s_out.bb[i]); s_out.bb[i] = NULL; }
     const int before = s_out.hdr; s_out.hdr = hdr;
-    const HRESULT hr = s_d3d.swap_chain->lpVtbl->ResizeBuffers(s_d3d.swap_chain, FRAME_COUNT, w, h, gx_out_format(), s_out.flags);
+    const HRESULT hr = s_d3d.swap_chain->lpVtbl->ResizeBuffers(s_d3d.swap_chain, s_bt_on ? BT_BUFFERS : FRAME_COUNT, w, h, gx_out_format(), s_out.flags);
     if (SUCCEEDED(hr)) { s_out.w = w; s_out.h = h; }
     else {
         s_out.hdr = before;
@@ -990,6 +994,7 @@ static void gx_out_resize(void)
     }
     s_fx.gain = s_fx.extra = s_post.hud = 0;
     if (!gx_out_buffers()) device_lost_check("ResizeBuffers");
+    bt_chain(0);
 }
 
 /* The display target must be readable by a pixel shader. The buffer is left ready to be shown. With `save`, returns a
