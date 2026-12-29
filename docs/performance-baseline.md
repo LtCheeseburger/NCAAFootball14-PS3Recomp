@@ -307,3 +307,29 @@ program had started. The run after it did not. The cause is not proven; older ve
 The built-in graphics chip, about as slow as they come, played ten minutes without a crash: plays 54 FPS, cutscenes 30.
 
 **Estimate for the tester's PC:** with the same savings, 26 to 27 ms per frame in plays instead of 44, so more than 30 FPS. Not measured.
+
+## The speed package, stage 1, 2026-12-28
+
+Patches 0093 to 0096 and the 1 ms sleep of LoopRender (docs/upstream.md), against the build before them (commit 8f5f9e0), Ryzen 9 9900X and RTX 4070, 720p.
+Computer against computer, 165 s from the start, old and new in turns, three pairs in each mode. FPS, the median of three matches; in brackets the change of each pair.
+
+| | Before | Stage 1 | Each pair |
+|---|--:|--:|---|
+| Normal: plays | 60.0 | 59.9 | (-0.1%, -0.2%, -0.1%) |
+| Normal: cutscenes | 29.9 | 30.0 | (-0.1%, +0.2%, +0.1%) |
+| Normal: cores busy | 2.24 | 2.13 | (-5%, -6%, -2%) |
+| Frame limit raised: match | 95.3 | 111.6 | (+13%, +23%, +16%) |
+| Frame limit raised: the show before the kick-off | 86.9 | 106.2 | (+14%, +19%, +24%) |
+| Frame limit raised: cores busy | 3.19 | 3.43 | (+8%, +9%, +8%) |
+| Four slowed cores: plays | 53.1 | 56.3 | (+6%, +5%, +8%) |
+| Four slowed cores: cutscenes | 30.0 | 29.8 | (-0.9%, -0.5%, +0.2%) |
+| Four slowed cores: cores busy | 2.70 | 2.57 | (-4%, -5%, -3%) |
+
+- The slowest 1% of the plays in normal mode reads worse in every pair (50.8 to 45.5 FPS). It is one picture per match: the first of a new play, about 2,000 draws,
+  43 to 64 ms in the old build and 45 to 62 ms in the new one. The split into plays and cutscenes counted it as a play in two new matches and as a cutscene in the old ones.
+  Median, 95th and 99th percentile of the plays are the same to 0.2 ms.
+- Four recorded frames: 40 of 40 pictures identical, about 7 to 10 ms a frame, the same in both builds. The recorder does not run the game, so it shows none of the gain.
+- No crash or freeze in 12 starts of the new build, nine of them the matches above. `test_spu_idle.c`, which had failed once beside two builds, passed five times on the quiet PC.
+- Left out and played again: matches that never reached the field. The files lay on a USB hard disk, a start or a loading screen took up to 80 s, and the buttons, pressed at
+  fixed times, missed. Both builds had them. Later pairs ran from an internal drive.
+- One PC only. "Slowed cores" is this PC held to four cores with other work on them, not a real four-core PC.

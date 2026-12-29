@@ -544,4 +544,6 @@ a malformed one, a page not seen before, a stalled list on the tag or a PUT to a
 code; before, 64 slots were read for each. `SPU_DMA_FAST=0` turns the path off. `SPU_MFC_LOOKUP_CACHE` is now on unless `0` (`run_game.bat` set it already).
 Test: `tools/test_spu_copy.py` sends 300,000 random transfers through both paths and compares memory, local store, tags, lost reservations and the list of loaded code.
 
+Measured on December 28 (docs/performance-baseline.md): 13 to 23% more pictures with the frame limit raised, 5 to 8% on four slowed cores, 2 to 6% less processor use at 60 FPS.
+
 Upstream candidate: yes, all four.
