@@ -1,5 +1,5 @@
 """The release package's safety check, and the build script's bookkeeping. Needs no game files."""
-import os, subprocess, sys, tempfile
+import os, re, subprocess, sys, tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -48,6 +48,13 @@ def main():
     assert b.has_avx2(clang) in (True, False)
     assert [b.default_jobs(c, (0, f)) for c, f in ((24, 14), (12, 26), (8, 4), (4, 1))] == [13, 12, 2, 1]
     assert b.default_jobs() >= 1 and len(s.recipe()) == 16 and s.recipe() == s.recipe()
+    # A script of the package that imports another one of ours finds it there.
+    ours = {f[:-3] for f in os.listdir(HERE) if f.endswith('.py')}
+    for f in m.SCRIPTS:
+        for l in open(os.path.join(HERE, f)) if f.endswith('.py') else ():
+            g = re.match(r'\s*(?:import|from)\s+([\w, ]+)', l)
+            for n in re.findall(r'\w+', g[1].split(' import ')[0]) if g else ():
+                assert n not in ours or n + '.py' in m.SCRIPTS, '%s imports %s.py, which the package leaves out' % (f, n)
     # The two lists name what they should: every import of the library is an export of the program.
     names = [l.strip() for l in open(os.path.join(b.DLL, 'host.def')) if l.startswith('    ')]
     assert 'spu_indirect_branch' in names and 'ps3_indirect_call' in names and len(names) == len(set(names))

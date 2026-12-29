@@ -32,7 +32,7 @@ def recipe():
     h = hashlib.sha256()
     tk = os.path.join(ROOT, 'external', 'ps3recomp')
     groups = [(HERE, ('lift_all.py', 'extract_spu_modules.py', 'lift_spu_modules.py', 'lift_spu_elf_segments.py',
-                      'ppu_hotfix.py', 'spu_hotfix.py', 'build_game_dll.py')),
+                      'ppu_hotfix.py', 'native_vmx.py', 'spu_hotfix.py', 'build_game_dll.py')),
               (os.path.join(tk, 'tools'), None), (os.path.join(tk, 'runtime', 'spu'), None),
               (os.path.join(tk, 'runtime', 'ppu'), None),
               (os.path.join(ROOT, 'game', 'dll'), None), (os.path.join(ROOT, 'game', 'dll', 'include'), None)]
