@@ -4350,7 +4350,7 @@ s32 cellGcmAddressToOffset(u32 address, u32* offset)
      * gets its VRAM vertex/texture/FP reads resolved into the empty command
      * buffer. */
     if (address >= s_config.localAddress &&
-        address < s_config.localAddress + s_config.localSize) {
+        address < s_config.localAddress + 0x10000000u) {   /* past localSize: the pixel program ring of ppu_loader.cpp */
         u32 loff = address - s_config.localAddress;
         /* Written only when it changes: this runs for every local address a
          * title converts (God of War HD: tens of thousands a second), and a
