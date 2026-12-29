@@ -517,3 +517,31 @@ wake-up. The coherence layer reports these writes. `spu_coh_watch_remove_unmark`
 store to a marked line takes a lock. `GCM_REST_LOG=1` counts how often and how long it slept.
 
 Upstream candidate: the sleeping thread, yes. The pictures in between once another title has given its own `bt_moves`.
+
+## Less traffic between threads: reservations, indirect calls, SPU copies (patches 0093 to 0096)
+
+From another contributor's speed package (their numbers 0082, 0083, 0092 and 0114), without the hook that belongs to their measuring tool.
+
+**A reservation on its own cache line (0093).** Every `stwcx.` read the `reserve_addr` of every thread, which lay beside `cr`, `lr` and `ctr`: each commit took the
+line with a thread's busiest registers away from it. 64 bytes on both sides keep the fields apart.
+
+**Reservation versions (0094).** A commit no longer visits every thread. 4,096 slots, one cache line each, hold a lock and a version for the 128-byte lines that fall on
+them. `lwarx`/`ldarx` note the version before they load the value, and a commit or an SPU's store raises it, so an older reservation fails. Two lines on one slot cost a
+repeat, never a wrong result. A reservation now covers the whole line, as on the console; before, it was the one word.
+`NCAA_RESV_SCAN=1` also does the old scan.
+
+- Both sides need it: the program (`ppu_context.h`) and `game.dll` (`ppu_recomp.h`) share the layout of `ppu_context`, so `NCAA_GAME_ABI` is 3 and an older `game.dll` is refused.
+- The lifter writes the new text. `reservation_versions` in `tools/ppu_hotfix.py` brings a tree that was lifted before to the same (6,478 places) and stops if one is left:
+  a reservation without a version would fail for good.
+- Test: `tools/test_reservation.py`, eight threads on the real loader: counters, a stack whose nodes come back, and each way to lose a reservation. With a plain
+  compare-and-swap (`PPU_RESV_OFF=1`) it fails, as it should.
+
+**A short path for indirect calls (0095).** `ps3_indirect_call` asked some twenty diagnostic switches on every call. With none of them set, a call to a known function does the
+lookup and the bookkeeping, nothing else. A NULL or unknown target, an explicit target and the recursion cap take the full path. `PPU_ICALL_FAST=0` turns it off.
+
+**A short path for plain SPU copies (0096).** A GET or PUT that needs nothing special skips the diagnostics of `mfc_submit` and `mfc_do_transfer`. A repeat of the last transfer,
+a malformed one, a page not seen before, a stalled list on the tag or a PUT to a reserved line take the full path. A map of 1 KB blocks tells whether a copy lands on loaded
+code; before, 64 slots were read for each. `SPU_DMA_FAST=0` turns the path off. `SPU_MFC_LOOKUP_CACHE` is now on unless `0` (`run_game.bat` set it already).
+Test: `tools/test_spu_copy.py` sends 300,000 random transfers through both paths and compares memory, local store, tags, lost reservations and the list of loaded code.
+
+Upstream candidate: yes, all four.

@@ -21,6 +21,7 @@ extern uint32_t ppu_vm_size, ppu_hle_inject_base;
 extern int vm_inline_ok, vm_inline_st_ok, g_vec_watch;
 extern volatile int g_spu_direct;
 extern const unsigned char* g_spu_coh_bits;
+extern "C" volatile uint64_t* g_resv_ver;   /* ppu_loader.cpp (patch 0094) */
 extern __declspec(thread) void (*g_trampoline_fn)(void*);
 extern __declspec(thread) void (*g_spu_trampoline_fn)(spu_context*);
 extern unsigned long _tls_index;
@@ -152,6 +153,7 @@ extern "C" int ncaa_game_load(void)
     h.spu_direct      = g_spu_direct;
     h.ppu_tramp_off   = (uint32_t)((char*)&g_trampoline_fn - tls);
     h.spu_tramp_off   = (uint32_t)((char*)&g_spu_trampoline_fn - tls);
+    h.resv_ver        = g_resv_ver;
 
     uint64_t count = 0;
     const ncaa_func_entry* table = start ? start(&h, &count) : NULL;

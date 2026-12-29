@@ -14,6 +14,7 @@ int vm_inline_ok, vm_inline_st_ok, g_vec_watch;
 int g_spu_ls_watch_n;
 volatile int g_spu_direct;
 uint32_t ncaa_ppu_tramp_off, ncaa_spu_tramp_off;
+volatile uint64_t* g_resv_ver;   /* lifted lwarx/ldarx read the reservation versions here (patch 0094) */
 
 /* These belong to diagnostics that change them while the game runs
  * (PS3_NULL_SWEEP, SPU_ATOM_EA) or to entry points this game never registers.
@@ -55,6 +56,7 @@ __declspec(dllexport) const ncaa_func_entry* game_start(const ncaa_game_host* h,
     g_spu_direct        = h->spu_direct;
     ncaa_ppu_tramp_off  = h->ppu_tramp_off;
     ncaa_spu_tramp_off  = h->spu_tramp_off;
+    g_resv_ver          = h->resv_ver;
     /* volatile: the linker puts the entries of other files between the two */
     for (const ncaa_ctor* volatile p = &s_ctor_first; p < &s_ctor_last; p++)
         if (*p) (*p)();

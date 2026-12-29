@@ -195,8 +195,21 @@ extern "C" unsigned ppu_boot_frames_presented(void)
     return (unsigned)g_frames_presented;
 }
 
+/* While byte 0x01C851C4 is set, the idle function of LoopRender (func_01461668, its only reader) sleeps 1 ms a frame, a
+ * yield for the console's two hardware threads. With it clear the function calls ncaa_loop_rest (game/frame_timer.c),
+ * which sleeps only until the next frame is due. func_001665E8 and func_00166608 set the byte again, so it is cleared
+ * with every picture. NCAA_KEEP_YIELD=1 keeps the game's sleep. */
+static void clear_render_yield(void)
+{
+    static int on = -1;
+    if (on < 0) { const char* e = getenv("NCAA_KEEP_YIELD"); on = !(e && e[0] == '1'); }
+    extern uint8_t* vm_base;
+    if (on && vm_base && vm_base[0x01C851C4u]) vm_base[0x01C851C4u] = 0;
+}
+
 static void present_guest_frame(void)
 {
+    clear_render_yield();
     rsx_backend_present();
     /* This thread increments and guest threads read, so interlocked rather
      * than a volatile ++, which on arm64 is neither atomic nor a fence. */

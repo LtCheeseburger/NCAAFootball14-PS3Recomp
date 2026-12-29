@@ -25,6 +25,9 @@ applied here, by function, with the reason, and re-applied after every lift.
    game's main threads): even steps for LoopRender, and sleep instead of polling for
    LoopSimulation. See game/frame_timer.c. NCAA_EVEN_STEPS=0 and NCAA_LOOP_REST=0
    restore the game's own way.
+6. every lwarx and ldarx: note the version of the reserved line, and ppu_context gets room around its reservation. The
+   lifter does both since patches 0093 and 0094; this brings a tree that was lifted before to the same text. See
+   reservation_versions below. The program and game.dll must both have it (NCAA_GAME_ABI 3).
 """
 import glob, os, re, sys
 
@@ -305,4 +308,47 @@ for path in sorted(glob.glob(os.path.join(GEN, 'ppu_recomp_*.cpp'))):
 missing = [f for f, _ in FIXES if f not in done] + ([] if slot_waits_done else [f for f, _ in SLOT_WAITS]) + ([] if faces_done else [f for f, _ in FACE_FIXES])
 if missing:
     raise SystemExit('hotfix targets not found: ' + ', '.join(missing))
+
+# Reservation versions (patches 0093, 0094). A store-conditional succeeds only when the version noted here is still the
+# line's, so a reservation taken without one would fail for good: stop if any site is left. The header is written last;
+# with the field in it, every source has been done and none is read again.
+RESV_FIELDS = [('    uint64_t reserve_addr;  /* lwarx/stwcx. reservation address */\n',
+                '    char     resv_pad0[64]; /* patch 0093: other threads\' store-conditionals never touch this thread\'s registers */\n'
+                '    uint64_t reserve_addr;  /* lwarx/stwcx. reservation address */\n'),
+               ('    int      reserve_valid; /* lwarx/stwcx. reservation flag    */\n',
+                '    int      reserve_valid; /* lwarx/stwcx. reservation flag    */\n'
+                '    uint64_t reserve_ver;   /* patch 0094: reservation version at lwarx */\n'
+                '    char     resv_pad1[64];\n'),
+               ('extern uint32_t ppu_hle_inject_base;\n',
+                'extern uint32_t ppu_hle_inject_base;\n'
+                '/* patch 0094: one version per hashed 128-byte line, 64 bytes apart. lwarx/ldarx note it BEFORE they load the value. */\n'
+                'extern volatile uint64_t* g_resv_ver;\n'
+                'static inline uint64_t ppu_resv_ver(uint64_t ea)\n'
+                '{ return __atomic_load_n(g_resv_ver + (size_t)((((uint32_t)ea) >> 7) & 4095u) * 8u, __ATOMIC_ACQUIRE); }\n')]
+RESV_LOAD = re.compile(r'\{ uint64_t ea = ([^;]*); (ctx->gpr\[\d+\] = vm_read(?:32|64)\(ea\); ctx->reserve_addr = \(uint32_t\)ea;)')
+
+def reservation_versions():
+    h = open(HDR, encoding='utf-8', errors='surrogateescape', newline='').read()
+    if 'reserve_ver' in h:
+        if 'resv_pad0' not in h: raise SystemExit('ppu_recomp.h has reservation versions but no room around them: lift again')
+        return
+    nl = '\r\n' if '\r\n' in h else '\n'
+    for old, new in RESV_FIELDS:
+        old, new = old.replace('\n', nl), new.replace('\n', nl)
+        if h.count(old) != 1: raise SystemExit('reservation versions: %d places in ppu_recomp.h for %r' % (h.count(old), old))
+        h = h.replace(old, new)
+    sites = 0
+    for path in sorted(glob.glob(os.path.join(GEN, '*.cpp'))):
+        src = open(path, encoding='utf-8', errors='surrogateescape', newline='').read()
+        if 'ctx->reserve_addr = (uint32_t)ea;' not in src: continue
+        new = RESV_LOAD.sub(r'{ uint64_t ea = \1; ctx->reserve_ver = ppu_resv_ver(ea); \2', src)
+        n = new.count('ctx->reserve_ver = ppu_resv_ver(ea); ctx->gpr[')
+        if n != new.count('ctx->reserve_addr = (uint32_t)ea;'):
+            raise SystemExit('reservation versions: a lwarx without one in ' + os.path.basename(path))
+        sites += n
+        if new != src: open(path, 'w', encoding='utf-8', errors='surrogateescape', newline='').write(new)
+    open(HDR, 'w', encoding='utf-8', errors='surrogateescape', newline='').write(h)
+    print(f'[hotfix] reservation versions: {sites} lwarx/ldarx')
+
+reservation_versions()
 print('[hotfix] ok')

@@ -23,7 +23,7 @@
 extern "C" {
 #endif
 /* What the program hands to game_start. Both sides check size and version. */
-#define NCAA_GAME_ABI 2u          /* 2: the program sets the rounding mode of SPU code (ncaa_game_native) */
+#define NCAA_GAME_ABI 3u          /* 2: the program sets the rounding mode of SPU code (ncaa_game_native); 3: resv_ver, and room in ppu_context */
 typedef struct ncaa_game_host {
     uint32_t size, abi;
     uint8_t* vm_base;
@@ -31,6 +31,7 @@ typedef struct ncaa_game_host {
     uint32_t vm_size, hle_inject_base;
     int32_t  inline_ok, inline_st_ok, vec_watch, spu_ls_watch_n, spu_direct;
     uint32_t ppu_tramp_off, spu_tramp_off;   /* offsets in the program's thread-local block */
+    volatile uint64_t* resv_ver;             /* reservation versions (ppu_loader.cpp, patch 0094) */
 } ncaa_game_host;
 #ifdef __cplusplus
 }
