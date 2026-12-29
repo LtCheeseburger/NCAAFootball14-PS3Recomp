@@ -5070,6 +5070,21 @@ static void vp_record_cb(u32 slot, int vs_idx, const D3D12DrawRecord* dr)
                                              dr->fp_addr & ~0x3u);
             if (vm_base && foff != 0xFFFFFFFFu) {
                 const u8* src = vm_base + foff;
+                /* The RSX has a program once SET_SHADER_PROGRAM named it, and keeps it (FP_LATCH=0: read for every draw). NCAA 14
+                 * sets one for a pass, and the piece of its ring that holds it may be written again while draws still use it.
+                 * The program is copied at the first draw after each set; later draws read the copy. */
+                static int latch = -1; if (latch < 0) { const char* e = getenv("FP_LATCH"); latch = !(e && *e == '0'); }
+                static u8 s_lat[FP_MAX_BYTES + 128u]; static u32 s_lat_sets, s_lat_foff = 0xFFFFFFFFu, s_lat_n;
+                if (latch && st) {
+                    if (s_lat_foff != foff || s_lat_sets != st->shader_program_sets) {
+                        s_lat_sets = st->shader_program_sets;
+                        if (s_lat_foff != foff || memcmp(s_lat, src, s_lat_n)) {
+                            u32 z = rsx_fp_program_size(src, FP_MAX_BYTES); if (z == 0 || z > FP_MAX_BYTES) z = FP_MAX_BYTES;
+                            s_lat_n = z; s_lat_foff = foff; memcpy(s_lat, src, z); memset(s_lat + z, 0, 128);
+                        }
+                    }
+                    src = s_lat;
+                }
                 static int kdbg = -1; if (kdbg < 0) kdbg = getenv("FP_KDBG") ? 1 : 0;      /* reported by the walk */
                 const FPScan* const scan = kdbg ? NULL : fp_scan(foff, src);
                 s_d3d.draws[slot].fp_scan_id = scan ? scan->id : 0;

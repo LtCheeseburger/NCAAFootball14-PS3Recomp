@@ -872,7 +872,7 @@ int rsx_process_method(rsx_state* state, u32 method, u32 data)
          *   [1:0]  location (0 = local, 1 = main)
          *   [31:2] offset (4-byte aligned)
          */
-        state->shader_program = data;
+        state->shader_program = data; state->shader_program_sets++;
         state->fragment_program_addr = data & ~0x3u;
         state->shader_dirty = 1;
         return 0;
