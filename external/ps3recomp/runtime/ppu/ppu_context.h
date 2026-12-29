@@ -91,9 +91,15 @@ typedef struct ppu_context {
     uint64_t thread_id;
 
     /* Reserve address for lwarx/stwcx (load-linked / store-conditional) */
+    /* Reservation state on its own cache line (patch 0093): every stwcx./stdcx. on any thread
+     * READS each thread's reserve_addr; next to cr/lr/ctr/xer that made other threads' atomics
+     * steal this thread's hottest line (false sharing). 64 bytes of padding on both sides keep the
+     * three fields off every other line whatever the allocation alignment. */
+    char     resv_pad0[64];
     uint64_t reserve_addr;
     uint64_t reserve_value;
     int      reserve_valid;
+    char     resv_pad1[64];
 
     /* VRSAVE (SPR 256): software-managed; kept so mfspr returns what mtspr wrote */
     uint32_t vrsave;

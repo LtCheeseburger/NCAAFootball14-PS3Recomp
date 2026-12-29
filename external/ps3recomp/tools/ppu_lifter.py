@@ -103,9 +103,15 @@ typedef struct ppu_context {
     uint32_t vscr;      /* Vector status/control reg   */
     uint64_t cia;       /* Current instruction address */
     uint64_t thread_id;     /* PPU thread ID              */
+    /* Reservation state on its own cache line (patch 0093): every stwcx./stdcx. on any thread
+     * READS each thread's reserve_addr; next to cr/lr/ctr/xer that made other threads' atomics
+     * steal this thread's hottest line (false sharing). 64 bytes of padding on both sides keep the
+     * three fields off every other line whatever the allocation alignment. */
+    char     resv_pad0[64];
     uint64_t reserve_addr;  /* lwarx/stwcx. reservation address */
     uint64_t reserve_value; /* lwarx/stwcx. reservation value   */
     int      reserve_valid; /* lwarx/stwcx. reservation flag    */
+    char     resv_pad1[64];
     uint32_t vrsave;        /* VRSAVE (SPR 256): plain state      */
 } ppu_context;
 
