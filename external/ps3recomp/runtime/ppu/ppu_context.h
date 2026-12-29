@@ -99,6 +99,7 @@ typedef struct ppu_context {
     uint64_t reserve_addr;
     uint64_t reserve_value;
     int      reserve_valid;
+    uint64_t reserve_ver;      /* patch 0094: g_resv_tab[slot].ver seen at lwarx/ldarx */
     char     resv_pad1[64];
 
     /* VRSAVE (SPR 256): software-managed; kept so mfspr returns what mtspr wrote */

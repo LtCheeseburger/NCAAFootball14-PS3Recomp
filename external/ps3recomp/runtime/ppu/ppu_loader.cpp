@@ -904,8 +904,23 @@ static volatile LONG g_resv_ctx_n = 0;
  * on a descheduled holder -> loader too slow to finish jobs). Shard by the
  * 16-byte-block of ea so unrelated structures never serialize; same-structure
  * contention (which is inherent) still serializes on one slot. */
-#define PPU_RESV_LOCKS 1024
-static volatile LONG g_resv_locks[PPU_RESV_LOCKS];
+/* patch 0094: reservation VERSIONS instead of scanning every thread.
+ * One 64-byte slot per hashed 128-byte line (the Cell reservation granule):
+ * the commit lock and the line's version share it, and no two slots share a
+ * cache line (the old 1,024 LONG locks sat 16 to a line). lwarx/ldarx record
+ * the slot's version before loading the value (ppu_recomp.h ppu_resv_ver);
+ * a commit bumps it, so any other thread's reservation on that line fails its
+ * store-conditional without anyone touching that thread's context. Hash
+ * collisions only cost a spurious retry. NCAA_RESV_SCAN=1 also runs the old
+ * all-thread scan (debug fallback). */
+#define PPU_RESV_SLOTS 4096
+struct alignas(64) ppu_resv_slot_t { volatile LONG lock; uint32_t _p0; volatile uint64_t ver; uint64_t _p1[6]; };
+static_assert(sizeof(ppu_resv_slot_t) == 64, "one slot = one cache line");
+static ppu_resv_slot_t g_resv_tab[PPU_RESV_SLOTS];
+extern "C" volatile uint64_t* g_resv_ver = &g_resv_tab[0].ver;   /* stride 8 u64; read by lifted lwarx */
+static inline ppu_resv_slot_t* resv_tab_slot(uint64_t ea) { return &g_resv_tab[((uint32_t)ea >> 7) & (PPU_RESV_SLOTS - 1)]; }
+static inline uint64_t ppu_resv_bump(uint64_t ea) { return (uint64_t)_InterlockedIncrement64((volatile LONG64*)&resv_tab_slot(ea)->ver); }
+static inline int resv_scan_on() { static int v = -1; if (v < 0) { const char* e = getenv("NCAA_RESV_SCAN"); v = e && e[0] == '1'; } return v; }
 /* PPU_RESV_STORE=1 -> also invalidate reservations on PLAIN stores (vm_write32/64)
  * to a reserved word, matching real PPC (any store to the reservation granule
  * kills it). stwcx-break alone covers stwcx-vs-stwcx ABA, but a value that returns
@@ -1009,6 +1024,8 @@ extern "C" void ppu_report_guest_lrs(void)
  * narrow race. Skips already-invalid slots. */
 extern "C" void ppu_resv_break_store(uint64_t ea)
 {
+    ppu_resv_bump(ea);
+    if (!resv_scan_on()) return;
     uint32_t a = (uint32_t)ea & ~3u;
     long n = g_resv_ctx_n; if (n > PPU_RESV_MAX) n = PPU_RESV_MAX;
     for (long i = 0; i < n; i++) {
@@ -1028,6 +1045,12 @@ extern "C" void ppu_resv_break_line(uint32_t ea)
 {
     const uint32_t line = ea & ~127u;
     ppu_context* self = g_active_ctx;
+    { /* patch 0094: break by version; keep the caller's own reservation on this line */
+      const uint64_t nv = ppu_resv_bump(ea);
+      if (self && self->reserve_addr < PPU_RESV_INVALID && ((uint32_t)self->reserve_addr & ~127u) == line &&
+          self->reserve_ver == nv - 1)
+          self->reserve_ver = nv;
+      if (!resv_scan_on()) return; }
     long n = g_resv_ctx_n; if (n > PPU_RESV_MAX) n = PPU_RESV_MAX;
     for (long i = 0; i < n; i++) {
         ppu_context* c = g_resv_ctxs[i];
@@ -1036,10 +1059,10 @@ extern "C" void ppu_resv_break_line(uint32_t ea)
             c->reserve_addr = PPU_RESV_INVALID;
     }
 }
-static inline volatile LONG* resv_slot(uint64_t ea) { return &g_resv_locks[((uint32_t)ea >> 4) & (PPU_RESV_LOCKS - 1)]; }
+static inline volatile LONG* resv_slot(uint64_t ea) { return &resv_tab_slot(ea)->lock; }
 static inline void resv_lock(volatile LONG* L)   { while (_InterlockedExchange(L, 1)) { while (*L) YieldProcessor(); } }
 static inline void resv_unlock(volatile LONG* L) { _InterlockedExchange(L, 0); }
-static inline void ppu_resv_break(uint64_t addr)   /* MUST hold g_resv_lock */
+static inline void ppu_resv_scan(uint64_t addr)    /* the pre-0094 break: clear every matching reserve_addr */
 {
     uint64_t a = (uint32_t)addr;   /* match the inline guard: reserve_addr holds (uint32_t)ea */
     long n = g_resv_ctx_n; if (n > PPU_RESV_MAX) n = PPU_RESV_MAX;
@@ -1047,6 +1070,11 @@ static inline void ppu_resv_break(uint64_t addr)   /* MUST hold g_resv_lock */
         ppu_context* c = g_resv_ctxs[i];
         if (c && c->reserve_addr == a) c->reserve_addr = PPU_RESV_INVALID;
     }
+}
+static inline void ppu_resv_break(uint64_t addr)   /* MUST hold the slot lock */
+{
+    ppu_resv_bump(addr);
+    if (resv_scan_on()) ppu_resv_scan(addr);
 }
 /* RESV_DIAG: detect a stwcx whose ctx isn't in the registry -- if that fires,
  * that thread's reservations are never broken by others (ABA slips through), and
@@ -1100,9 +1128,10 @@ extern "C" int ppu_stwcx32(uint64_t ea, uint32_t expected, uint32_t val)
                                            0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST) ? 1 : 0;
     ppu_context* self = g_active_ctx;
     if (resv_diag() && self) resv_check_reg(self);
-    volatile LONG* L = resv_slot(ea);
+    ppu_resv_slot_t* S = resv_tab_slot(ea);
+    volatile LONG* L = &S->lock;
     resv_lock(L);
-    if (self && self->reserve_addr != (uint32_t)ea) { resv_unlock(L); return 0; }   /* reservation lost */
+    if (self && (self->reserve_addr != (uint32_t)ea || self->reserve_ver != S->ver)) { resv_unlock(L); return 0; }   /* reservation lost */
     /* On a line an SPU has reserved, take the lock-line lock around the CAS and
      * notify: the same serialization the coherent stores use, so a PPU commit
      * cannot land inside an SPU PUTLLC's compare/commit window (nor the
@@ -1129,7 +1158,7 @@ extern "C" int ppu_stwcx32(uint64_t ea, uint32_t expected, uint32_t val)
     /* Re-check under the lock-line lock: an SPU commit to this line between
      * the check above and here has broken the reservation (SPU commits call
      * ppu_resv_break_line with this lock held). */
-    if (coh && self && self->reserve_addr != (uint32_t)ea) {
+    if (coh && self && (self->reserve_addr != (uint32_t)ea || self->reserve_ver != S->ver)) {
         spu_lockline_unlock(); resv_unlock(L); return 0;
     }
     int ok = __atomic_compare_exchange_n((uint32_t*)(vm_base + ea), &exp_raw, new_raw,
@@ -1198,14 +1227,15 @@ extern "C" int ppu_stdcx64(uint64_t ea, uint64_t expected, uint64_t val)
                                            0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST) ? 1 : 0;
     ppu_context* self = g_active_ctx;
     if (resv_diag() && self) resv_check_reg(self);
-    volatile LONG* L = resv_slot(ea);   /* ea and ea+4 share a 16-byte-block slot */
+    ppu_resv_slot_t* S = resv_tab_slot(ea);   /* ea and ea+4 share a line slot */
+    volatile LONG* L = &S->lock;
     resv_lock(L);
-    if (self && self->reserve_addr != (uint32_t)ea) { resv_unlock(L); return 0; }
+    if (self && (self->reserve_addr != (uint32_t)ea || self->reserve_ver != S->ver)) { resv_unlock(L); return 0; }
     int coh = spu_coh_is_reserved((uint32_t)ea);
     { static int s_la = -1; if (s_la < 0) { const char* e = getenv("PPU_STWCX_LOCKALL"); s_la = e && e[0] == '1'; }
       if (s_la) coh = 1; }   /* PPU_STWCX_LOCKALL: see ppu_stwcx32 */
     if (coh) spu_lockline_lock();
-    if (coh && self && self->reserve_addr != (uint32_t)ea) {   /* as in ppu_stwcx32 */
+    if (coh && self && (self->reserve_addr != (uint32_t)ea || self->reserve_ver != S->ver)) {   /* as in ppu_stwcx32 */
         spu_lockline_unlock(); resv_unlock(L); return 0;
     }
     int ok = __atomic_compare_exchange_n((uint64_t*)(vm_base + ea), &exp_raw, new_raw, 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST) ? 1 : 0;
@@ -1213,7 +1243,9 @@ extern "C" int ppu_stdcx64(uint64_t ea, uint64_t expected, uint64_t val)
         if (ok) spu_coh_notify_write((uint32_t)ea);
         spu_lockline_unlock();
     }
-    if (ok) { ppu_resv_break(ea); ppu_resv_break(ea + 4); }  /* 8-byte store spans two words */
+    if (ok) {   /* one bump covers both words (same line); the debug scan still clears each word */
+        ppu_resv_bump(ea);
+        if (resv_scan_on()) { ppu_resv_scan(ea); ppu_resv_scan(ea + 4); } }
     resv_unlock(L);
     if (ok && g_ww_lo && (uint32_t)ea + 4u >= g_ww_lo && (uint32_t)ea < g_ww_hi) {
         /* Report as two words: the watch window is word-granular, and a

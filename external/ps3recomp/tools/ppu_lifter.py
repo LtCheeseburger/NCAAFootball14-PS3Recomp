@@ -111,6 +111,7 @@ typedef struct ppu_context {
     uint64_t reserve_addr;  /* lwarx/stwcx. reservation address */
     uint64_t reserve_value; /* lwarx/stwcx. reservation value   */
     int      reserve_valid; /* lwarx/stwcx. reservation flag    */
+    uint64_t reserve_ver;   /* patch 0094: reservation version at lwarx */
     char     resv_pad1[64];
     uint32_t vrsave;        /* VRSAVE (SPR 256): plain state      */
 } ppu_context;
@@ -170,6 +171,12 @@ extern int      vm_inline_ok;
 extern int      vm_inline_st_ok;
 extern uint32_t ppu_vm_size;
 extern uint32_t ppu_hle_inject_base;
+/* patch 0094: reservation versions, one per hashed 128-byte line (stride 8 x u64 =
+ * one cache line). lwarx/ldarx record the version BEFORE loading the value; a
+ * stwcx./stdcx. succeeds only if no commit to that line (slot) happened since. */
+extern volatile uint64_t* g_resv_ver;
+static inline uint64_t ppu_resv_ver(uint64_t ea)
+{ return __atomic_load_n(g_resv_ver + (size_t)((((uint32_t)ea) >> 7) & 4095u) * 8u, __ATOMIC_ACQUIRE); }
 /* Inline guest-store fast paths, the store side of the loads below: every
  * lifted store was an out-of-line call, about a fifth of God of War HD's main
  * thread. A store the out-of-line path treats specially still goes there:
@@ -2725,7 +2732,7 @@ class PPULifter:
         if mn == "lwarx":
             rd, ra, rb = _reg_idx(ops[0]), _reg_idx(ops[1]), _reg_idx(ops[2])
             ea = f"ctx->gpr[{ra}] + ctx->gpr[{rb}]" if ra != "0" else f"ctx->gpr[{rb}]"
-            return (f"{{ uint64_t ea = {ea}; "
+            return (f"{{ uint64_t ea = {ea}; ctx->reserve_ver = ppu_resv_ver(ea); "
                     f"ctx->gpr[{rd}] = vm_read32(ea); "
                     f"ctx->reserve_addr = (uint32_t)ea; ctx->reserve_value = ctx->gpr[{rd}]; }}")
 
@@ -2745,7 +2752,7 @@ class PPULifter:
         if mn == "ldarx":
             rd, ra, rb = _reg_idx(ops[0]), _reg_idx(ops[1]), _reg_idx(ops[2])
             ea = f"ctx->gpr[{ra}] + ctx->gpr[{rb}]" if ra != "0" else f"ctx->gpr[{rb}]"
-            return (f"{{ uint64_t ea = {ea}; "
+            return (f"{{ uint64_t ea = {ea}; ctx->reserve_ver = ppu_resv_ver(ea); "
                     f"ctx->gpr[{rd}] = vm_read64(ea); "
                     f"ctx->reserve_addr = (uint32_t)ea; ctx->reserve_value = ctx->gpr[{rd}]; }}")
 
