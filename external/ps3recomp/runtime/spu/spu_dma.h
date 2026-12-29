@@ -1017,6 +1017,8 @@ static inline void spu_dma_repeat_log_end(const spu_context* spu, uint32_t ea, u
     }
 }
 
+/* Patch 0096: the repeat detector's state, at file scope so that the fast path (spu_dma_fast, spu_channels.c) shares it. */
+static SPU_THREAD_LOCAL struct { uint32_t last_ea, last_lsa, rep; unsigned long long since; } t_rep;
 static inline int mfc_submit(mfc_engine* mfc, spu_context* spu, uint32_t cmd)
 {
     /* SPU_CMDHIST=1: every MFC command that reaches the engine, by opcode and
@@ -1339,7 +1341,7 @@ static inline int mfc_submit(mfc_engine* mfc, spu_context* spu, uint32_t cmd)
      * time. Below that, back off 1 ms per repeat rather than spinning. */
     /* One thread-local object: every Darwin TLV access is a call, and this
      * runs on every MFC command. */
-    { static SPU_THREAD_LOCAL struct { uint32_t last_ea, last_lsa, rep; unsigned long long since; } t_rep;
+    {
 #define s_last_ea  t_rep.last_ea
 #define s_last_lsa t_rep.last_lsa
 #define s_rep      t_rep.rep
