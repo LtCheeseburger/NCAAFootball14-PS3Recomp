@@ -547,3 +547,21 @@ Test: `tools/test_spu_copy.py` sends 300,000 random transfers through both paths
 Measured on December 28 (docs/performance-baseline.md): 13 to 23% more pictures with the frame limit raised, 5 to 8% on four slowed cores, 2 to 6% less processor use at 60 FPS.
 
 Upstream candidate: yes, all four.
+
+## Shader memory: room for a frame, and a program read when it is set (patches 0097 and 0098)
+
+From the same package (its numbers 0108 and 0109). Of its 0105 only `ncaa_native_replace` came along, and of its 0105 and 0106 the few helpers that the replacement needs.
+Only the program changes; `game.dll` stays as it is.
+
+**Room for a frame of pixel programs (0097).** SPU jobs copy the pixel programs that draws use into a ring of two segments of 256 KB, one for each frame. A frame of a match
+needs up to 2.2 MB, so it went round the ring several times, and a draw could read a program that a later one had already written over. The ring moves to 0xCF900000, above
+the video memory the game knows of, with two segments of 3,072 KB. The last megabyte of the window, from 0xCFF00000, stays free. `func_00F0D524`, the release at a
+segment's end, is replaced by host code, which moves the ring the first time it runs; `cellGcmAddressToOffset` accepts the addresses above the game's own memory.
+`FP_RING=0` keeps the game's ring. `FP_RING_STATS=1` writes every 5 s how much one frame took at most and how many frames did not fit; with `FP_RING=0` it counts for the game's ring.
+
+**A pixel program is read when it is set (0098).** The program is copied at the first draw after each SET_SHADER_PROGRAM, and the later draws of that set use the copy, as the
+RSX does. Before, every draw read guest memory again. `FP_LATCH=0` turns it off. The part of their change that builds on their 0086, which is not in this series, is left out.
+
+Measured on December 29 (docs/performance-baseline.md): no frame outgrows the ring any more; the speed is the same.
+
+Upstream candidate: 0098 yes. 0097 belongs to this game.

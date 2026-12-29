@@ -1,0 +1,135 @@
+diff --git a/libs/video/cellGcmSys.c b/libs/video/cellGcmSys.c
+index c502ae7..f7c1bf3 100644
+--- a/libs/video/cellGcmSys.c
++++ b/libs/video/cellGcmSys.c
+@@ -4350,7 +4350,7 @@ s32 cellGcmAddressToOffset(u32 address, u32* offset)
+      * gets its VRAM vertex/texture/FP reads resolved into the empty command
+      * buffer. */
+     if (address >= s_config.localAddress &&
+-        address < s_config.localAddress + s_config.localSize) {
++        address < s_config.localAddress + 0x10000000u) {   /* past localSize: the pixel program ring of ppu_loader.cpp */
+         u32 loff = address - s_config.localAddress;
+         /* Written only when it changes: this runs for every local address a
+          * title converts (God of War HD: tens of thousands a second), and a
+diff --git a/runtime/ppu/ppu_loader.cpp b/runtime/ppu/ppu_loader.cpp
+index 9703214..caf27c9 100644
+--- a/runtime/ppu/ppu_loader.cpp
++++ b/runtime/ppu/ppu_loader.cpp
+@@ -2416,12 +2416,117 @@ extern "C" void ydkj_memmove_0036FA74(ppu_context* ctx)
+     /* r3 (dst) is preserved as the return value. */
+ }
+ 
++/* NCAA Football 14's ring of pixel programs (FP_RING=0: as the game has it). SPU jobs copy the programs that draws use into
++ * it, and a program stays at its address for later draws of the frame. The ring has two segments of 256 KB, meant for one
++ * frame each. A frame that needs more goes round it, and draws still to come read what was written over their program:
++ * shaders the game never had, each of them compiled. The ring moves to the RSX's window above the video memory the title
++ * knows of (localSize), which nothing uses. The last megabyte of the window, from 0xCFF00000, stays free.
++ * func_00F0D524 is the release at a segment's end; its three callers read the ring's base and segment size after it.
++ * FP_RING_STATS=1: every 5 s the most one frame took and the frames that did not fit; with FP_RING=0, of the game's ring. */
++#define FP_RING_EA  0xCF900000u
++#define FP_RING_SEG 0x00300000u
++static int s_fp_ring_move = 1, s_fp_ring_stats;
++extern "C" void ps3_indirect_call(ppu_context* ctx);
++static inline uint32_t nv_rd32(uint32_t a) { uint32_t v; memcpy(&v, vm_base + a, 4); return __builtin_bswap32(v); }
++static inline void nv_wr32(uint32_t a, uint32_t v) { v = __builtin_bswap32(v); memcpy(vm_base + a, &v, 4); }
++static inline void nv_wr64(uint32_t a, uint64_t v) { v = __builtin_bswap64(v); memcpy(vm_base + a, &v, 8); }
++
++/* Room for `words` words in the command context `gc`, through its callback when it is full, as the title's own writers do. */
++static uint32_t gcmn_reserve(ppu_context* ctx, uint32_t gc, uint32_t words, uint32_t ret)
++{
++    uint32_t cur = nv_rd32(gc + 8);
++    if ((uint32_t)(cur + words * 4u) > nv_rd32(gc + 4)) {
++        const uint64_t sp = ctx->gpr[1], lr = ctx->lr, toc = ctx->gpr[2];
++        const uint32_t cb = nv_rd32(gc + 0xC);
++        nv_wr64((uint32_t)(sp - 0xB0), sp);
++        ctx->gpr[1] = sp - 0xB0;
++        nv_wr64((uint32_t)(ctx->gpr[1] + 0x28), toc);
++        ctx->gpr[3] = gc; ctx->gpr[4] = words;
++        ctx->ctr = nv_rd32(cb); ctx->gpr[2] = nv_rd32(cb + 4);
++        ctx->lr = ret;
++        ps3_indirect_call(ctx);
++        while (g_trampoline_fn) { void (*tf)(void*) = g_trampoline_fn; g_trampoline_fn = nullptr; tf(ctx); }
++        ctx->gpr[2] = toc; ctx->gpr[1] = sp; ctx->lr = lr;
++        if ((int32_t)ctx->gpr[3] != 0) return 0;
++        cur = nv_rd32(gc + 8);
++    }
++    nv_wr32(gc + 8, cur + words * 4u);
++    return cur;
++}
++
++extern "C" void ncaa_fp_ring_release_00F0D524(ppu_context* ctx)
++{
++    const uint32_t label = (uint32_t)ctx->gpr[4], value = (uint32_t)ctx->gpr[5], ret = (uint32_t)ctx->lr;
++    const uint32_t ring = (uint32_t)ctx->gpr[ret == 0x00F0F450u ? 30 : 31];
++    if (s_fp_ring_stats) {
++        static uint32_t acc, top, over, frames; static uint64_t t0;
++        acc += nv_rd32(ring + 0xA8);
++        if (ret == 0x00F0EB34u) {           /* the end of a frame; the other two: a segment is full */
++            if (acc > top) top = acc;
++            if (acc > nv_rd32(ring + 0xA4)) over++;
++            acc = 0; frames++;
++            const uint64_t now = GetTickCount64(); if (!t0) t0 = now;
++            if (now - t0 >= 5000) {
++                fprintf(stderr, "[FPRING] segment %u KB x %u: most in a frame %u KB, %u of %u frames did not fit\n",
++                        nv_rd32(ring + 0xA4) >> 10, nv_rd32(ring + 0xA0), top >> 10, over, frames);
++                t0 = now; top = over = frames = 0;
++            }
++        }
++    }
++    if (s_fp_ring_move && nv_rd32(ring + 0xA0) == 2u && nv_rd32(ring + 0xA4) == 0x40000u) {
++        fprintf(stderr, "[FPRING] ring 0x%08X: 2 x 256 KB at 0x%08X -> 2 x %u KB at 0x%08X\n", ring, nv_rd32(ring + 0x8C),
++                FP_RING_SEG >> 10, FP_RING_EA);
++        nv_wr32(ring + 0x8C, FP_RING_EA); nv_wr32(ring + 0xA4, FP_RING_SEG);
++    }
++    const uint32_t gc = nv_rd32(0x01D2D834u);
++    uint32_t at = gcmn_reserve(ctx, gc, 4, 0x00F0D57Cu);
++    if (at) {
++        nv_wr32(at, 0x00041D6Cu); nv_wr32(at + 4, (label << 4) & 0xFF0u);
++        if (nv_rd32(0x01CB0B44u) == 1u) {
++            nv_wr32(at + 8, 0x00041D70u);
++            nv_wr32(at + 12, (value & 0xFF00FF00u) | ((value >> 16) & 0xFFu) | ((value & 0xFFu) << 16));
++        } else { nv_wr32(at + 8, 0x00041D74u); nv_wr32(at + 12, value); }
++    }
++    at = gcmn_reserve(ctx, gc, 2, 0x00F0D5ACu);
++    if (at) { nv_wr32(at, 0x00041FD8u); nv_wr32(at + 4, 1u); }
++}
++
++/* A lifted function's host code, entered through a jump to `repl` from now on: direct calls inside game.dll reach
++ * it as well as indirect ones. Before any guest thread runs. Refused when two guest functions share the host code. */
++static void ncaa_native_replace(uint32_t guest, ppu_fn repl)
++{
++#ifdef _WIN32
++    void* host = nullptr; int same = 0;
++    for (uint64_t k = 0; k < function_table_count; k++)
++        if (function_table[k].addr == guest) host = (void*)function_table[k].func;
++    for (uint64_t k = 0; host && k < function_table_count; k++)
++        if ((void*)function_table[k].func == host) same++;
++    DWORD old = 0;
++    if (!host || same != 1 || !VirtualProtect(host, 12, PAGE_EXECUTE_READWRITE, &old)) {
++        fprintf(stderr, "[native] func_%08X not replaced (%d entries)\n", guest, same);
++        return;
++    }
++    uint8_t j[12] = { 0x48, 0xB8, 0, 0, 0, 0, 0, 0, 0, 0, 0xFF, 0xE0 };      /* mov rax, imm64; jmp rax */
++    const uint64_t to = (uint64_t)(uintptr_t)repl;
++    memcpy(j + 2, &to, 8);
++    memcpy(host, j, sizeof j);
++    VirtualProtect(host, 12, old, &old);
++    FlushInstructionCache(GetCurrentProcess(), host, 12);
++    ppu_register_function(guest, repl);
++    fprintf(stderr, "[native] func_%08X replaced\n", guest);
++#else
++    (void)guest; (void)repl;
++#endif
++}
++
+ /* Bridge the lifter-emitted function_table[] (declared in ppu_recomp.h) into the
+  * address->function hash map. The host boot harness calls this once at startup. */
+ extern "C" void ppu_recomp_register(void)
+ {
+     for (uint64_t i = 0; i < function_table_count; i++)
+         ppu_register_function(function_table[i].addr, function_table[i].func);
++    { const char* e = getenv("FP_RING"); s_fp_ring_move = !(e && *e == '0'); s_fp_ring_stats = getenv("FP_RING_STATS") != nullptr;
++      if (s_fp_ring_move || s_fp_ring_stats) ncaa_native_replace(0x00F0D524u, ncaa_fp_ring_release_00F0D524); }
+     /* Override the mis-lifted optimized memmove with a correct native one. */
+     if (getenv("YDKJ_MEMFIX")) {
+         ppu_register_function(0x0036FA74u, ydkj_memmove_0036FA74);

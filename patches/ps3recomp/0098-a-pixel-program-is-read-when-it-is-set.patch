@@ -1,0 +1,51 @@
+diff --git a/libs/video/rsx_commands.c b/libs/video/rsx_commands.c
+index 318c41b..dc6bcec 100644
+--- a/libs/video/rsx_commands.c
++++ b/libs/video/rsx_commands.c
+@@ -872,7 +872,7 @@ int rsx_process_method(rsx_state* state, u32 method, u32 data)
+          *   [1:0]  location (0 = local, 1 = main)
+          *   [31:2] offset (4-byte aligned)
+          */
+-        state->shader_program = data;
++        state->shader_program = data; state->shader_program_sets++;
+         state->fragment_program_addr = data & ~0x3u;
+         state->shader_dirty = 1;
+         return 0;
+diff --git a/libs/video/rsx_commands.h b/libs/video/rsx_commands.h
+index 0bdcf28..5f6b750 100644
+--- a/libs/video/rsx_commands.h
++++ b/libs/video/rsx_commands.h
+@@ -361,6 +361,7 @@ typedef struct rsx_state {
+     float viewport_offset[4];
+     float viewport_scale[4];
+     u32 shader_program;       /* fragment program address (offset | location in bits [0:1]) */
++    u32 shader_program_sets;  /* times SET_SHADER_PROGRAM came: the program is read once for each */
+     u32 shader_control;       /* SET_SHADER_CONTROL (0x40 = 32-bit colour exports) */
+     u32 shader_packer;        /* SET_SHADER_PACKER (0x1FEC): nonzero = sRGB colour output */
+     u32 fragment_program_addr;
+diff --git a/libs/video/rsx_d3d12_backend.c b/libs/video/rsx_d3d12_backend.c
+index ac7a623..b17c0f8 100644
+--- a/libs/video/rsx_d3d12_backend.c
++++ b/libs/video/rsx_d3d12_backend.c
+@@ -5070,6 +5070,21 @@ static void vp_record_cb(u32 slot, int vs_idx, const D3D12DrawRecord* dr)
+                                              dr->fp_addr & ~0x3u);
+             if (vm_base && foff != 0xFFFFFFFFu) {
+                 const u8* src = vm_base + foff;
++                /* The RSX has a program once SET_SHADER_PROGRAM named it, and keeps it (FP_LATCH=0: read for every draw). NCAA 14
++                 * sets one for a pass, and the piece of its ring that holds it may be written again while draws still use it.
++                 * The program is copied at the first draw after each set; later draws read the copy. */
++                static int latch = -1; if (latch < 0) { const char* e = getenv("FP_LATCH"); latch = !(e && *e == '0'); }
++                static u8 s_lat[FP_MAX_BYTES + 128u]; static u32 s_lat_sets, s_lat_foff = 0xFFFFFFFFu, s_lat_n;
++                if (latch && st) {
++                    if (s_lat_foff != foff || s_lat_sets != st->shader_program_sets) {
++                        s_lat_sets = st->shader_program_sets;
++                        if (s_lat_foff != foff || memcmp(s_lat, src, s_lat_n)) {
++                            u32 z = rsx_fp_program_size(src, FP_MAX_BYTES); if (z == 0 || z > FP_MAX_BYTES) z = FP_MAX_BYTES;
++                            s_lat_n = z; s_lat_foff = foff; memcpy(s_lat, src, z); memset(s_lat + z, 0, 128);
++                        }
++                    }
++                    src = s_lat;
++                }
+                 static int kdbg = -1; if (kdbg < 0) kdbg = getenv("FP_KDBG") ? 1 : 0;      /* reported by the walk */
+                 const FPScan* const scan = kdbg ? NULL : fp_scan(foff, src);
+                 s_d3d.draws[slot].fp_scan_id = scan ? scan->id : 0;

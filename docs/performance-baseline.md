@@ -333,3 +333,28 @@ Computer against computer, 165 s from the start, old and new in turns, three pai
 - Left out and played again: matches that never reached the field. The files lay on a USB hard disk, a start or a loading screen took up to 80 s, and the buttons, pressed at
   fixed times, missed. Both builds had them. Later pairs ran from an internal drive.
 - One PC only. "Slowed cores" is this PC held to four cores with other work on them, not a real four-core PC.
+
+## The speed package, stage 2, 2026-12-29
+
+Patches 0097 and 0098 (docs/upstream.md) against stage 1, same PC, same method: three pairs in each mode, the median of three matches, in brackets the change of each pair.
+
+| | Stage 1 | Stage 2 | Each pair |
+|---|--:|--:|---|
+| Normal: plays | 60.0 | 59.9 | (-0.3%, -0.3%, -0.1%) |
+| Normal: cutscenes | 29.9 | 30.0 | (+0.3%, +0.2%, +0.2%) |
+| Normal: cores busy | 2.08 | 2.07 | (-2%, 0%, +1%) |
+| Frame limit raised: match | 111.9 | 113.0 | (+2.6%, -2.7%, +1.7%) |
+| Frame limit raised: the show before the kick-off | 101.6 | 104.1 | (-2.4%, +5.3%, +2.5%) |
+| Four slowed cores: plays | 55.9 | 55.4 | (+5%, -7%, +1%) |
+| Four slowed cores: plays, slowest 1% | 23.1 | 25.0 | (+23%, +3%, +8%) |
+| Four slowed cores: cutscenes, slowest 1% | 14.9 | 16.4 | (+46%, +7%, +10%) |
+
+- Stage 2 is a repair, not a gain in speed: the average does not move in any mode. Only the slowest 1% on four slowed cores (show, plays and cutscenes) is better in all
+  three pairs, and that figure hangs on a handful of pictures in each match.
+- The game's own shader memory, counted in one match of the same build with both changes off: no overflow in the menus; from the stadium's loading screen on nearly every frame
+  needs more than the 256 KB of a segment, up to 2,206 KB. With the new size of 3,072 KB no frame in nine matches outgrew it; the most was 2,272 KB.
+- Expected and not seen: long pauses from compiling damaged shaders. The match with the changes off added no file to the shader cache, which
+  already held 442,975 from earlier runs. A new player's empty cache was not tried.
+- The slowest 1% of the plays in normal mode reads 53.1 to 45.9 FPS (-16%, -16%, +2%): again the one picture at the start of a play, 37 to 54 ms, against 45 to 52 ms before.
+- Four recorded frames: 40 of 40 pictures identical to stage 1, and the same times.
+- No crash, freeze or missed match in the 18 matches.
