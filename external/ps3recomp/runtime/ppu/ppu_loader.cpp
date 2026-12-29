@@ -2789,6 +2789,40 @@ static void trace_indirect_request(ppu_context* ctx)
 
 extern "C" void ps3_indirect_call(ppu_context* ctx)
 {
+#ifndef NCAA_TRACE_CALLS
+    /* PPU_ICALL_FAST (patch 0095): with none of the dispatcher's diagnostics switched on, a call to a registered
+     * function needs only the lookup and the bookkeeping below -- not the twenty environment checks of
+     * ps3_indirect_call_impl. Anything else (a NULL or unknown target, an explicit target, the recursion
+     * cap) takes the full path. PPU_ICALL_FAST=0: always the full path. */
+    static int fast = -1;
+    if (fast < 0) {
+        static const char* const diag[] = { "PPU_ICALL_FAST", "PPU_CSCHECK", "PS3_ICALL_GATE", "BCTRL_RING",
+            "PS3_BREADCRUMB", "PPU_TOCWATCH", "PS3_CALLTRACE", "PS3_CALLTRACE_LR", "PS3_CALLTRACE_TO",
+            "PS3_CALLTRACE_FROM", "PS3_CALLTRACE_R5", "FLOW_FORCE_RTCFG", "SPURS_TRACE", "PS3_PRX_CALLTRACE",
+            "PPU_TOCFIX", "PPU_RETWATCH" };
+        int ok = 1;
+        for (unsigned i = 0; i < sizeof diag / sizeof diag[0]; i++) {
+            const char* e = getenv(diag[i]);
+            if (e && !(i == 0 && e[0] != '0')) ok = 0;
+        }
+        fast = ok;
+    }
+    if (fast == 1 && !g_icall_target_set) {
+        const uint32_t addr = (uint32_t)ctx->ctr;
+        ppu_fn fn = addr ? ppu_lookup_icall(addr) : nullptr;
+        if (fn && g_dispatch_depth <= 4000) {
+            g_active_ctx = ctx;
+            g_dispatch_depth++;
+            if (g_vcall_sp < 128) g_vcall_stk[g_vcall_sp] = addr;
+            g_vcall_sp++;
+            fn(ctx);
+            while (g_trampoline_fn) { void (*tf)(void*) = g_trampoline_fn; g_trampoline_fn = 0; tf(ctx); }
+            if (g_vcall_sp > 0) g_vcall_sp--;
+            g_dispatch_depth--;
+            return;
+        }
+    }
+#endif
 #ifdef NCAA_TRACE_CALLS
     trace_indirect_request(ctx);
 #endif
