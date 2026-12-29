@@ -358,3 +358,21 @@ Patches 0097 and 0098 (docs/upstream.md) against stage 1, same PC, same method: 
 - The slowest 1% of the plays in normal mode reads 53.1 to 45.9 FPS (-16%, -16%, +2%): again the one picture at the start of a play, 37 to 54 ms, against 45 to 52 ms before.
 - Four recorded frames: 40 of 40 pictures identical to stage 1, and the same times.
 - No crash, freeze or missed match in the 18 matches.
+
+### Ten starts and a full game with stage 2
+
+**Ten starts** to the kick-off and about 40 s of play, 1280x720: all ten reached the field and ran on until the test closed them. No freeze, abandoned park, resync or crash
+report. The longest pause after the kick-off was 67 ms.
+
+**A full game**, computer against computer, Ole Miss at Alabama (9 to 21), from the opening scenes to the final whistle: 46.6 minutes and 137,927 frames, no crash and no
+freeze. Counted as for the games of December 24 and 25, but with other teams and another course of the game.
+
+| | Frames | Average | Slowest 1% | Over 38 ms | Over 100 ms | Worst |
+|---|--:|--:|--:|--:|--:|--:|
+| 60 FPS scenes (plays) | 108,176 | 59.9 FPS | 49.3 FPS | 15 | 0 | 71 ms |
+| 30 FPS scenes (cutscenes) | 29,751 | 30.0 FPS | 27.1 FPS | 35 | 0 | 68 ms |
+
+- After the whistle, on the way to the end menu, four pauses of 121 to 135 ms.
+- Shader memory: the most in one frame was 2,631 KB, more than in any of the short matches; no frame outgrew the 3,072 KB.
+- 2.60 cores busy on average, against 4.8 in the game of December 25. Most of that comes from commit 8f5f9e0, not from the two stages. No sound block came late.
+- A picture of the window every minute showed no fault. That is 50 pictures of 137,927.
