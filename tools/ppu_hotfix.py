@@ -18,8 +18,18 @@ applied here, by function, with the reason, and re-applied after every lift.
 
 3. func_0061AF98 (which parts of the field a camera draws): RSX_GRASS=on also draws
    the 3D grass for the cameras of a match. See match_grass below.
+4. func_005C1C70, func_005CA9C0 (LoopRender: the faces of people who come into
+   view): native instructions, and no jobs. See FACES below. NCAA_FACES=0
+   restores the game's own way.
+5. func_005C5B70, func_005C5EC8, func_01460E58, func_01461668 (the frame timers of the
+   game's main threads): even steps for LoopRender, and sleep instead of polling for
+   LoopSimulation. See game/frame_timer.c. NCAA_EVEN_STEPS=0 and NCAA_LOOP_REST=0
+   restore the game's own way.
 """
 import glob, os, re, sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import native_vmx
 
 GEN = sys.argv[1] if len(sys.argv) > 1 else os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'build', 'gen', 'ppu')
 MARK = '/* ncaa14-hotfix */'
@@ -157,6 +167,75 @@ def slot_wait(ctl, *before):
         return body
     return fn
 
+# A camera cut can bring in 20 people from the sideline at once, and LoopRender builds all their faces before it goes on
+# (docs/cutscene-stalls.md). A face is 17 steps: func_005C1C70 blends the shape on this thread, then func_005CA9C0 starts a
+# job that makes the vertices from it, and the next step waits for that job because it blends into the same buffer. On this
+# computer the blend is slow and the job too small to be worth its start and the wait: 3.7 ms a face, 70 ms for a cut.
+# func_005CA9C0 has the same calculation for this thread, which the game takes for more than 2,048 vertices. Here it takes
+# it every time, and both run in native instructions (tools/native_vmx.py). No job is started, so nothing waits.
+# The blend gives the same bytes. The vertices are rounded toward zero, as an SPU does. Each value is then the same as the
+# job's or one step beside it (44,363 vertices of a camera cut); the first of the four weights, which takes what the other
+# three leave, is up to 3 of 255 beside it.
+FACES = """/* ncaa14-hotfix-faces: tools/ppu_hotfix.py, FACES. */
+#if defined(__AVX2__) && defined(__FMA__)
+#include <immintrin.h>
+%s
+static int ncaa_faces_on(void) {
+    static int on = -1; if (on < 0) { const char* e = getenv("NCAA_FACES"); on = !(e && e[0] == '0'); }
+    return on;
+}
+static int ncaa_face_blend(ppu_context* ctx) {
+    if (!ncaa_faces_on() || !(uint32_t)ctx->gpr[7]) return 0;          /* r7: the caller's scratch buffer */
+    const unsigned csr = _mm_getcsr(); _mm_setcsr((csr & ~0x6000u) | 0x8040u);     /* round to nearest, denormals are zero */
+    const bool done = n_face_blend(ctx->gpr); _mm_setcsr(csr); return done;
+}
+static int ncaa_face_vertices(ppu_context* ctx) {
+    if (!ncaa_faces_on()) return 0;
+    uint64_t g[32]; memcpy(g, ctx->gpr, sizeof g);          /* the registers func_005CA9C0 has at 005CAA88 */
+    const uint32_t from = (uint32_t)g[6]; g[31] = n_read32(from); g[30] = n_read32(from + 4); g[29] = n_read32(from + 8); g[28] = n_read32(from + 12);
+    g[27] = g[3]; g[26] = g[5]; g[23] = g[8]; g[22] = g[9]; g[1] -= 0x320;
+    const unsigned csr = _mm_getcsr(); _mm_setcsr(csr | 0xE040u);       /* round toward zero, denormals are zero */
+    const bool done = n_face_vertices(g); _mm_setcsr(csr); return done;
+}
+#else
+static int ncaa_face_blend(ppu_context*) { return 0; }
+static int ncaa_face_vertices(ppu_context*) { return 0; }
+#endif
+
+"""
+FACES_MARK = '/* ncaa14-hotfix-faces */'
+
+def first(call):
+    return lambda body: body.replace('{', '{' + ('\r\n' if '\r\n' in body else '\n') + '        if (%s(ctx)) return; ' % call + FACES_MARK, 1)
+
+FACE_FIXES = [('func_005C1C70', first('ncaa_face_blend')), ('func_005CA9C0', first('ncaa_face_vertices'))]
+
+def faces(src, name):
+    """Both functions are in one source. Returns the changed source."""
+    if FACES_MARK in src: return src
+    native = native_vmx.translate(src, [('n_face_blend', '005C1C70', None), ('n_face_vertices', '005CA9C0', 'loc_005CAA88')], ['005CA69C'])
+    for fname, fn in FACE_FIXES:
+        src, found = patch_function(src, fname, fn, FACES_MARK)
+        if not found: raise SystemExit(f'{fname} is not beside func_005C1C70')
+        print(f'[hotfix] faces: {fname} in {name}')
+    i = src.index('void func_005C1C70(ppu_context* ctx) {')
+    return src[:i] + (FACES % native).replace('\n', '\r\n' if '\r\n' in src else '\n') + src[i:]
+
+# FRAME TIMERS: calls into game/frame_timer.c, which says what they do.
+def timer_call(declare, old, new):
+    def fn(body):
+        nl = '\r\n' if '\r\n' in body else '\n'
+        if body.count(old) != 1: raise SystemExit('frame timer: %d places for %r' % (body.count(old), old))
+        return 'extern "C" void %s;' % declare + nl + body.replace(old, new + ' ' + MARK)
+    return fn
+
+TIMERS = [('func_005C5B70', timer_call('ncaa_timer_step(uint32_t)', 'if ((!((ctx->cr >> 30) & 1))) goto loc_005C5D28;',
+                                       'ncaa_timer_step((uint32_t)ctx->gpr[30]); if ((!((ctx->cr >> 30) & 1))) goto loc_005C5D28;')),
+          ('func_005C5EC8', timer_call('ncaa_timer_left(int64_t)', 'func_005C5D90(ctx); DRAIN_TRAMPOLINE(ctx);',
+                                       'func_005C5D90(ctx); DRAIN_TRAMPOLINE(ctx); ncaa_timer_left((int64_t)ctx->gpr[3]);')),
+          ('func_01460E58', timer_call('ncaa_loop_rest(void)', 'goto loc_01460E8C;', '{ ncaa_loop_rest(); goto loc_01460E8C; }')),
+          ('func_01461668', timer_call('ncaa_loop_rest(void)', 'goto loc_0146169C;', '{ ncaa_loop_rest(); goto loc_0146169C; }'))]
+
 def clear(block, zero):
     return ('        vm_write32(ctx->gpr[%d] + 0x4, ctx->gpr[%d]);\n' % (block, zero) +
             '        vm_write32(ctx->gpr[%d] + 0x8, ctx->gpr[%d]);\n' % (block, zero) +
@@ -170,7 +249,7 @@ SLOT_WAITS = [('func_00F0EB90', slot_wait(31, '        ctx->gpr[5] = vm_read32(c
 FIXES = [('func_00ED5F10', bounded_segment), ('func_005D044C', frontend_arena_size), ('func_00F0F0EC', dbg_f0f0ec),
          ('func_005C31F0', dbg_5c31f0), ('func_0061AF98', match_grass),
          ('func_006FE7FC', vt_guard('006FE858')), ('func_006FE91C', vt_guard('006FE964')),
-         ('func_006FE980', vt_guard('006FE9C8'))]
+         ('func_006FE980', vt_guard('006FE9C8'))] + TIMERS
 
 # Vector-store watch hook: vm_raw_st16 (generated header) bypasses PPU_WVAL /
 # PPU_WWATCH. Report through ppu_vec_st_watch (runtime, ppu_loader.cpp) while a
@@ -189,6 +268,7 @@ if 'ppu_vec_st_watch' not in hs:
 
 done = set()
 slot_waits_done = False
+faces_done = False
 for path in sorted(glob.glob(os.path.join(GEN, 'ppu_recomp_*.cpp'))):
     src = open(path, encoding='utf-8', errors='surrogateescape', newline='').read()
     changed = False
@@ -213,11 +293,16 @@ for path in sorted(glob.glob(os.path.join(GEN, 'ppu_recomp_*.cpp'))):
             i = src.index('void func_00F0EB90(ppu_context* ctx) {')
             src = src[:i] + SLOT_WAIT.replace('\n', '\r\n' if '\r\n' in src else '\n') + src[i:]
         slot_waits_done = True
+    if 'void func_005C1C70(' in src:
+        new = faces(src, os.path.basename(path))
+        if new != src:
+            src, changed = new, True
+        faces_done = True
     if changed:
         open(path, 'w', encoding='utf-8', errors='surrogateescape', newline='').write(src)
-    if len(done) == len(FIXES) and slot_waits_done:
+    if len(done) == len(FIXES) and slot_waits_done and faces_done:
         break   # every target found: skip reading the remaining (~40 MB each) sources
-missing = [f for f, _ in FIXES if f not in done] + ([] if slot_waits_done else [f for f, _ in SLOT_WAITS])
+missing = [f for f, _ in FIXES if f not in done] + ([] if slot_waits_done else [f for f, _ in SLOT_WAITS]) + ([] if faces_done else [f for f, _ in FACE_FIXES])
 if missing:
     raise SystemExit('hotfix targets not found: ' + ', '.join(missing))
 print('[hotfix] ok')

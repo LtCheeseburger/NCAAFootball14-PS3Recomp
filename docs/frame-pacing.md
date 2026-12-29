@@ -88,6 +88,26 @@ An empty `RSX_CAP_ANCHOR_FLIP` reads as flip 0, so button presses meant for the 
 `pacing58` is therefore invalid. Its apparent proof that a longer wait limit cures the freeze does not count.
 The script now removes the variables and the report flags such runs.
 
+## Finding 4: people moved unevenly at a steady 60 FPS (2026-12-28)
+
+The pictures were 16.7 ms apart, but what they showed was not. LoopRender moves the camera and every player by the time since its last round, and it
+starts a round when it can: 12, 21, 17, 12 ms. So a player who runs at a steady speed went a little too far in one picture and not far enough in the next.
+
+`game/frame_timer.c` rounds each step of that thread to whole ticks of the display (59.94 a second). What rounding adds or leaves out goes to the next
+steps, and 5% of the rest is let through at once, so that a slow drift is followed.
+
+| Step between two pictures in plays | Shortest | Longest |
+|---|--:|--:|
+| Measured by the game | 12 ms | 21 ms |
+| Even steps | 16.6 ms | 16.9 ms |
+
+- No time is lost or gained: over 100,000 steps of a test the sum stays within one tick. The simulation, whose steps are fixed at 33.3 ms, is not touched.
+- `tools/test_frame_timer.c` checks this for plays, cutscenes, a slow PC and a display that runs 0.1% slower.
+- `NCAA_EVEN_STEPS=0` goes back to the measured steps.
+
+The game has three such timers (`func_005C5EC8` asks one whether its next round is due, `func_005C5B70` sets the step). `tools/ppu_hotfix.py` puts the
+change into the generated code on every build.
+
 ## Settings
 
 | Variable | `run_game.bat` | Meaning |
@@ -97,6 +117,8 @@ The script now removes the variables and the report flags such runs.
 | `GCM_SEMA_ACQUIRE`, `_MS` | 1, 250 | Honour the GPU label wait, for 250 ms at most |
 | `GCM_PARK_GRACE_MS` | 1000 | How long a park may stand before it is abandoned |
 | `GCM_PARK_LOG` | off | Print parks longer than this many ms |
+| `NCAA_EVEN_STEPS` | on | Whole display ticks for the drawing thread's steps |
+| `NCAA_LOOP_REST` | on | LoopSimulation sleeps until its next round is due |
 
 ## Checks
 

@@ -3,6 +3,10 @@
 Plan, 2026-12-15. It starts after [60fps-roadmap.md](60fps-roadmap.md): the game presented about 18 FPS in
 play on that day, and holds 60 there on fast PCs since 2026-12-24. Nothing here is built.
 
+**2026-12-28: built, in a simpler form.** Work items U1, U3 and U4 are done by the renderer alone: [in-between-pictures.md](in-between-pictures.md). It draws the
+game's own command list again with every matrix and bone moved, so the game's objects never had to be found in its memory (U2). The recommendation
+below was followed: the simulation keeps its fixed rate. U6, a faster simulation, was not touched.
+
 ## Recommendation
 
 **Run the simulation at a fixed rate and render more frames between its steps.** Do not run the game's

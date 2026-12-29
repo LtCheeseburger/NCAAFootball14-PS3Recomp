@@ -1,0 +1,141 @@
+"""Turn lifted PowerPC vector code into native vector instructions, statement by statement.
+
+The lifter writes every vector instruction as a call or a loop over bytes in memory (runtime/ppu/ppu_vmx.h). That is exact but slow: 36 us for a
+step that takes 2 us in native instructions. For the few functions where it matters, translate() rewrites the generated C++ of a function with the
+registers as local variables and each vector operation as its AVX2 or FMA equivalent. It knows the statements the lifter writes for the functions it
+is used on (tools/ppu_hotfix.py, faces) and stops at any other, so a change in the lifter cannot go by unseen.
+
+What differs from the exact version: a NaN is not told apart from another NaN, and the saturation flag is not kept.
+"""
+import re
+
+OPERATIONS = r"""static inline uint8_t  n_read8(uint64_t a)  { return vm_base[(uint32_t)a]; }
+static inline uint16_t n_read16(uint64_t a) { uint16_t v; memcpy(&v, vm_base + (uint32_t)a, 2); return __builtin_bswap16(v); }
+static inline uint32_t n_read32(uint64_t a) { uint32_t v; memcpy(&v, vm_base + (uint32_t)a, 4); return __builtin_bswap32(v); }
+static inline uint64_t n_read64(uint64_t a) { uint64_t v; memcpy(&v, vm_base + (uint32_t)a, 8); return __builtin_bswap64(v); }
+static inline void n_write16(uint64_t a, uint64_t x) { uint16_t v = __builtin_bswap16((uint16_t)x); memcpy(vm_base + (uint32_t)a, &v, 2); }
+static inline void n_write32(uint64_t a, uint64_t x) { uint32_t v = __builtin_bswap32((uint32_t)x); memcpy(vm_base + (uint32_t)a, &v, 4); }
+static inline void n_write64(uint64_t a, uint64_t x) { uint64_t v = __builtin_bswap64(x); memcpy(vm_base + (uint32_t)a, &v, 8); }
+static inline __m128i n_ld(uint32_t a) { return _mm_loadu_si128((const __m128i*)(vm_base + a)); }
+static inline void n_st(uint32_t a, __m128i v) { _mm_storeu_si128((__m128i*)(vm_base + a), v); }
+static inline __m128i n_w(__m128i v) { return _mm_shuffle_epi8(v, _mm_setr_epi8(3,2,1,0, 7,6,5,4, 11,10,9,8, 15,14,13,12)); }
+static inline __m128i n_h(__m128i v) { return _mm_shuffle_epi8(v, _mm_setr_epi8(1,0, 3,2, 5,4, 7,6, 9,8, 11,10, 13,12, 15,14)); }
+static inline __m128 n_f(__m128i v) { return _mm_castsi128_ps(n_w(v)); }
+static inline __m128i n_r(__m128 f) { return n_w(_mm_castps_si128(f)); }
+static inline __m128i n_seq(void) { return _mm_setr_epi8(0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15); }
+static inline __m128i n_lvsl(uint32_t a) { return _mm_add_epi8(_mm_set1_epi8((char)(a & 15)), n_seq()); }
+/* from a on, zeros after the end of its 16-byte line; and the start of a's line, moved to the end of the register */
+static inline __m128i n_lvlx(uint32_t a) { const __m128i i = n_lvsl(a); return _mm_shuffle_epi8(n_ld(a & ~15u), _mm_or_si128(i, _mm_cmpgt_epi8(i, _mm_set1_epi8(15)))); }
+static inline __m128i n_lvrx(uint32_t a) { return _mm_shuffle_epi8(n_ld(a & ~15u), _mm_sub_epi8(n_seq(), _mm_set1_epi8((char)(16 - (a & 15))))); }
+static inline __m128i n_sel(__m128i a, __m128i b, __m128i c) { return _mm_or_si128(_mm_andnot_si128(c, a), _mm_and_si128(b, c)); }
+static inline __m128i n_perm(__m128i a, __m128i b, __m128i c) { const __m128i i = _mm_and_si128(c, _mm_set1_epi8(15)); return _mm_blendv_epi8(_mm_shuffle_epi8(a, i), _mm_shuffle_epi8(b, i), _mm_slli_epi16(c, 3)); }
+static inline __m128i n_vmaddfp(__m128i a, __m128i b, __m128i c) { return n_r(_mm_fmadd_ps(n_f(a), n_f(c), n_f(b))); }
+static inline __m128i n_vaddfp(__m128i a, __m128i b) { return n_r(_mm_add_ps(n_f(a), n_f(b))); }
+static inline __m128i n_vcfsx(__m128i b) { return n_r(_mm_cvtepi32_ps(n_w(b))); }
+static inline __m128i n_vcfux(__m128i b) { b = n_w(b); return n_r(_mm_fmadd_ps(_mm_cvtepi32_ps(_mm_srli_epi32(b, 16)), _mm_set1_ps(65536.0f), _mm_cvtepi32_ps(_mm_and_si128(b, _mm_set1_epi32(0xFFFF))))); }
+static inline __m128i n_vctsxs(__m128i b) { const __m128 f = n_f(b); __m128i r = _mm_xor_si128(_mm_cvttps_epi32(f), _mm_castps_si128(_mm_cmpge_ps(f, _mm_set1_ps(2147483648.0f)))); return n_w(_mm_and_si128(r, _mm_castps_si128(_mm_cmpord_ps(f, f)))); }
+static inline __m128i n_cnt(__m128i b) { return _mm_and_si128(n_w(b), _mm_set1_epi32(31)); }
+static inline __m128i n_vslw(__m128i a, __m128i b) { return n_w(_mm_sllv_epi32(n_w(a), n_cnt(b))); }
+static inline __m128i n_vsrw(__m128i a, __m128i b) { return n_w(_mm_srlv_epi32(n_w(a), n_cnt(b))); }
+static inline __m128i n_vsraw(__m128i a, __m128i b) { return n_w(_mm_srav_epi32(n_w(a), n_cnt(b))); }
+static inline __m128i n_vrlw(__m128i a, __m128i b) { const __m128i x = n_w(a), c = n_cnt(b); return n_w(_mm_or_si128(_mm_sllv_epi32(x, c), _mm_srlv_epi32(x, _mm_sub_epi32(_mm_set1_epi32(32), c)))); }
+static inline __m128i n_vpkswss(__m128i a, __m128i b) { return n_h(_mm_packs_epi32(n_w(a), n_w(b))); }
+static inline __m128i n_vpkuwus(__m128i a, __m128i b) { const __m128i m = _mm_set1_epi32(0xFFFF); return n_h(_mm_packus_epi32(_mm_min_epu32(n_w(a), m), _mm_min_epu32(n_w(b), m))); }
+static inline __m128i n_vpkuwum(__m128i a, __m128i b) { const __m128i m = _mm_set1_epi32(0xFFFF); return n_h(_mm_packus_epi32(_mm_and_si128(n_w(a), m), _mm_and_si128(n_w(b), m))); }
+static inline __m128i n_vupksh(__m128i b) { return n_w(_mm_cvtepi16_epi32(n_h(b))); }
+static inline __m128i n_vcmpequw(__m128i a, __m128i b) { return _mm_cmpeq_epi32(a, b); }
+static inline __m128i n_vcmpgtsw(__m128i a, __m128i b) { return _mm_cmpgt_epi32(n_w(a), n_w(b)); }
+static inline __m128i n_vcmpgtuw(__m128i a, __m128i b) { const __m128i s = _mm_set1_epi32((int)0x80000000u); return _mm_cmpgt_epi32(_mm_xor_si128(n_w(a), s), _mm_xor_si128(n_w(b), s)); }
+"""
+
+def body(g, n):
+    i = g.index('void func_%s(ppu_context* ctx) {\n' % n); return g[i:g.index('\n}\n', i)].split('\n')[1:]
+def v(k): return 'v%s'%k
+def stmt(l,fn):
+    s=l.strip()
+    if not s or s.startswith('PPU_MM_SNAP') or s.startswith('/*'): return ''
+    if re.fullmatch(r'loc_\w+:',s): return s
+    m=re.search(r'ctx->lr = 0x\w+; (func_\w+)\(ctx\); DRAIN_TRAMPOLINE\(ctx\);',s)
+    if m:
+        f=m[1]
+        if f in('func_01406484','func_01406488'): return ''                      # save registers: they are locals here
+        if f=='func_005CA69C': return 'n_005CA69C(g);'
+        if f=='func_0069C19C': return 'memset(vm_base + (uint32_t)g[3], (int)g[4], (uint32_t)g[5]);'
+        if f=='func_005C1B7C': return 'return false;'                            # only without a scratch buffer: the caller checks that
+        raise SystemExit('call '+f)
+    if 'g_trampoline_fn' in s: return 'return true;'
+    if 'ctx->vr' in s:
+        t=re.fullmatch(r'\{ uint64_t ea = \((.*)\) & ~0xFULL; vm_raw_ld16\(&ctx->vr\[(\d+)\], ea\); \}',s)
+        if t: return '%s = n_ld((uint32_t)(%s) & ~15u);'%(v(t[2]),gp(t[1]))
+        t=re.fullmatch(r'\{ uint64_t ea = \((.*)\) & ~0xFULL; vm_raw_st16\(ea, &ctx->vr\[(\d+)\]\); \}',s)
+        if t: return 'n_st((uint32_t)(%s) & ~15u, %s);'%(gp(t[1]),v(t[2]))
+        t=re.fullmatch(r'\{ uint64_t ea = (.*?); uint32_t sh = .*? uint8_t\* d = \(uint8_t\*\)&ctx->vr\[(\d+)\]; for \(int i = 0; i < 16; i\+\+\) d\[i\] = (.*?); \}',s)
+        if t:
+            if t[3]=='(sh + (uint32_t)i < 16) ? m[sh + i] : 0': return '%s = n_lvlx((uint32_t)(%s));'%(v(t[2]),gp(t[1]))
+            if t[3]=='((uint32_t)i >= 16u - sh) ? m[i - (int)(16u - sh)] : 0': return '%s = n_lvrx((uint32_t)(%s));'%(v(t[2]),gp(t[1]))
+        t=re.fullmatch(r'\{ uint8_t b = \(uint8_t\)\(\((.*)\) & 0xF\); for \(int i = 0; i < 16; i\+\+\) \(\(uint8_t\*\)&ctx->vr\[(\d+)\]\)\[i\] = b \+ i; \}',s)
+        if t: return '%s = n_lvsl((uint32_t)(%s));'%(v(t[2]),gp(t[1]))
+        t=re.fullmatch(r'(?:\(void\))?vmx_(\w+)\(&ctx->vr\[(\d+)\], (.*)\);',s)
+        if t:
+            op,d,rest=t[1],t[2],t[3]; a=re.findall(r'&ctx->vr\[(\d+)\]',rest); extra=re.sub(r'&ctx->vr\[\d+\]|&?ctx->vscr|[, ]','',rest)
+            if extra not in('','0'): raise SystemExit('operand '+s)
+            if op not in OPS or len(a)!=OPS[op]: raise SystemExit('operation '+s)
+            return '%s = n_%s(%s);'%(v(d),op,', '.join(map(v,a)))
+        t=re.fullmatch(r'\{ uint32_t\* d = \(uint32_t\*\)&ctx->vr\[(\d+)\]; uint32_t val = \(\(uint32_t\*\)&ctx->vr\[(\d+)\]\)\[(\d)\]; d\[0\] = d\[1\] = d\[2\] = d\[3\] = val; \}',s)
+        if t: return '%s = _mm_shuffle_epi32(%s, %d);'%(v(t[1]),v(t[2]),int(t[3])*0x55)
+        t=re.fullmatch(r'\{ uint32_t v\[4\]; for\(int i=0;i<4;i\+\+\) v\[i\]=\(uint32_t\)\(int32_t\)(-?\d+); ppu_vstu4\(&ctx->vr\[(\d+)\],v\); \}',s)
+        if t: return '%s = n_w(_mm_set1_epi32(%s));'%(v(t[2]),t[1])
+        k=re.findall(r'&ctx->vr\[(\d+)\]',s); z=re.sub(r'&ctx->vr\[\d+\]','#',s); z=re.sub(r'\s+','',z)
+        U='{uint64_t*d=(uint64_t*)#;uint64_t*a=(uint64_t*)#;uint64_t*b=(uint64_t*)#;'
+        for op,x in(('_mm_and_si128','&'),('_mm_or_si128','|'),('_mm_xor_si128','^')):
+            if z in(U+'d[0]=a[0]%sb[0];d[1]=a[1]%sb[1];}'%(x,x),U+'for(inti=0;i<2;i++)d[i]=a[i]%sb[i];}'%x): return '%s = %s(%s, %s);'%(v(k[0]),op,v(k[1]),v(k[2]))
+        if z==U+'uint64_t*c=(uint64_t*)#;d[0]=(a[0]&~c[0])|(b[0]&c[0]);d[1]=(a[1]&~c[1])|(b[1]&c[1]);}': return '%s = n_sel(%s, %s, %s);'%(v(k[0]),v(k[1]),v(k[2]),v(k[3]))
+        if z.startswith('{constuint8_t*a=(constuint8_t*)#;constuint8_t*b=(constuint8_t*)#;uint8_td[16];for(inti=0;i<4;i++)') and z.endswith('memcpy(#,d,16);}'):
+            for x,op in(('x+y','add'),('x-y','sub')):
+                if '(uint32_t)(%s)'%x in z: return '%s = n_w(_mm_%s_epi32(n_w(%s), n_w(%s)));'%(v(k[2]),op,v(k[0]),v(k[1]))
+        if z=='{uint8_t*a=(uint8_t*)#;uint8_t*b=(uint8_t*)#;uint8_t*c=(uint8_t*)#;uint8_t*d=(uint8_t*)#;uint8_ttmp[16];for(inti=0;i<16;i++){uint8_tsel=c[i]&0x1F;tmp[i]=(sel<16)?a[sel]:b[sel-16];}memcpy(d,tmp,16);}':
+            return '%s = n_perm(%s, %s, %s);'%(v(k[3]),v(k[0]),v(k[1]),v(k[2]))
+        raise SystemExit('vector statement not known: '+s[:300])
+    return gp(s)
+OPS=dict(vmaddfp=3,vaddfp=2,vcfsx=1,vcfux=1,vctsxs=1,vrlw=2,vslw=2,vsrw=2,vsraw=2,vpkswss=2,vpkuwus=2,vpkuwum=2,vupksh=1,vcmpgtuw=2,vcmpgtsw=2,vcmpequw=2)
+def gp(s):
+    s=s.replace('ctx->gpr[','g[').replace('ctx->cr','cr').replace('ctx->xer','xer').replace('ctx->ctr','ctr').replace('ctx->lr','lr')
+    s=re.sub(r'\bvm_(read|write)(8|16|32|64)\(',r'n_\1\2(',s)
+    if 'ctx' in s: raise SystemExit('left over: '+s[:200])
+    return s
+def make(g, n, start=None):
+    L=body(g, n)
+    if start: L=L[next(i for i,l in enumerate(L) if l.startswith(start+':')):]
+    # follow the code from its start: only what can be reached is translated
+    lab_at={l.strip()[:-1]:i for i,l in enumerate(L) if re.fullmatch(r'loc_\w+:',l.strip())}; seen=set(); todo=[0]
+    while todo:
+        i=todo.pop()
+        while i<len(L) and i not in seen:
+            seen.add(i); x=L[i].strip()
+            for q in re.findall(r'goto (loc_\w+)',x):
+                if q not in lab_at: raise SystemExit('label missing: '+q)
+                todo.append(lab_at[q])
+            if 'g_trampoline_fn = (' in x or re.match(r'(goto|return)\b',x): break
+            i+=1
+    keep=[]
+    for i in sorted(seen):
+        t=stmt(L[i],n)
+        if t: keep.append(t+';' if t.endswith(':') else '    '+t)
+    lab=[k[:-2] for k in keep if k.startswith('loc_')]
+    txt='\n'.join(keep); miss={m for m in re.findall(r'goto (loc_\w+)',txt)}-set(lab)
+    if miss: raise SystemExit('labels missing: %s'%miss)
+    vs=sorted({int(x) for x in re.findall(r'\bv(\d+)\b',txt)})
+    dec=('    __m128i '+', '.join('v%d = _mm_setzero_si128()'%x for x in vs)+';\n') if vs else ''
+    return dec,txt,lab
+
+def translate(src, functions, helpers=()):
+    """C++ for `functions`, [(name, address, first label or None)], and for `helpers`, addresses of small functions they call. src is the generated
+    source that holds them. Each becomes static bool name(const uint64_t* gpr): false when it needs the lifted version."""
+    g = src.replace('\r\n', '\n'); out = [OPERATIONS]
+    for n in helpers:
+        d, t, _ = make(g, n)
+        out.append('static inline void n_%s(uint64_t* g) {\n    uint64_t lr = 0; (void)lr;\n%s\n}\n' % (n, t.replace('return true;', 'return;')))
+    for name, n, start in functions:
+        d, t, _ = make(g, n, start)
+        out.append('static __attribute__((noinline)) bool %s(const uint64_t* gin) {\n    uint64_t g[32]; memcpy(g, gin, sizeof g); uint32_t cr = 0, xer = 0; uint64_t ctr = 0, lr = 0; (void)lr; (void)ctr; (void)xer;\n%s%s\n}\n' % (name, d, t))
+    return '\n'.join(out)

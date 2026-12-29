@@ -475,3 +475,45 @@ waited for an archive header for good (`func_00EAD050`, `draws: 0`).
 - `edat_progress()` gives the percentage. The window's title shows it, and the freeze report does not count that time.
 
 Test: `tools/test_edat_guest_klicensee.py` in the toolkit; four of its new checks fail without the patch. Upstream candidate: yes.
+
+## Texture memory in blocks, texture checks on helper threads, a recorder thread (patch 0091)
+
+Three parts for a graphics thread that did everything itself. Each has its own file and its own switch.
+
+- `rsx_d3d12_texmem.h`, on by default, `RSX_TEX_BLOCKS=0` turns it off: guest textures are placed in blocks of 64 MB, which a thread takes from
+  Windows one ahead of need. `CreateCommittedResource` cost 0.2 ms a texture, 20 ms in the frame of a scene cut. The place of a retired texture is
+  free again when `grave_collect` releases it. `RSX_TEX_TIMES=1` logs count and time.
+- `rsx_d3d12_jobs.h`, off by default, `RSX_JOBS=<1-3>`: helper threads for independent pieces. The first use is the check whether the textures of
+  the last batch have changed (`tex_checks_start`). It starts with `render_frame`; a draw that binds a texture takes the answer, or does pieces
+  itself until it is there. A piece only reads guest memory and works on a copy of the slot. Test: `test_rsx_jobs.c`.
+- `rsx_d3d12_recorder.h`, off by default, `RSX_RECORD_THREAD=1`: `s_d3d.cmd_list` is a stand-in that copies each call into a ring, and one thread
+  makes the same calls on the real list, submits it, signals the fence and presents. `rec_sync()` comes before anything the recorder may still read:
+  a target or depth descriptor that is written again, or a list submitted from elsewhere. A list call the file does not know stops the program with
+  a message. Whoever adds one to the renderer adds it there too.
+
+Mesh checksums stay on the graphics thread: the title may overwrite the vertices as soon as the draw is taken.
+Upstream candidate: the texture blocks, yes; the threads after more games have run with them.
+
+## Pictures in between the title's own, and a FIFO thread that sleeps (patch 0092)
+
+**Pictures in between**, `rsx_d3d12_between.h`, `RSX_FPS`, off by default. What it does and how it was checked: [in-between-pictures.md](in-between-pictures.md).
+
+- Each half has its own command list (`s_bt.list`), so the list of picture N can run again while N+1 is recorded. The constants are rewritten in N's half
+  of `vp_cb`; `s_part_fence` and `s_bt.settled` keep the backend out of that half until the last extra picture is done.
+  The wait for them is not at the end of `render_frame` but in `half_ready()`, which every callback that writes to the half calls first. A new one has to
+  call it too.
+- `ResourceBarrier` on the title's list is a macro that calls `bt_note`: first and last state of every texture in the batch.
+- `BT_USE(surface, how)` marks each use of a render target, depth buffer, mip chain, screen copy and reduced copy. Whoever adds a surface that
+  lives from one picture to the next adds it to `bt_surface` too.
+- With it on, the picture goes to an own texture (`s_out.bb`), and "RSX display" copies that into a swap chain of three buffers. `frame_index` is
+  then the renderer's own count.
+- `wait_for_gpu` stops the extra pictures and puts every surface back first. So does a read by the guest.
+- `cellGcm_frame_time(ns)`: a host tells the title's own time of the frame that is built now. It travels with the flip (`cellGcm_flip_frame_time`).
+- `bt_moves` lists the vertex constants that hold positions. That list, and only that, is this game's.
+
+**The FIFO thread sleeps**, `cellGcm_rest(spin_us, max_ms)` in `cellGcmSys.c`: the thread that drains the FIFO looks for something to do for `spin_us`, then
+sleeps until the title writes to `put`, to the label an ACQUIRE waits for or to a park word, or until a vblank; for `max_ms` at most, so nothing depends on the
+wake-up. The coherence layer reports these writes. `spu_coh_watch_remove_unmark` (`spu_coherency.c`) also unmarks the line of a park word afterwards, as every
+store to a marked line takes a lock. `GCM_REST_LOG=1` counts how often and how long it slept.
+
+Upstream candidate: the sleeping thread, yes. The pictures in between once another title has given its own `bt_moves`.

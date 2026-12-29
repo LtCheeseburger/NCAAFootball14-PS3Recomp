@@ -194,7 +194,9 @@ add_executable(${PROJECT_NAME}
     main.cpp
     stubs.cpp
     spu_idle.c          # idle SPU job workers sleep (hooked in by tools/spu_hotfix.py)
+    frame_timer.c       # the game's frame timers: even steps, sleep between rounds (hooked in by tools/ppu_hotfix.py)
     crash_report.cpp    # crash, freeze and lost graphics device reports (run/reports)
+    slow_frames.cpp     # what the threads did in a late frame, for tests (NCAA_SLOW_FRAMES)
     perf_log.cpp        # performance log for other hardware (run/perf, docs/perf-test.md)
     shader_programs.cpp # the disc's shader programs, for pipelines built ahead of time (tools/pipelines.txt)
     reflections.cpp     # no reflection rebuilds that would draw the same picture again

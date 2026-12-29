@@ -14,6 +14,7 @@ wins over the file, and `NCAA_PICTURE=0` ignores the file (the measuring scripts
 
 | Option | Variable | Values |
 |---|---|---|
+| Frame rate | `RSX_FPS` | `0` (the original: 60 in plays, 30 in cutscenes), `display` (as many as the display shows), a number, `max`. The game's speed stays the same: [more](in-between-pictures.md) |
 | Resolution | `RSX_SCALE` | `720p` (the original), `900p`, `1080p`, `1440p`, `1800p`, `2160p`, or a factor: 1, 1.25, 1.5, 2, 2.5, 3 |
 | Edge smoothing | `RSX_AA` | `off`, `fxaa`, `smaa` |
 | Distant turf | `RSX_ANISO` | 1 (the game's own filter), 2, 4, 8, 16 |

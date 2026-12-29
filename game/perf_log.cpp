@@ -213,17 +213,31 @@ IDXGIAdapter3* put_graphics()
 /* SSD or hard disk, from the drive of a folder. The folder itself is not logged. */
 const char* drive_kind(const char* dir)
 {
-    char full[MAX_PATH], root[MAX_PATH], vol[64];
-    if (!dir || !*dir || !GetFullPathNameA(dir, sizeof full, full, NULL) || !GetVolumePathNameA(full, root, sizeof root) ||
-        !GetVolumeNameForVolumeMountPointA(root, vol, sizeof vol)) return "unknown";
-    vol[strlen(vol) - 1] = 0;      /* the device, not its root folder */
-    HANDLE h = CreateFileA(vol, 0, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
+    char vol[1024];
+    if (!dir || !*dir) return "unknown";
+    HANDLE h = CreateFileA(dir, 0, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
+    if (h == INVALID_HANDLE_VALUE) return "unknown";
+    const DWORD len = GetFinalPathNameByHandleA(h, vol, sizeof vol, VOLUME_NAME_GUID);      /* where a link leads */
+    CloseHandle(h);
+    char* const end = len && len < sizeof vol ? strchr(vol, '}') : NULL;
+    if (!end) return "unknown";
+    end[1] = 0;                    /* the device, not a folder on it */
+    h = CreateFileA(vol, 0, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
     if (h == INVALID_HANDLE_VALUE) return "unknown";
     STORAGE_PROPERTY_QUERY q = {}; q.PropertyId = StorageDeviceSeekPenaltyProperty; q.QueryType = PropertyStandardQuery;
     DEVICE_SEEK_PENALTY_DESCRIPTOR d = {}; DWORD n = 0;
     const BOOL ok = DeviceIoControl(h, IOCTL_STORAGE_QUERY_PROPERTY, &q, sizeof q, &d, sizeof d, &n, NULL);
     CloseHandle(h);
     return !ok ? "unknown" : d.IncursSeekPenalty ? "hard disk" : "SSD";
+}
+
+/* The disc folder can be made of links to files on another drive: ask where the data is. */
+const char* game_drive()
+{
+    const char* const disc = getenv("NCAA14_DISC");
+    if (!disc) return "unknown";
+    const std::string data = std::string(disc) + "\\PS3_GAME\\USRDIR\\data";
+    return drive_kind(GetFileAttributesA(data.c_str()) == INVALID_FILE_ATTRIBUTES ? disc : data.c_str());
 }
 
 IDXGIAdapter3* put_computer()
@@ -239,13 +253,14 @@ IDXGIAdapter3* put_computer()
     SYSTEM_POWER_STATUS ps = {}; GetSystemPowerStatus(&ps);
     put("windows: %lu.%lu.%lu\r\nscreen: %lux%lu at %lu Hz\r\npower: %s, battery %s\r\n", v.dwMajorVersion, v.dwMinorVersion, v.dwBuildNumber,
         dm.dmPelsWidth, dm.dmPelsHeight, dm.dmDisplayFrequency, ps.ACLineStatus == 0 ? "on battery" : "plugged in", ps.BatteryFlag & 128 ? "none" : "present");
-    put("game files on: %s, shader cache on: %s\r\n", drive_kind(getenv("NCAA14_DISC")), drive_kind(getenv("RSX_FP_CACHE_DIR")));
+    put("game files on: %s, shader cache on: %s\r\n", game_drive(), drive_kind(getenv("RSX_FP_CACHE_DIR")));
     put("settings:");
     for (const char* n : { "GCM_SEMA_ACQUIRE", "GCM_FLIP_VSYNC", "GCM_FLIP_AT", "D3D12_VSYNC", "GPU_OVERLAP", "RSX_LIVE_DRAW", "MESH_CACHE", "SHADER_READ_AHEAD",
-                           "AUDIO_HOLD", "NCAA_CUTSCENE_FPS", "NCAA_SPU_IDLE", "PS3_MUTE", "PS3_NO_AUDIO", "PS3_VERBOSE",
+                           "AUDIO_HOLD", "NCAA_CUTSCENE_FPS", "NCAA_SPU_IDLE", "NCAA_FACES", "NCAA_DLL_AHEAD", "RSX_JOBS", "RSX_RECORD_THREAD", "RSX_TEX_BLOCKS", "PS3_MUTE", "PS3_NO_AUDIO", "PS3_VERBOSE",
                            "RSX_SCALE", "RSX_UPSCALE", "RSX_AA", "RSX_ANISO", "RSX_SHARPEN", "RSX_SHADOWS", "RSX_AO", "RSX_VOLUMETRIC", "RSX_GRASS", "RSX_BLOOM", "RSX_GLARE",
-                           "RSX_DOF", "RSX_BRIGHTNESS", "RSX_CONTRAST", "RSX_SATURATION", "RSX_HDR", "RSX_HDR_WHITE", "RSX_HDR_PEAK" })
-        if (const char* e = getenv(n)) if (strlen(e) <= 6 && !strpbrk(e, "/\\:")) put(" %s=%s", n, e);
+                           "RSX_DOF", "RSX_BRIGHTNESS", "RSX_CONTRAST", "RSX_SATURATION", "RSX_HDR", "RSX_HDR_WHITE", "RSX_HDR_PEAK",
+                           "RSX_FPS", "NCAA_EVEN_STEPS", "NCAA_LOOP_REST", "NCAA_DRAIN_REST" })
+        if (const char* e = getenv(n)) if (strlen(e) <= 7 && !strpbrk(e, "/\\:")) put(" %s=%s", n, e);
     put("\r\ntimes in ms per frame. render: graphics thread, with gpuwait and present in it. hold: the game's own frame limit. gpu: graphics card.\r\nclock: a value for each second, the card's MHz.\r\n\r\n");
     return a;
 }

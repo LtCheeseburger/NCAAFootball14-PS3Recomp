@@ -31,7 +31,7 @@ struct Setup {
 /// The picture options: variable, name, hint, choices (value, name). The first choice is the original PS3 picture.
 /// run_game.bat reads them from run\picture.txt.
 type Choices = &'static [(&'static str, &'static str)];
-const PICTURE: [(&str, &str, &str, Choices); 7] = [
+const PICTURE: [(&str, &str, &str, Choices); 8] = [
     ("RSX_SCALE", "Resolution", "",
         &[("1", "720p (original)"), ("1080p", "1080p"), ("1440p", "1440p"), ("2160p", "4K")]),
     ("RSX_UPSCALE", "Upscaling", "for a window larger than that",
@@ -46,6 +46,8 @@ const PICTURE: [(&str, &str, &str, Choices); 7] = [
         &[("off", "Off (original)"), ("turf", "Better turf"), ("on", "Turf and 3D blades")]),
     ("RSX_HDR", "HDR", "HDR must be on in Windows",
         &[("off", "Off (original)"), ("on", "On")]),
+    ("RSX_FPS", "Frame rate", "pictures in between, same game speed",
+        &[("0", "Original"), ("display", "Display's rate"), ("max", "Uncapped")]),
 ];
 /// The sliders: variable, name, hint, lowest, highest, the original.
 const LEVELS: [(&str, &str, &str, u32, u32, u32); 10] = [
@@ -595,13 +597,13 @@ mod tests {
     fn picture_options() {
         // A file of the release that had four options.
         let p = Picture::read("RSX_SCALE=1440p\r\nRSX_AA=smaa\nRSX_ANISO=16\nRSX_SHARPEN=30\n");
-        assert_eq!(p, Picture { chosen: [2, 0, 2, 1, 0, 0, 0], level: [30, 0, 0, 100, 100, 100, 100, 100, 100, 200] });
+        assert_eq!(p, Picture { chosen: [2, 0, 2, 1, 0, 0, 0, 0], level: [30, 0, 0, 100, 100, 100, 100, 100, 100, 200] });
         assert!(Picture::read(&p.text()) == p);
-        let p = Picture::read("RSX_UPSCALE=fsr\nRSX_SHADOWS=4\nRSX_GRASS=on\nRSX_HDR=on\nRSX_BLOOM=0\nRSX_VOLUMETRIC=70\nRSX_CONTRAST=900\nRSX_HDR_WHITE=1\n");
-        assert_eq!(p, Picture { chosen: [0, 1, 0, 0, 2, 2, 1], level: [0, 0, 70, 0, 100, 100, 100, 150, 100, 80] });
+        let p = Picture::read("RSX_UPSCALE=fsr\nRSX_SHADOWS=4\nRSX_GRASS=on\nRSX_HDR=on\nRSX_BLOOM=0\nRSX_VOLUMETRIC=70\nRSX_CONTRAST=900\nRSX_HDR_WHITE=1\nRSX_FPS=display\n");
+        assert_eq!(p, Picture { chosen: [0, 1, 0, 0, 2, 2, 1, 1], level: [0, 0, 70, 0, 100, 100, 100, 150, 100, 80] });
         assert!(Picture::read(&p.text()) == p);
         assert!(Picture::read("RSX_SCALE=9000p\nRSX_SHARPEN=lots\nPATH=x\n") == Picture::default());
-        assert_eq!(Picture::default().text(), "RSX_SCALE=1\nRSX_UPSCALE=cubic\nRSX_AA=off\nRSX_ANISO=1\nRSX_SHADOWS=1\nRSX_GRASS=off\nRSX_HDR=off\n\
+        assert_eq!(Picture::default().text(), "RSX_SCALE=1\nRSX_UPSCALE=cubic\nRSX_AA=off\nRSX_ANISO=1\nRSX_SHADOWS=1\nRSX_GRASS=off\nRSX_HDR=off\nRSX_FPS=0\n\
             RSX_SHARPEN=0\nRSX_AO=0\nRSX_VOLUMETRIC=0\nRSX_BLOOM=100\nRSX_GLARE=100\nRSX_DOF=100\nRSX_BRIGHTNESS=100\nRSX_CONTRAST=100\n\
             RSX_SATURATION=100\nRSX_HDR_WHITE=200\n");
     }

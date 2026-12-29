@@ -153,6 +153,34 @@ Heaviest scenes, 2,500-3,500 draws: only the runs of December 20 showed enough o
   the effect of the core count only. It is not a result for an old PC.
 - The opponent differs between runs, always at Alabama. Uniforms, crowd and shots differ with it. Do not trust a difference of a few percent.
 
+## Four slow cores (2026-12-28)
+
+Two more threads were polling, and on four cores they took what the others needed.
+
+- **Graphics.** Between two passes over the command ring it looked for work without a pause: a whole core at a high priority. It now looks for 50 us
+  (10 us with 8 logical processors or fewer) and then sleeps until the game writes a command or the label it waits for, or the display refreshes.
+  2 ms at most. `NCAA_DRAIN_REST=<us>`, 0 polls as before.
+- **LoopSimulation.** It asked "is the next round due?" over and over. It now sleeps until 1 ms before that. `NCAA_LOOP_REST=0` turns it off.
+
+Test: four cores of the 9900X, each slowed by a second program on its other half (`hog.exe`). The same exhibition, 720p, runs of 200 s.
+
+| | Before (`c4_base1`) | Now, four runs |
+|---|--:|--:|
+| Cutscenes, FPS | 17.1 | 30.2 to 30.5 |
+| Cutscenes, slowest 1% | 0.5 | 15 to 19 |
+| Longest stop | 2.9 s | 0.09 to 0.12 s |
+| Plays, FPS | 33, from only 44 frames | 48.5 to 51 |
+| Plays, slowest 1% | 10 | 17.5 to 22 |
+| Cores busy, of 4 | 3.9 | 3.2 to 3.45 |
+| Graphics thread | 96% of a core | 41 to 45% |
+
+- The runs with today's changes are up to 4 FPS apart, so smaller differences mean nothing.
+- `PS3_USLEEP_SPIN_US=200` instead of 3000 (the section on short sleeps) and `RSX_JOBS=1` made no difference beyond that. The defaults stay.
+- What is left in plays is real work: LoopRender and LoopSimulation at 60% of a core each, graphics 45 to 55%, five job workers at 20 to 25% each and
+  the sound at 35%.
+- With `RSX_FPS=60` the display still gets a new picture at every refresh: the renderer fills the gaps ([in-between pictures](in-between-pictures.md)).
+- An i5-4690K or i7-4770K is slower per core than this stand-in. Nobody has run the game on one yet.
+
 ## Still to do before this counts as finished
 
 - One more run of the old polling build on its own; the worker fix now has two runs without the sleep switch and three with it.

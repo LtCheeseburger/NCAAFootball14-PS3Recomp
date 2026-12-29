@@ -97,6 +97,7 @@ extern int32_t g_sys_process_exit_code;
 uint8_t* vm_base = nullptr;
 extern uint32_t ppu_vm_size;                  /* ppu_loader.cpp: the OOB guard */
 int ncaa_game_load(void);                    /* game_host.cpp: only when the lifted code is a library */
+void ncaa_game_read_ahead(void);             /* game_host.cpp, the same */
 int ncaa_fifo_pending(void);                  /* game/ncaa_debug.c: ctrl->put != get */
 int cellGcm_fifo_kick_pending(void);         /* cellGcmSys.c: a park word was rewritten */
 
@@ -283,6 +284,15 @@ static DWORD WINAPI vblank_clock(LPVOID)
     return 0;
 }
 
+extern "C" int cellGcm_rest(unsigned spin_us, unsigned max_ms);     /* cellGcmSys.c */
+/* Logical processors this program may use. */
+static unsigned ncaa_processors(void)
+{
+    DWORD_PTR own = 0, all = 0; unsigned n = 0;
+    if (GetProcessAffinityMask(GetCurrentProcess(), &own, &all)) for (; own; own &= own - 1) n++;
+    if (!n) { SYSTEM_INFO si; GetSystemInfo(&si); n = si.dwNumberOfProcessors; }
+    return n;
+}
 extern "C" void ncaa_report_closing(void);      /* game/crash_report.cpp: closing a frozen game writes its report */
 extern "C" volatile long g_ncaa_test_freeze;   /* game/crash_report.cpp: NCAA_REPORT_TEST=freeze */
 
@@ -305,6 +315,9 @@ static DWORD WINAPI frame_clock(LPVOID)
     int rsx_ok = (rsx_backend_init(WINDOW_WIDTH, WINDOW_HEIGHT, title) == 0);
     fprintf(stderr, "[rsx] %s backend init %s\n", RSX_BACKEND_NAME,
             rsx_ok ? "OK -- window open" : "FAILED");
+#ifdef NCAA_GAME_DLL_HOST
+    ncaa_game_read_ahead();
+#endif
 
     unsigned  last_flip = 0;
     LONG      last_vblank = 0;
@@ -316,6 +329,11 @@ static DWORD WINAPI frame_clock(LPVOID)
     LARGE_INTEGER clk_f, clk_t0, clk_it; QueryPerformanceFrequency(&clk_f); QueryPerformanceCounter(&clk_t0);
     double clk_max = 0, clk_drain = 0, clk_pres = 0, clk_pump = 0; unsigned long clk_n = 0;
     const int drain_spin = !(getenv("NCAA_DRAIN_SPIN") && atoi(getenv("NCAA_DRAIN_SPIN")) == 0);
+    /* The thread looks for new commands for this long, then sleeps until they come (cellGcm_rest). NCAA_DRAIN_REST=0 polls
+     * as before December 28: a whole core at a high priority, mostly for nothing. */
+    const char* const rest = getenv("NCAA_DRAIN_REST");
+    const unsigned drain_look_us = rest && *rest ? (unsigned)atoi(rest) : ncaa_processors() <= 8 ? 10 : 50;
+    const int drain_rest = drain_look_us != 0;
     auto clk_ms = [&](LARGE_INTEGER a) { LARGE_INTEGER b; QueryPerformanceCounter(&b); return (double)(b.QuadPart - a.QuadPart) * 1000.0 / (double)clk_f.QuadPart; };
     for (;;) {
         while (g_ncaa_test_freeze) Sleep(100);
@@ -335,7 +353,8 @@ static DWORD WINAPI frame_clock(LPVOID)
          * renderer fences many times per frame: the game crawled at ~1 fps.
          * Drain again almost at once while the ring holds unconsumed commands;
          * idle at 1 ms otherwise (timeBeginPeriod(1) is set in main). */
-        if (rsx_ok && (ncaa_fifo_pending() || cellGcm_fifo_kick_pending())) SwitchToThread();
+        if (rsx_ok && !drain_rest && (ncaa_fifo_pending() || cellGcm_fifo_kick_pending())) SwitchToThread();
+        else if (rsx_ok && drain_rest) cellGcm_rest(drain_look_us, 2);
         else if (rsx_ok && drain_spin) {
             /* Watch ctrl->put for up to ~2 ms instead of sleeping. EA's renderer
              * waits for ring space after each kick (LoopRender spent ~60% of
@@ -548,6 +567,7 @@ static int run_guest(uint32_t entry, uint32_t stack_top) { return ppu_run(entry,
 /* NCAA14 watchdog hooks (see NCAA_WATCHDOG in main). */
 extern "C" void ncaa_sdl_input_start(void);  /* game/sdl_input.cpp */
 extern "C" void ncaa_report_start(void);     /* game/crash_report.cpp */
+extern "C" void ncaa_slow_frames_start(void);     /* game/slow_frames.cpp */
 extern "C" void ncaa_perf_start(void);       /* game/perf_log.cpp */
 extern "C" void ncaa_shaders_start(void);    /* game/shader_programs.cpp */
 extern "C" void ncaa_dump_sync_objects(void); /* game/ncaa_debug.c */
@@ -574,6 +594,7 @@ int main(int argc, char** argv)
     printf("=== ps3recomp game runner ===\n");
 
     ncaa_report_start();      /* crash, freeze and lost graphics device reports */
+    ncaa_slow_frames_start();
     ncaa_perf_start();        /* the performance log (NCAA_PERF_LOG=0: off) */
     ncaa_shaders_start();     /* pipelines built ahead of time, during the intro and the menus */
     ncaa_sdl_input_start();   /* SDL3 gamepads -> cellPad (game/sdl_input.cpp) */

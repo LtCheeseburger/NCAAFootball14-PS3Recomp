@@ -35,3 +35,7 @@ EXPORTS
     spu_wrch
     ncaa_spu_busy
     ncaa_spu_lap
+    ncaa_spu_rest
+    ncaa_timer_step
+    ncaa_timer_left
+    ncaa_loop_rest

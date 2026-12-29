@@ -7,6 +7,7 @@
 #include <windows.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <intrin.h>
 
@@ -59,6 +60,45 @@ static bool cpu_has_avx2_fma(void)
     return (r[1] & 1 << 5) != 0;
 }
 
+/* Windows reads a program file in pieces of a few pages, each when its code first runs. game.dll has more than 400 MB, and
+ * a scene that is new runs hundreds of new pieces: from a hard disk the first stadium of a day stood still for 3 to 7 s
+ * (docs/loading-pauses.md). So the whole file is asked for in large pieces, from a thread of its own. The graphics
+ * thread starts it when the window is up. Started with the library it kept the window away for 10 s instead of 3, and
+ * started with the first picture it made the opening stand still for 2 to 5 s.
+ * NCAA_DLL_AHEAD=<n> sets the size of a piece in MB (4); 0 leaves it to Windows. */
+static HMODULE s_dll;
+static size_t s_piece = 4;
+
+static DWORD WINAPI read_ahead(LPVOID dll)
+{
+    char* base = (char*)dll;
+    const IMAGE_NT_HEADERS* nt = (const IMAGE_NT_HEADERS*)(base + ((const IMAGE_DOS_HEADER*)base)->e_lfanew);
+    const size_t size = nt->OptionalHeader.SizeOfImage, piece = s_piece << 20;
+    MEMORYSTATUSEX m = { sizeof m };
+    if (!GlobalMemoryStatusEx(&m) || m.ullAvailPhys < size + (2ull << 30)) {    /* the game itself needs about 2 GB */
+        fprintf(stderr, "[game] game.dll not read ahead: %llu MB of memory free\n", m.ullAvailPhys >> 20);
+        return 0;
+    }
+    const ULONGLONG t = GetTickCount64();
+    for (size_t at = 0; at < size; at += piece) {
+        WIN32_MEMORY_RANGE_ENTRY r = { base + at, size - at < piece ? size - at : piece };
+        if (!PrefetchVirtualMemory(GetCurrentProcess(), 1, &r, 0)) {
+            fprintf(stderr, "[game] game.dll not read ahead: Windows error %lu at %zu MB\n", GetLastError(), at >> 20);
+            return 0;
+        }
+    }
+    fprintf(stderr, "[game] game.dll read ahead: %zu MB in %.1f s\n", size >> 20, (GetTickCount64() - t) / 1000.0);
+    return 0;
+}
+
+extern "C" void ncaa_game_read_ahead(void)
+{
+    const char* e = getenv("NCAA_DLL_AHEAD");
+    if (e && *e) s_piece = strtoul(e, NULL, 10);
+    if (s_dll && s_piece)
+        if (HANDLE th = CreateThread(NULL, 0, read_ahead, s_dll, 0, NULL)) CloseHandle(th);
+}
+
 extern "C" int ncaa_game_load(void)
 {
     /* The library reaches the two per-thread slots through entry 0 of the
@@ -80,6 +120,7 @@ extern "C" int ncaa_game_load(void)
         fail(msg);
         return 0;
     }
+    s_dll = dll;
     game_start_fn start = (game_start_fn)(void*)GetProcAddress(dll, "game_start");
 
     /* tools/build_game_dll.py compiles for the processor it runs on. */

@@ -5,7 +5,7 @@ root=Path(__file__).resolve().parents[1]
 out=root/'build/texture-checksum';out.mkdir(exist_ok=True)
 p=Path(os.environ.get('RSX_TEST_BACKEND',str(root/'external/ps3recomp/libs/video/rsx_d3d12_backend.c')))
 s=p.read_text(encoding='utf-8');start=s.index('static u32 tex_csum(');end=s.index('/* The DXGI format',start)
-chain=s[s.index('static int tex_csum_turns('):s.index('static int vp_upload_tex_slot(')]
+c=s.index('static u32 vp_tex_chain_csum(');chain=s[s.index('static int tex_csum_turns('):s.index('\n}\n',c)+3]
 v=(root/'external/ps3recomp/libs/video/rsx_vertex_fetch.c').read_text(encoding='utf-8')
 a=v.index('static inline u64 mix64(');hashes=v[a:v.index('\n}\n',v.index('u64 rsx_bytes_hash(',a))+3]
 source=r'''#include <stdint.h>
