@@ -1,5 +1,5 @@
-NCAA Football 14 for Windows: test release "PerfTest-Dev"
-=========================================================
+NCAA Football 14 for Windows: test release "PerfTest-Dev", December 30
+======================================================================
 
 This package holds NO game code and NO game data. It turns YOUR OWN copy of
 NCAA Football 14 (PS3, BLUS31159) into a PC version, on your PC, once.
@@ -49,11 +49,22 @@ If something goes wrong
     never the .dmp file: that one holds game memory.
   - Do not send anyone game.dll or EBOOT.ELF. They contain the game.
 
-"Picture" in the launcher draws the game at 1080p, 1440p or 4K, smooths edges,
-sharpens the picture, the distant turf and the shadows, and changes colors,
-glow and blur. HDR needs a display with HDR switched on in Windows. The
-original PS3 picture is the default. If the game slows down, choose a lower
-resolution.
+The launcher chooses the first picture settings for your PC: from the graphics
+card's memory, the display and the processor. It never goes below the
+original 720p. "Picture" in the launcher changes them: 720p to 8K, smoother
+edges, a sharper picture, turf, shadows and grass, light beams, colors, glow
+and blur. HDR needs a display with HDR switched on in Windows. If the game
+slows down, choose a lower resolution. The choice for other graphics cards is
+an estimate from the one card we have: tell us if it was wrong for yours.
+
+Frame rate: the game runs plays at 60 and cutscenes at 30, as on the console.
+"Uncapped" draws pictures in between and shows as many as your PC manages, at
+the same game speed. "Frame rate" on the Picture screen sets a limit or the
+original rate.
+
+"Performance" in the launcher shows what limits this PC after a game, and
+"Best for this PC" sets the options to match. A processor that cannot hold 60
+in plays can run them at a steady 30, at the game's own speed.
 
 Saves are in your user folder, under
 Saved Games\NCAA Football 14 Recompiled. A new release, or a deleted one,
@@ -61,12 +72,11 @@ keeps them. "Saves" in the launcher puts an older version back, deleted ones
 included, and brings saves in from RPCS3.
 
 If you have an older PerfTest-Dev release:
-  - From December 25 or 26: close the launcher, extract this ZIP to the same
-    place as before and replace the files. Your setup, your folders and your
-    saves stay, and you can press PLAY right away.
-  - From December 24: extract to a new folder and set up again, once. Your
-    saves are in the old release's gamedata folder. Press "Saves" and
-    bring them in from there, before you delete the old release.
+  Extract this ZIP to a new folder and set up again, once: the game is made
+  differently now. Then delete the old folder.
+  - From December 25 or later: your saves are in your user folder and stay.
+  - From December 24: your saves are in the old release's gamedata folder.
+    Press "Saves" and bring them in from there, before you delete it.
 
 Expect crashes on hardware we have not seen. Full games and a Dynasty season
 work on our PC. Road to Glory is untested.

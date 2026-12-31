@@ -14,7 +14,7 @@ built on [ps3recomp](https://github.com/sp00nznet/ps3recomp) with a D3D12 backen
 
 ## Status
 
-**December 27, 2026 · [PerfTest-Dev](https://github.com/LtCheeseburger/NCAAFootball14-PS3Recomp/releases/tag/PerfTest-Dev) · Windows x64 · Patch 0079**
+**December 30, 2026 · [PerfTest-Dev](https://github.com/LtCheeseburger/NCAAFootball14-PS3Recomp/releases/tag/PerfTest-Dev-2026-12-30) · Windows x64 · Patch 0127**
 
 > **Have a different PC? [Send a performance log](docs/perf-test.md).** The game writes one small text
 > file per run. It shows us what holds the frame rate back on your processor and graphics card.
@@ -23,32 +23,32 @@ built on [ps3recomp](https://github.com/sp00nznet/ps3recomp) with a D3D12 backen
 without a crash, two of them in one 2-hour run, with the official v1.02 executable and CFBR data. A
 Dynasty went through a whole season into its second year, and settings, rosters and Dynasties reload
 after a restart. Those games ran on
-versions up to December 25. The current one has not played a full game yet, and a test build close to it froze once while
-a stadium loaded. Expect crashes and freezes. Road to Glory and the other
+versions up to December 25. The version of December 30 started ten times in a row and played one full game of 61 minutes
+without a fault, on the same PC. Nobody has played it by hand for long yet. Expect crashes and freezes. Road to Glory and the other
 modes need testing.
 
-The [release](https://github.com/LtCheeseburger/NCAAFootball14-PS3Recomp/releases/tag/PerfTest-Dev) is a ZIP with a
+The [release](https://github.com/LtCheeseburger/NCAAFootball14-PS3Recomp/releases/tag/PerfTest-Dev-2026-12-30) is a ZIP with a
 setup program. `ncaa14.exe` holds only our own code. The recompiled game, `game.dll`, is made on your PC
 from your own copy: [how that works](docs/setup-program.md).
 
 | Area | Latest evidence |
 |---|---|
 | Boot and menus | Official v1.02 gets past the intro. Menus run at 60 FPS. |
-| Performance | One full game on a Ryzen 9 9900X and RTX 4070 at 1280x720: plays average 59.8 FPS (slowest 1%: 45), cutscenes 29.9 (slowest 1%: 20, short stalls at scene cuts). One other PC has been measured, a Ryzen 5 2600X with a Radeon RX 5500 XT: plays 23 FPS and cutscenes 26 before patches 0078 and 0079, which nearly halve the graphics work. **Not measured there since.** A Ryzen 9 5900X with an RTX 3070 averages 59 in plays and 30 in cutscenes, with dips while new shaders are prepared. |
+| Performance | One full game on a Ryzen 9 9900X and RTX 4070 at 1280x720 on December 30: plays average 59.9 FPS (slowest 1%: 56), cutscenes 30.0 (slowest 1%: 27, six frames over 0.1 s at scene cuts). Plays keep about 1.7 processor cores busy, and hold 60 on three cores that are shared with another program: [measurements](docs/performance-baseline.md). One other PC has been measured, a Ryzen 5 2600X with a Radeon RX 5500 XT: plays 23 FPS and cutscenes 26 before patches 0078 and 0079, which nearly halve the graphics work. **Not measured there since.** A Ryzen 9 5900X with an RTX 3070 averages 59 in plays and 30 in cutscenes, with dips while new shaders are prepared. |
 | Saves | The last 10 versions of each save are kept. **Saves** in the launcher puts one back, deleted ones included. |
-| Picture options | In the source, not in the release yet: 1080p to 8K, FSR 1, FXAA or SMAA, sharpening, a 16x turf filter, sharper shadows, contact shadows, light beams, better grass, HDR, color, less glow, flares or blur, and more than 60 pictures a second [at the same game speed](docs/in-between-pictures.md). **Picture** in the launcher. Off by default: [what they do and cost](docs/picture-options.md). |
-| Older PCs | In the source, not in the release yet: **Performance** in the launcher shows what limits this PC and offers a steady 30 FPS in plays for a processor that cannot hold 60, at the game's own speed. [How it works](docs/older-pcs.md). No PC of 2013 has been measured. |
+| Picture options | 1080p to 8K, FSR 1, FXAA or SMAA, sharpening, a 16x turf filter, sharper shadows, contact shadows, light beams, better grass, HDR, color, less glow, flares or blur, and more than 60 pictures a second [at the same game speed](docs/in-between-pictures.md). **Picture** in the launcher. A new copy gets its first settings from the graphics card, the display and the processor, never below 720p; the steps for other cards are estimates from one RTX 4070: [how they are chosen](docs/performance-launcher.md), [what the options do and cost](docs/picture-options.md). |
+| Older PCs | **Performance** in the launcher shows what limits this PC and offers a steady 30 FPS in plays for a processor that cannot hold 60, at the game's own speed. [How it works](docs/older-pcs.md). No PC of 2013 has been measured. |
 | Gameplay | The game and play clocks keep real time. Kicks, movement and animation speed are not compared with a console yet. |
 | Sound | No gaps in a full game on the test PC, once it has loaded. Slower PCs are not measured. |
 | Field, players, score bar | Patches 0047 to 0050 fixed the turf, pink shoulders, torn sleeves and the score bar. |
 | Stadium | Glare, haze and night lighting still need comparison against an independent reference. Crowd and exposure differ slightly from the RPCS3 replay. |
-| Crashes and freezes | Known: a rare freeze while the stadium loads. The cause is fixed in the source, not in the release yet. Each writes a report to `run\reports`. Its `.dmp` file holds game memory: do not post it. |
+| Crashes and freezes | The rare freeze while the stadium loads and the stops of 2.5 s on PCs with few cores are fixed in this release. Each writes a report to `run\reports`. Its `.dmp` file holds game memory: do not post it. |
 
 RPCS3 comparisons replay frames recorded from this build. They check our graphics
 work, not the game memory behind it. No independent RPCS3 gameplay was available.
 
-The game sets its own frame rate: 60 FPS in plays, 30 in cutscenes. This release follows
-it. v0.1.0-alpha.2 is much slower. Set `GCM_SEMA_ACQUIRE=0` to remove the limit.
+The game sets its own frame rate: 60 FPS in plays, 30 in cutscenes. This release keeps that speed and, unless
+a limit is chosen, shows pictures in between: as many as the PC manages. v0.1.0-alpha.2 is much slower. `GCM_SEMA_ACQUIRE=0` removes the game's own limit, for tests.
 
 [Renderer status and known issues](docs/renderer-handoff.md) · [Performance](docs/performance-baseline.md) · [Performance test](docs/perf-test.md) · [Roadmap](docs/roadmap.md) · [PC port roadmap](docs/pc-port-roadmap.md) · [Technical plan](PLAN.md) · [Optimization and graphics plan](docs/optimization-plan.md) · [60 FPS plan](docs/60fps-roadmap.md) · [Progress log](docs/progress.md)
 
@@ -58,7 +58,7 @@ You need Windows 10 or 11 x64, a Direct3D 12 graphics card, 8 GB of memory (16 i
 setup, your own disc dump (BLUS31159), the official v1.02 update, and RPCS3 to decrypt the update's program once.
 
 1. Decrypt `USRDIR\EBOOT.BIN` of the v1.02 update with RPCS3: [steps](docs/inputs.md#decrypting-it-yourself).
-2. Download the ZIP from the [release page](https://github.com/LtCheeseburger/NCAAFootball14-PS3Recomp/releases/tag/PerfTest-Dev)
+2. Download the ZIP from the [release page](https://github.com/LtCheeseburger/NCAAFootball14-PS3Recomp/releases/tag/PerfTest-Dev-2026-12-30)
    and extract all of it to a folder of your own.
 3. Start `NCAA14-Launcher.exe`, choose the disc folder, the update folder and the decrypted `EBOOT.ELF`, and press **SET UP**.
    It runs once. You can use the PC meanwhile, and it continues where it was if you stop it.
@@ -79,7 +79,7 @@ Never pass on `game.dll` or `EBOOT.ELF`: they contain the game.
 ## Build it yourself: setup
 
 ```powershell
-git clone --recursive --branch PerfTest-Dev https://github.com/LtCheeseburger/NCAAFootball14-PS3Recomp.git
+git clone --recursive --branch PerfTest-Dev-2026-12-30 https://github.com/LtCheeseburger/NCAAFootball14-PS3Recomp.git
 cd NCAAFootball14-PS3Recomp
 ```
 

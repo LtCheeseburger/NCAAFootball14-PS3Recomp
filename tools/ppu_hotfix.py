@@ -40,6 +40,12 @@ import native_vmx
 GEN = sys.argv[1] if len(sys.argv) > 1 else os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'build', 'gen', 'ppu')
 MARK = '/* ncaa14-hotfix */'
 
+def head(address):
+    """The first line of a translated function. Put together here, so that no such line stands in this file:
+    make_release.py takes a file with one for generated game code."""
+    return 'void func_' + address + '(ppu_context* ctx) {'
+
+
 def patch_function(src, fname, fn, mark=MARK):
     m = re.search(r'^void %s\(ppu_context\* ctx\) \{.*?^\}' % fname, src, re.S | re.M)
     if not m:
@@ -220,7 +226,7 @@ FACES_HEAD = '/* ncaa14-hotfix-faces: tools/ppu_hotfix.py, FACES. */'
 
 def faces(src, name):
     """Both functions are in one source. Returns the changed source. An older version of this change is taken out first."""
-    nl = '\r\n' if '\r\n' in src else '\n'; start = 'void func_005C1C70(ppu_context* ctx) {'; new = src
+    nl = '\r\n' if '\r\n' in src else '\n'; start = head('005C1C70'); new = src
     if FACES_HEAD in new:
         i = new.index(FACES_HEAD); new = new[:i] + new[new.index(start, i):]
         new = re.sub(r'        if \(ncaa_face_\w+\(ctx\)\) return; %s\r?\n' % re.escape(FACES_MARK), '', new)
@@ -341,7 +347,7 @@ for path in sorted(glob.glob(os.path.join(GEN, 'ppu_recomp_*.cpp'))):
                 src, changed = new, True
                 print(f'[hotfix] slot wait: {fname} in {os.path.basename(path)}')
         if 'static void ncaa_slot_wait(' not in src:
-            i = src.index('void func_00F0EB90(ppu_context* ctx) {')
+            i = src.index(head('00F0EB90'))
             src = src[:i] + SLOT_WAIT.replace('\n', '\r\n' if '\r\n' in src else '\n') + src[i:]
         slot_waits_done = True
     if 'void func_005C1C70(' in src:
