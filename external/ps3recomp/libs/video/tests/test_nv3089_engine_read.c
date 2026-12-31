@@ -22,6 +22,7 @@
  *   (gcc: -ffunction-sections -fdata-sections -Wl,--gc-sections)
  */
 #include "../cellGcmSys.c"
+#include "fifo_fast_stub.h"
 #include "../rsx_tiling.c"
 #include <stdio.h>
 #include <stdlib.h>

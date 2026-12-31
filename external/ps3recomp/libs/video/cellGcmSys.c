@@ -2942,6 +2942,39 @@ static void gcm_rsx_process_fifo_unlocked(void)
             why = "no-io-mapping";
             break;
         }
+        /* FIFO_FAST=0 off: ordinary commands in one call, up to `put`, the next queued flip or hand-off, or the end of
+         * the IO page; it stops at the first word that needs any of the questions below. At most 16 KB at a time:
+         * cellGcm_fifo_recycle and gcm_fifo_next_segment watch s_fifo_getoff move. Off with the diagnostics that look at
+         * every word. FIFO_AHEAD=<bytes>: how far ahead it asks for the list's cache lines. */
+        { static int fast = -1; static u32 ahead;
+          if (fast < 0) {
+              static const char* const off[] = { "GCM_NOP_RECHECK", "GCM_WORD_TRACE", "GCM_OP_HIST", "GCM_OP_HIST_FLIP", "TCONST_FIFO",
+                                                 "GCM_SUBCH1_2D", "GCM_SUBCH_HIST", "GCM_RECDBG", "RSX_TRACE" };
+              const char* e = getenv("FIFO_FAST"); fast = !(e && *e == '0');
+              for (unsigned k = 0; k < sizeof off / sizeof off[0]; k++) { const char* o = getenv(off[k]); if (o && *o && *o != '0') fast = 0; }
+              e = getenv("FIFO_AHEAD"); ahead = e && *e ? (u32)atoi(e) : 512u;
+              if (rsx_rrc_enabled()) fast = 0;
+          }
+          if (fast && !wdiag && !park_off && legacy_state_live) {
+              u32 lim = (s_fifo_getoff | 0xFFFFFu) + 1u;
+              if (lim - s_fifo_getoff > 0x4000u) lim = s_fifo_getoff + 0x4000u;
+              if (put > s_fifo_getoff && put < lim) lim = put;
+              const u32 h = s_flip_at_head, ho = s_ho_head;
+              if (h != s_flip_at_tail) {
+                  atomic_thread_fence(memory_order_acquire);
+                  const u32 f = s_flip_at[h % GCM_FLIP_AT_N].io; if (f > s_fifo_getoff && f < lim) lim = f; }
+              if (ho != s_ho_tail) { const u32 f = s_ho_from[ho % GCM_HO_Q]; if (f > s_fifo_getoff && f < lim) lim = f; }
+              u32 heads = 0, last = 0;
+              const u32 n = rsx_fifo_fast(&s_state, vm_base + ea, (lim - s_fifo_getoff) >> 2, ahead, &heads, &last);
+              if (n) {
+                  const u32 at = s_fifo_getoff + last * 4u;
+                  if (at < put) s_last_ring_off = at + 4u;
+                  s_tr_off[s_tr_i % GCM_TRACE_N] = at; s_tr_w[s_tr_i % GCM_TRACE_N] = vm_read32(ea + last * 4u); s_tr_i++;
+                  s_fifo_getoff += n * 4u;
+                  budget -= (int)heads - 1;
+                  continue;
+              }
+          } }
         u32 w = vm_read32(ea);
         /* GCM_NOP_RECHECK=<n>: a run of >= 3 zero words in a command stream is
          * reserved space someone else fills (an SPU job patching in draws). For

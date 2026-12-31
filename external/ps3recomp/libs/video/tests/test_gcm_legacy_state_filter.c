@@ -11,6 +11,7 @@
  *   (gcc: -Wl,--gc-sections -pthread -lm)
  */
 #include "../cellGcmSys.c"
+#include "fifo_fast_stub.h"
 #include "../rsx_tiling.c"
 #include <stdio.h>
 #include <stdlib.h>

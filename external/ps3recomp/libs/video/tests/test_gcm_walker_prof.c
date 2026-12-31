@@ -18,6 +18,7 @@ static int wprof_test_nanosleep(const struct timespec* req, struct timespec* rem
 #define nanosleep wprof_test_nanosleep
 #endif
 #include "../cellGcmSys.c"
+#include "fifo_fast_stub.h"
 #if defined(__APPLE__) && defined(__aarch64__)
 #undef nanosleep
 /* Model timer coalescing: duration follows wall time, not 1000 sleeps. */

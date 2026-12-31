@@ -433,6 +433,8 @@ int rsx_process_method(rsx_state* state, u32 method, u32 data);
 int rsx_process_vp_run(rsx_state* state, u32 method, const u8* src, u32 count);
 /* `count` NV4097_INLINE_ARRAY words at once. */
 int rsx_inline_array_run(rsx_state* state, const u8* src, u32 count);
+/* The ordinary commands at the start of `words` words of a command list, in one call (see rsx_commands.c). */
+u32 rsx_fifo_fast(rsx_state* state, const u8* src, u32 words, u32 ahead, u32* headers, u32* last);
 
 /* Process a command buffer segment.
  * buf:  pointer to command buffer data (host memory)

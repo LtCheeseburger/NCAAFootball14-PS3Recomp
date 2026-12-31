@@ -519,6 +519,57 @@ int rsx_inline_array_run(rsx_state* state, const u8* src, u32 count)
     return 1;
 }
 
+static inline u32 fifo_word(const u8* p) { u32 v; memcpy(&v, p, 4); return __builtin_bswap32(v); }
+
+/* FIFO_FAST: the ordinary part of a command list, from header to header.
+ *
+ * NCAA Football 14 sends about 67,000 headers a frame, and the walker (gcm_rsx_process_fifo_unlocked) asks each of them
+ * some thirty questions about flips, jumps, labels, reports and diagnostics. Here only what is certain to be ordinary is
+ * taken: a run of methods on subchannel 0 or 1 that lies whole inside `words`, from method 0x200 up (below are references,
+ * semaphores, reports' DMA and flip markers), and that does not touch GET_REPORT (0x1800) or the back-end label writes
+ * (0x1D6C to 0x1D74). Anything else ends the walk: zero words, jumps, calls, returns. The walker takes that word as it
+ * always did. The methods have the effects they have there, in the same order.
+ * Returns the words walked; *headers: how many headers, *last: the word index of the last one. */
+u32 rsx_fifo_fast(rsx_state* state, const u8* src, u32 words, u32 ahead, u32* headers, u32* last)
+{
+    u32 at = 0, n = 0, prev = 0;
+    while (at < words) {
+        const u32 w = fifo_word(src + at * 4u);
+        const u32 method = w & 0x1FFCu, count = (w >> 18) & 0x7FFu;
+        if ((w & 0xA000C003u) || method < 0x200u || !count || count >= words - at) break;      /* also: subchannels 2-7 */
+        const int ni = (w & 0x40000000u) != 0;
+        const u32 end = ni ? method + 4u : method + count * 4u;
+        if (end > 0x2000u || (method <= 0x1800u && end > 0x1800u) || (method <= 0x1D74u && end > 0x1D6Cu)) break;
+        const u8* d = src + at * 4u + 4u;
+        __builtin_prefetch(d + ahead);           /* another core has just written the list */
+        prev = at; at += 1u + count; n++;
+        if (!ni) {
+            if (s_run_count) index_run_end(state);              /* as rsx_process_vp_run, which every such run went through */
+            if (method >= 0x1A00u && end <= 0x1A00u + RSX_MAX_TEXTURES * 0x20u) {
+                for (u32 m = method; m < end; m += 4u, d += 4) process_texture_method(state, m, fifo_word(d));
+                continue;
+            }
+            if ((method >= 0x1740u && end <= 0x1740u + RSX_MAX_VERTEX_ATTRIBS * 4u) ||
+                (method >= 0x1680u && end <= 0x1680u + RSX_MAX_VERTEX_ATTRIBS * 4u)) {
+                for (u32 m = method; m < end; m += 4u, d += 4) process_vertex_attrib_method(state, m, fifo_word(d));
+                continue;
+            }
+            if (method >= 0x0B40u && end <= 0x0B60u) continue;   /* no handler */
+            if (((method >= NV4097_SET_TRANSFORM_PROGRAM && end <= NV4097_SET_TRANSFORM_PROGRAM + 32u * 4u) ||
+                 (method >= NV4097_SET_TRANSFORM_CONSTANT_LOAD &&
+                  end <= NV4097_SET_TRANSFORM_CONSTANT + NV4097_SET_TRANSFORM_CONSTANT_DWORDS * 4u)) &&
+                rsx_process_vp_run(state, method, d, count)) continue;
+            if (method == NV4097_INLINE_ARRAY && count == 1u && rsx_inline_array_run(state, d, 1u)) continue;
+            for (u32 m = method; m < end; m += 4u, d += 4) rsx_process_method(state, m, fifo_word(d));
+        } else {
+            if (method == NV4097_INLINE_ARRAY && rsx_inline_array_run(state, d, count)) continue;
+            for (u32 i = 0; i < count; i++, d += 4) rsx_process_method(state, method, fifo_word(d));
+        }
+    }
+    *headers = n; *last = prev;
+    return at;
+}
+
 int rsx_process_method(rsx_state* state, u32 method, u32 data)
 {
     if (s_run_count && method != s_run_method) index_run_end(state);

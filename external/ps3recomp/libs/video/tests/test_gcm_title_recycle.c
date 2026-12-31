@@ -9,6 +9,7 @@
  *   -fdata-sections -Wl,--gc-sections -pthread -o /tmp/test_gcm_title_recycle
  */
 #include "../cellGcmSys.c"
+#include "fifo_fast_stub.h"
 #include "../rsx_tiling.c"
 #include <stdio.h>
 #include <stdlib.h>
