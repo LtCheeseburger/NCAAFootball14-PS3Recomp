@@ -46,3 +46,26 @@ These are test targets. Record driver, CPU, GPU, memory and unsupported device e
 - **Display** — Have the runtime report supported settings and limits. Store a versioned per-user profile. Start with monitor, window mode, VSync, output resolution and aspect-preserving scaling. Revert unconfirmed display changes after 15 seconds. Keep native 720p render targets and HUD placement as the reference.
 - **Quality** — Implement [internal scaling](resolution-scaling-roadmap.md) separately from output size. Test render-to-texture reads and UI alignment at each scale. Then add anisotropic filtering, FXAA, optional sharpening and GPU-bound dynamic resolution. Gate shadows, crowd detail and lighting on verified pass identification. Follow the [preset table](optimization-plan.md) for Performance, Original PS3, Medium, High and Ultra.
 - **Profiles** — Enable only implemented controls, show restart requirements and measured CPU/GPU costs, and restore last-known-good settings after a failed launch. Keep developer switches off the main screen. Add a benchmark page with frame-time plots, hardware details and local report export.
+
+## The first settings come from the hardware (2026-12-30)
+
+A copy without `run\picture.txt` is a new one, and the launcher chooses its picture from the PC before the first start
+(`perf::first_picture` in `launcher/src/perf.rs`; the Performance screen's "Best for this PC" gives the same until a game has been played):
+
+| The card's own memory | Resolution, at most | Options |
+|---|---|---|
+| Under 3 GB, or a chip built into the processor | 720p (original) | the original picture |
+| 3 to 5.5 GB | 1080p | FXAA, 16x distant turf |
+| 5.5 to 7.5 GB | 1080p | SMAA, 16x, 2x shadows, better turf |
+| 7.5 to 11 GB | 1440p | the same with FSR, contact shadows 20 and light beams 20 |
+| 11 GB and more | 4K | FSR, SMAA, 16x, 4x shadows, turf and 3D blades, sharpening 50, contact shadows 20, light beams 20 |
+
+- Never above the display's own height (a 1080p display gets 1080p at most), never below 720p. HDR stays off: it needs HDR switched on in Windows.
+- **Frame rate:** Uncapped, or the original rate on a slow processor (four threads or fewer, or a core under 60% of a Ryzen 9 9900X): the pictures
+  in between take processor time. A slow processor changes nothing else; the other options cost the card time.
+- **Performance options:** plays on Automatic (60, and a steady 30 by itself where 60 does not hold); a higher priority on four threads or fewer.
+- The steps are set from one measured card (an RTX 4070 with 12 GB: 5.7 ms for a 4K picture with every option, 2.5 ms at 1440p, 0.7 ms for the
+  original) with room for a card a third as fast. **No other card has been tried.** Memory says little about how fast a card is, so after the
+  first game the Performance screen goes by what was measured, and says so when the card was the limit.
+- On the PC the game is developed on (RTX 4070, a 1440p display) it chooses 1440p with FSR, SMAA, 16x, 4x shadows, grass, sharpening 50, contact
+  shadows 20, light beams 20, Uncapped.

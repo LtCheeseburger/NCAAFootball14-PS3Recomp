@@ -1,6 +1,6 @@
 # More than 60 pictures a second
 
-Card X4 of the [roadmap](roadmap.md), built 2026-12-28. Off by default. The game runs exactly as before; the renderer draws extra pictures
+Card X4 of the [roadmap](roadmap.md), built 2026-12-28. Off in the game itself; since 2026-12-29 the launcher starts a new copy without a limit (`max`), except on a slow processor. The game runs exactly as before; the renderer draws extra pictures
 between the game's own, with every player and the camera moved to where they are at that moment.
 
 ## Using it
@@ -14,7 +14,7 @@ In the launcher: **Picture**, **Frame rate**. Without the launcher, set the vari
 | a number, 30 or more | That many a second |
 | `max` | As many as the card makes in 85% of its time. The picture can tear, as in any game without VSync |
 
-`display` is the one to use. Menus stay at 60: nothing in them moves in 3D.
+`display` never tears; `max` is what the launcher starts a new copy with, and **Frame rate** on its Picture screen sets a limit (120, 144, 165, 240, the display's rate) or none. Menus stay at 60: nothing in them moves in 3D.
 
 ## Why the game's speed cannot change
 
@@ -133,3 +133,10 @@ All matches of the day, old and new build, also with less processor, memory and 
 - `RSX_RECORD_THREAD=1` and `GPU_OVERLAP=0` do not go together with it: `RSX_FPS` then stays off and says so in the log.
 - 165 a second needs a card that draws a picture in about 2.7 ms or less. The RTX 4070 does that at 720p, not at 4K with every option.
 - Not tried yet: a real PC of 2013, and a complete game.
+
+## Changes of 2026-12-30
+
+Patch 0119 ([upstream.md](upstream.md#in-between-pictures-with-a-fresh-price-patch-0119)): the price of an extra picture no longer stands
+still while none is shown (at 4K with every option that had switched them off for 41% of the play time), extra pictures give way when the game is
+behind its rate, none are shown under 25 a second, and none with two processors or fewer (`RSX_FPS_FORCE=1`). Measured: 118 pictures a second in
+plays at 4K against 98.

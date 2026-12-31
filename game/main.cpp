@@ -37,6 +37,7 @@
  * passthrough to <windows.h>; off Windows the toolkit's shim supplies the same
  * names over pthreads and mmap, so the call sites below are written once. */
 #include "win32_compat.h"
+#include "vm_watch.h"
 #include "ps3emu/thread_name.h"
 
 #include <stdint.h>
@@ -602,6 +603,9 @@ int main(int argc, char** argv)
      * thing. POSIX timers are already fine-grained. */
     timeBeginPeriod(1);
     setvbuf(stdout, NULL, _IONBF, 0);   /* unbuffered: do not lose prints on a kill */
+    /* NCAA_PRIORITY=high: ahead of the other programs on the PC, for one with few cores and a browser open (docs/older-pcs.md).
+     * Above normal, not "high": Windows' own input and sound threads stay ahead of the game. */
+    { const char* p = getenv("NCAA_PRIORITY"); if (p && !strcmp(p, "high")) SetPriorityClass(GetCurrentProcess(), ABOVE_NORMAL_PRIORITY_CLASS); }
 #endif
 
     printf("=== ps3recomp game runner ===\n");
@@ -616,6 +620,10 @@ int main(int argc, char** argv)
         fprintf(stderr, "ERROR: could not allocate the guest address space\n");
         return 1;
     }
+    /* The pages of unchanged meshes and textures are made read-only (the renderer's MESH_WATCH and TEX_WATCH). Before any guest
+     * code runs, so that no file read is under way that was not announced. */
+    { const char *mesh = getenv("MESH_WATCH"), *tex = getenv("TEX_WATCH");
+      if (!(mesh && *mesh == '0' && tex && *tex == '0')) vm_watch_start(); }
 
     uint32_t entry = ppu_load_elf(argv[1]);
     if (!entry) {

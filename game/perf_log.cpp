@@ -41,6 +41,7 @@
 #endif
 
 extern "C" uint8_t* vm_base;
+extern "C" uint32_t g_gcm_flip_refreshes;      /* cellGcmSys.c: vblanks a VSYNC flip stands */
 extern "C" std::atomic<uint64_t> ps3_fs_reads, ps3_fs_bytes, ps3_fs_us, ps3_fs_worst_us;      /* ppu_fs.cpp: the game's file reads */
 
 namespace {
@@ -89,6 +90,52 @@ bool limited_to_30()
     return device && guest32(device + REFRESHES) == 2;
 }
 
+/* ---- plays at a steady 30 (NCAA_PLAY_FPS, docs/older-pcs.md) ----
+ * In plays the game asks for a frame at every screen refresh. A PC that needs longer for some of them shows those for two
+ * refreshes and the others for one, and that mix of 17 and 33 ms judders more than an even 30 does. So the frame can be held
+ * for two refreshes, as the game itself holds it in cutscenes. In plays the game is paced by its flips: each waits for the
+ * next refresh (cellGcmSys.c, GCM_FLIP_VSYNC). While a play is on screen that wait is made two refreshes
+ * (g_gcm_flip_refreshes). Nothing in the game's memory is touched, and the game goes on at the same speed, since it runs by
+ * the clock. (The game's own count of refreshes per frame is no handle for this: the game sets it again with every frame,
+ * and in plays its countdown word is not used at all.)
+ * NCAA_PLAY_FPS=30 does that from the first play; =auto only once the PC has shown that it cannot keep up, and then until
+ * the game is closed; 60 or nothing leaves the game alone. NCAA_PLAY_AUTO=<percent> is how many late frames auto accepts
+ * (15). The game's own 30 in cutscenes is not touched, and menus keep their 60: a scene counts as a play by its number of
+ * draws (HEAVY), so a menu screen as heavy as a stadium scene would be held too. None was seen. */
+enum { RATE_60, RATE_30, RATE_AUTO };
+/* Draws of a scene in the stadium: 647 and more in the test matches, where the heaviest menu screens stay at 512 to 585.
+ * Frames in one look by auto. */
+constexpr unsigned HEAVY = 620, AUTO_FRAMES = 240;
+int s_play_rate = RATE_60; unsigned s_auto_late = 15;
+std::atomic<int> s_auto_slow{0};
+
+/* What auto does with one more play frame at the game's own rate: 1 once the PC is too slow. A look is 240 frames, 4 to
+ * 8 seconds of plays. It is a bad one when 15% of its frames missed their refresh, or when one of them stood for more than
+ * 100 ms; two bad looks in a row decide. The second test is for a PC that holds 60 most of the time and then stops for a
+ * third of a second every few seconds, as three slowed cores did. Replayed over 14 recorded matches: every match on three
+ * slowed cores switches after 30 to 50 seconds of the match, and no match on four slowed cores or on the whole PC does, not
+ * even a first start with an empty shader cache. With looks of 600 frames a bad match went on for 50 seconds first. */
+int play_rate_auto(double ms)
+{
+    static unsigned frames, late, stalls, strikes;
+    frames++; late += ms > 20; stalls += ms > 100;
+    if (frames < AUTO_FRAMES) return 0;
+    strikes = late * 100 >= s_auto_late * frames || stalls ? strikes + 1 : 0;
+    frames = late = stalls = 0;
+    return strikes >= 2;
+}
+
+void play_rate(unsigned draws, double ms, bool game_30)
+{
+    static unsigned light;      /* frames in a row that are no stadium scene: a menu */
+    light = draws < HEAVY ? light + 1 : 0;
+    const bool slow = s_auto_slow.load(std::memory_order_relaxed);
+    if (s_play_rate == RATE_AUTO && !slow && !game_30 && !light && play_rate_auto(ms)) s_auto_slow.store(1);
+    const bool want = s_play_rate == RATE_30 || slow;
+    if (want && !light) g_gcm_flip_refreshes = 2;       /* this is the thread that reads it */
+    else if (!want || light >= 30) g_gcm_flip_refreshes = 1;
+}
+
 void on_frame(const rsx_frame_stats* f)
 {
     const uint64_t c0 = __rdtsc();
@@ -96,10 +143,12 @@ void on_frame(const rsx_frame_stats* f)
     const double ms = f->t - last;
     if (!last) { s_first = last = f->t; s_device.store(f->device); return; }
     last = f->t;
+    const bool slow30 = limited_to_30();
+    if (s_play_rate != RATE_60) play_rate(f->draws, ms, slow30);
+    if (s_file == INVALID_HANDLE_VALUE) return;      /* NCAA_PERF_LOG=0 with NCAA_PLAY_FPS set */
     int p;
     do { p = s_now.load(); s_busy.store(p); } while (p != s_now.load());
     Page& g = s_page[p];
-    const bool slow30 = limited_to_30();
     const int scene = f->draws < 500 ? MENU : slow30 ? CUTSCENE : PLAY;
     s_scene.store(scene, std::memory_order_relaxed); s_draws.store(f->draws, std::memory_order_relaxed);
     Sums& s = g.s[scene];
@@ -256,11 +305,13 @@ IDXGIAdapter3* put_computer()
     put("game files on: %s, shader cache on: %s\r\n", game_drive(), drive_kind(getenv("RSX_FP_CACHE_DIR")));
     put("settings:");
     for (const char* n : { "GCM_SEMA_ACQUIRE", "GCM_FLIP_VSYNC", "GCM_FLIP_AT", "D3D12_VSYNC", "GPU_OVERLAP", "RSX_LIVE_DRAW", "MESH_CACHE", "SHADER_READ_AHEAD",
-                           "AUDIO_HOLD", "NCAA_CUTSCENE_FPS", "NCAA_SPU_IDLE", "NCAA_FACES", "NCAA_DLL_AHEAD", "RSX_JOBS", "RSX_RECORD_THREAD", "RSX_TEX_BLOCKS", "PS3_MUTE", "PS3_NO_AUDIO", "PS3_VERBOSE",
+                           "AUDIO_HOLD", "NCAA_CUTSCENE_FPS", "NCAA_SPU_IDLE", "NCAA_FACES", "NCAA_DLL_AHEAD", "NCAA_KEEP_YIELD", "NCAA_RESV_SCAN", "PPU_ICALL_FAST", "SPU_DMA_FAST", "FP_RING", "FP_LATCH", "RT_FILL_SIMD", "LOAD_SLEEP", "PART_RING", "INLINE_RUN", "FIFO_FAST", "FIFO_AHEAD", "VC_DEDUP", "VC_ROWS", "SRV_VCACHE", "FP_REUSE", "MESH_MEMO", "TEX_SAME", "VTX_RUN", "VTX_BLOCK", "INLINE_PLAN", "MESH_WATCH", "TEX_WATCH", "RSX_JOBS", "RSX_RECORD_THREAD", "RSX_TEX_BLOCKS", "PS3_MUTE", "PS3_NO_AUDIO", "PS3_VERBOSE",
                            "RSX_SCALE", "RSX_UPSCALE", "RSX_AA", "RSX_ANISO", "RSX_SHARPEN", "RSX_SHADOWS", "RSX_AO", "RSX_VOLUMETRIC", "RSX_GRASS", "RSX_BLOOM", "RSX_GLARE",
                            "RSX_DOF", "RSX_BRIGHTNESS", "RSX_CONTRAST", "RSX_SATURATION", "RSX_HDR", "RSX_HDR_WHITE", "RSX_HDR_PEAK",
-                           "RSX_FPS", "NCAA_EVEN_STEPS", "NCAA_LOOP_REST", "NCAA_DRAIN_REST" })
+                           "RSX_FPS", "NCAA_EVEN_STEPS", "NCAA_LOOP_REST", "NCAA_DRAIN_REST", "NCAA_PLAY_FPS", "NCAA_PLAY_AUTO", "NCAA_PRIORITY",
+                           "RSX_FULLSCREEN", "NATIVE_GCM", "GPU_VTX", "MESH_RAW", "GVF_MERGE", "GVF_RING_MB", "GFX_THREAD", "RSX_RECORD_THREAD" })
         if (const char* e = getenv(n)) if (strlen(e) <= 7 && !strpbrk(e, "/\\:")) put(" %s=%s", n, e);
+    if (const char* e = getenv("RSX_ASPECT")) if (strlen(e) <= 9 && !strpbrk(e, "/\\")) put(" RSX_ASPECT=%s", e);
     put("\r\ntimes in ms per frame. render: graphics thread, with gpuwait and present in it. hold: the game's own frame limit. gpu: graphics card.\r\nclock: a value for each second, the card's MHz.\r\n\r\n");
     return a;
 }
@@ -410,6 +461,8 @@ DWORD WINAPI writer(LPVOID)
             put("slow at=%.1f scene=%s ms=%.0f render=%.1f gpuwait=%.1f hold=%.1f shaders=%u shader_ms=%.1f disk_ms=%.1f draws=%u\r\n",
                 x.at, SCENE[x.scene], x.ms, x.render, x.gpuwait, x.hold, x.compiles, x.compile, x.disk, x.draws);
         }
+        static bool said_slow;
+        if (!said_slow && s_auto_slow.load()) { said_slow = true; put("event play_fps=30 at=%.0f too many late frames or stops at 60\r\n", at); }
         put_clocks(at, clock, g.sec);
         put_system(at, secs, gpu, g.frames ? g.cost * us_per_tick / g.frames : 0);
         if (round % 6 == 0) {
@@ -435,6 +488,9 @@ extern "C" void ncaa_describe_run(char* to, size_t size)
 
 extern "C" void ncaa_perf_start(void)
 {
+    if (const char* r = getenv("NCAA_PLAY_FPS")) s_play_rate = !strcmp(r, "auto") ? RATE_AUTO : atoi(r) == 30 ? RATE_30 : RATE_60;
+    if (const char* a = getenv("NCAA_PLAY_AUTO")) if (atoi(a) > 0) s_auto_late = (unsigned)atoi(a);
+    if (s_play_rate != RATE_60) g_rsx_frame_hook = on_frame;
     const char* e = getenv("NCAA_PERF_LOG");
     if (e && e[0] == '0') return;
     const char* d = getenv("NCAA_PERF_DIR");

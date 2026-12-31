@@ -39,3 +39,4 @@ EXPORTS
     ncaa_timer_step
     ncaa_timer_left
     ncaa_loop_rest
+    ncaa_label_wait

@@ -79,6 +79,32 @@ void ncaa_timer_left(int64_t left)
     t_loop.asked = 1;
 }
 
+/* The game's wait for the renderer (00F23B4C). It puts a label command into the command buffer and polls the label word
+ * with sleeps of 50 and 250 us until the renderer has written the value. A sleep that short is timed by spinning, and
+ * this wait alone was 21% of a core in plays (LoopRender, every frame); timed by a timer instead it ends up to a
+ * millisecond late. Here the thread sleeps on the word itself: the renderer wakes it when it writes the label
+ * (g_rsx_label_written, rsx_commands.c). seen: the value the game has just read. Returns 0: not here, sleep as the game
+ * does (NCAA_LABEL_WAIT=0); 1: the word has changed; 2: a millisecond went by, which stands for four of the game's
+ * sleeps. */
+extern void (*g_rsx_label_written)(uint32_t ea);     /* rsx_commands.c */
+static void label_written(uint32_t ea) { if (vm_base) WakeByAddressAll(vm_base + ea); }
+int ncaa_label_wait(uint32_t ea, uint32_t seen)
+{
+    static int wait = -1; if (wait < 0) { wait = on("NCAA_LABEL_WAIT"); if (wait) g_rsx_label_written = label_written; }
+    if (!wait || !ea || !vm_base) return 0;
+    uint32_t raw = _byteswap_ulong(seen);
+    const int woken = WaitOnAddress(vm_base + ea, &raw, sizeof raw, 1) != 0;
+    static int log = -1; static volatile LONG n[2]; static volatile LONG64 due;       /* NCAA_LABEL_LOG=1: every 10 s how the waits ended */
+    if (log < 0) { const char* e = getenv("NCAA_LABEL_LOG"); log = e && e[0] == '1'; }
+    if (log) {
+        InterlockedIncrement(&n[woken]);
+        const LONG64 now = (LONG64)GetTickCount64(), d = due;
+        if (now >= d && InterlockedCompareExchange64(&due, now + 10000, d) == d)
+            fprintf(stderr, "[label] waits ended by the renderer's write %ld, by the millisecond %ld\n", InterlockedExchange(&n[1], 0), InterlockedExchange(&n[0], 0));
+    }
+    return woken ? 1 : 2;
+}
+
 /* The idle function of a loop that would poll: nothing to do until the first of the timers it asked. */
 void ncaa_loop_rest(void)
 {

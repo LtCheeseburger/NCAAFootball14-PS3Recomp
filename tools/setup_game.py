@@ -15,7 +15,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 WORK = os.path.join(ROOT, 'build', 'setup')
 GEN = os.path.join(WORK, 'gen')
-NEED_GB = 5
+NEED_GB = 5          # the rewritten copy of the lift (0.5 GB) is paid for by its smaller object files
 
 
 def say(text): print(text, flush=True)
@@ -32,10 +32,11 @@ def recipe():
     h = hashlib.sha256()
     tk = os.path.join(ROOT, 'external', 'ps3recomp')
     groups = [(HERE, ('lift_all.py', 'extract_spu_modules.py', 'lift_spu_modules.py', 'lift_spu_elf_segments.py',
-                      'ppu_hotfix.py', 'native_vmx.py', 'spu_hotfix.py', 'build_game_dll.py')),
+                      'ppu_hotfix.py', 'native_vmx.py', 'spu_hotfix.py', 'ppu_rewrite.py', 'build_game_dll.py')),
               (os.path.join(tk, 'tools'), None), (os.path.join(tk, 'runtime', 'spu'), None),
               (os.path.join(tk, 'runtime', 'ppu'), None),
-              (os.path.join(ROOT, 'game', 'dll'), None), (os.path.join(ROOT, 'game', 'dll', 'include'), None)]
+              (os.path.join(ROOT, 'game', 'dll'), None), (os.path.join(ROOT, 'game', 'dll', 'include'), None),
+              (os.path.join(ROOT, 'game', 'dll', 'rewrite'), None)]
     for folder, names in groups:
         for n in sorted(names or os.listdir(folder)):
             p = os.path.join(folder, n)
@@ -105,9 +106,16 @@ def main():
             if code: stop('Translating the game program failed. Please send the setup log.')
         with open(stamp, 'w') as f: f.write(what)
 
+    # The rewritten copy of the translated program (tools/ppu_rewrite.py). The build below would make it as well; as a
+    # step of its own it shows on the bar. Done already: it returns at once. NCAA_REWRITE=0: it does nothing.
+    say('@step Making the translated program faster')
+    cmd = [py, '-I', os.path.join(HERE, 'ppu_rewrite.py'), os.path.join(GEN, 'ppu_v102'), os.path.join(GEN, 'ppu_v102.rw'), '--progress']
+    code, _ = run(cmd + (['--jobs', a.jobs] if a.jobs else []), 110, 150)
+    if code: stop('Rewriting the translated program failed. Please send the setup log.')
+
     say('@step Compiling the game for this PC')
     cmd = [py, '-I', os.path.join(HERE, 'build_game_dll.py'), '--gen', GEN, '--work', os.path.join(WORK, 'obj'), '--out', a.out]
-    code, _ = run(cmd + (['--jobs', a.jobs] if a.jobs else []), 110, 940)
+    code, _ = run(cmd + (['--jobs', a.jobs] if a.jobs else []), 150, 940)
     if code: stop('Compiling the game failed. Press the button to try again: it continues where it stopped.')
     sys.path.insert(0, HERE)
     import build_game_dll

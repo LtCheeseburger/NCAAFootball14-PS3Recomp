@@ -1,0 +1,99 @@
+diff --git a/libs/video/rsx_d3d12_backend.c b/libs/video/rsx_d3d12_backend.c
+index c7d21488..1309dbdd 100644
+--- a/libs/video/rsx_d3d12_backend.c
++++ b/libs/video/rsx_d3d12_backend.c
+@@ -5014,6 +5014,7 @@ static int vp_upload_tex_slot(u32 off, u32 w, u32 h, u32 fmt, int cube, u32 mips
+  * -----------------------------------------------------------------------*/
+ 
+ static void bt_record(u32 slot, int vs, const rsx_state* st);
++static unsigned long long s_fp_reused, s_mesh_again;             /* DRAW_COST_STATS=1 */
+ 
+ /* ---- Vertex constants of a draw --------------------------------------------
+  * A slot holds 512 rows of 16 bytes, and writing all of them for each draw was 8 KB of upload memory a time. More than half
+@@ -5147,18 +5148,32 @@ static void vp_record_cb(u32 slot, int vs_idx, const D3D12DrawRecord* dr)
+                  * sets one for a pass, and the piece of its ring that holds it may be written again while draws still use it.
+                  * The program is copied at the first draw after each set; later draws read the copy. */
+                 static int latch = -1; if (latch < 0) { const char* e = getenv("FP_LATCH"); latch = !(e && *e == '0'); }
+-                static u8 s_lat[FP_MAX_BYTES + 128u]; static u32 s_lat_sets, s_lat_foff = 0xFFFFFFFFu, s_lat_n;
++                static u8 s_lat[FP_MAX_BYTES + 128u]; static u32 s_lat_sets, s_lat_foff = 0xFFFFFFFFu, s_lat_n, s_lat_gen;
+                 if (latch && st) {
+                     if (s_lat_foff != foff || s_lat_sets != st->shader_program_sets) {
+                         s_lat_sets = st->shader_program_sets;
+                         if (s_lat_foff != foff || memcmp(s_lat, src, s_lat_n)) {
+                             u32 z = rsx_fp_program_size(src, FP_MAX_BYTES); if (z == 0 || z > FP_MAX_BYTES) z = FP_MAX_BYTES;
+-                            s_lat_n = z; s_lat_foff = foff; memcpy(s_lat, src, z); memset(s_lat + z, 0, 128);
++                            s_lat_n = z; s_lat_foff = foff; memcpy(s_lat, src, z); memset(s_lat + z, 0, 128); s_lat_gen++;
+                         }
+                     }
+                     src = s_lat;
+                 }
+                 static int kdbg = -1; if (kdbg < 0) kdbg = getenv("FP_KDBG") ? 1 : 0;      /* reported by the walk */
++                /* The copy has not changed since the draw before, and that draw's snapshot is still the newest: this draw has
++                 * the same scan, snapshot and constants (FP_REUSE=0: found again for every draw). */
++                static int reuse = -1; if (reuse < 0) { const char* e = getenv("FP_REUSE"); reuse = !(e && *e == '0'); }
++                static struct { const FPScan* scan; u32 id, gen, snap, n; float k[FP_K_MAX * 4u]; } same;
++                const int keeps = reuse && latch && !kdbg;
++                if (keeps && same.scan && same.gen == s_lat_gen && same.snap == s_fps_last && same.scan->id == same.id) {
++                    s_d3d.draws[slot].fp_scan_id = same.id;
++                    s_d3d.draws[slot].fp_scan_at = (u32)(same.scan - s_fp_scan);
++                    s_d3d.draws[slot].fp_snap = same.snap;
++                    memcpy(&ts[20], same.k, (size_t)same.n * 16u);
++                    s_fp_reused++;
++                    goto program_done;
++                }
++                same.scan = NULL;
+                 const FPScan* const scan = kdbg ? NULL : fp_scan(foff, src);
+                 s_d3d.draws[slot].fp_scan_id = scan ? scan->id : 0;
+                 s_d3d.draws[slot].fp_scan_at = scan ? (u32)(scan - s_fp_scan) : 0;
+@@ -5181,9 +5196,16 @@ static void vp_record_cb(u32 slot, int vs_idx, const D3D12DrawRecord* dr)
+                     } else s_d3d.draws[slot].fp_snap = 0;
+                     if (s_d3d.draws[slot].fp_snap) src = s_fps_arena + s_d3d.draws[slot].fp_snap - 1u;
+                 }
+-                if (scan) fp_scan_consts(scan, src, &ts[20]);
++                if (keeps && scan && s_d3d.draws[slot].fp_snap && s_d3d.draws[slot].fp_scan_id == scan->id) {
++                    fp_scan_consts(scan, src, same.k);
++                    same.n = scan->nk < FP_K_MAX ? scan->nk : FP_K_MAX;
++                    memcpy(&ts[20], same.k, (size_t)same.n * 16u);
++                    same.id = scan->id; same.gen = s_lat_gen; same.snap = s_d3d.draws[slot].fp_snap; same.scan = scan;
++                }
++                else if (scan) fp_scan_consts(scan, src, &ts[20]);
+                 else rsx_fp_extract_consts(src, FP_MAX_BYTES, &ts[20], (int)FP_K_MAX);   /* fp_k[FP_K_MAX] */
+             }
++            program_done:;
+             /* FPK_DBG=1: the fragment constants as the shader will see them.
+              * A program whose only output is fp_k[0].xxxx renders black if
+              * those constants never arrive, which looks identical from the
+@@ -10442,7 +10464,12 @@ static MeshEnt* mesh_find(const rsx_state* st, u32 first, u32 count, int indexed
+         else if (old->state && set[w].used < old->used) old = &set[w];
+     }
+     if (e && e->skip_until > s_mc_batch) { s_mc_st.skipped++; e->used = s_mc_batch; return NULL; }
+-    const u64 ih = indexed ? rsx_bytes_hash(ip, (u64)count * isz, 11) : 1u;
++    /* A mesh an earlier draw of this batch hashed keeps those hashes, as a texture that was checked earlier in the batch does.
++     * MESH_MEMO=0 hashes it for every draw, MESH_MEMO=check too, and reports meshes that changed within a batch. */
++    static int memo = -1; if (memo < 0) { const char* q = getenv("MESH_MEMO"); memo = !q ? 1 : !strcmp(q, "check") ? 2 : atoi(q) != 0; }
++    const int again = memo == 1 && e && e->used == s_mc_batch;
++    s_mesh_again += again;
++    const u64 ih = again ? e->ihash : indexed ? rsx_bytes_hash(ip, (u64)count * isz, 11) : 1u;
+     u32 lo, hi;
+     if (!indexed) { lo = first; hi = first + count - 1u; }
+     else if (e && e->ihash == ih) { lo = e->lo; hi = e->hi; }
+@@ -10456,12 +10483,18 @@ static MeshEnt* mesh_find(const rsx_state* st, u32 first, u32 count, int indexed
+     }
+     const int dense = hi < (1u << 20) && hi - lo <= count * 2u + 64u;       /* else the hash reads too much */
+     u64 vh = 13;
+-    if (dense) for (int r = 0; r < nr; r++) {
++    if (again) vh = e->vhash;
++    else if (dense) for (int r = 0; r < nr; r++) {
+         u32 more; const u32 at = rsx_fetch_range_first(&rg[r], lo, hi, &more);
+         const u64 n = (u64)more * rg[r].stride + rg[r].bytes;
+         vh = rsx_bytes_hash(vm_base + rg[r].ea + (u64)at * rg[r].stride, n, vh);
+         s_mc_st.hashed += n;
+     }
++    if (memo == 2 && e && e->used == s_mc_batch) {
++        static unsigned long long n, bad; n++;
++        if ((e->ihash != ih || e->vhash != vh) && bad++ < 16) fprintf(stderr, "[MESH] changed within a batch: fp=0x%X first=%u count=%u%c", st->shader_program, first, count, 10);
++        if (n % 100000u == 0) fprintf(stderr, "[MESH] seen again in a batch: %llu, %llu of them changed%c", n, bad, 10);
++    }
+     if (!e) {
+         if (old->state && old->used == s_mc_batch) return NULL;
+         memset(old, 0, sizeof *old);

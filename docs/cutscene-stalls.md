@@ -21,12 +21,15 @@ What remains is the third. In the slowest frames left, the graphics thread waits
 `func_005C1C70` blends the shape of a face and `func_005CA9C0` starts an SPU job, "BodyBlendsHelper", for its vertices. Each job is short, but the
 handing over and the waiting are not. The game also has a version of the job for its own processor, which it uses for large faces.
 
-`tools/native_vmx.py` translates both functions from the lifted code into the PC's own vector instructions, statement by statement. It stops at any
-statement it does not know. `tools/ppu_hotfix.py` puts the result into the generated game code on every build. There is no job and no wait.
+`tools/native_vmx.py` translates the blend from the lifted code into the PC's own vector instructions, statement by statement. It stops at any
+statement it does not know. For the vertices it holds the loop of the SPU job itself as host code (`BODY_BLEND`, since December 29, from another
+contributor's package). `tools/ppu_hotfix.py` puts both into the generated game code on every build. There is no job and no wait.
 
 - The blend gives the same bytes in 187 of 187 recorded steps.
-- The vertices differ in 3% of the bytes from those of the SPU job, by one step of the stored value. The first of four weights differs by 3 of
-  255 at most. The game's own second version rounds that way.
+- The vertices are those of the SPU job to the bit: 2,047 jobs with 423,273 vertices compared in a running match, no byte different.
+- Until December 29 the vertices came from the game's own second version, which rounds differently: 6.9% of the bytes were beside the job's in 2,893
+  recorded jobs. The new loop needs 40 processor cycles for a vertex, that version 195.
+- `tools/test_native_vmx.py` runs the loop on fixed made-up vertices and compares the sum of the result, so a change to it is noticed.
 - `tools/test_native_vmx.py` compares every vector operation with the exact one, 200,000 random values each.
 - `NCAA_FACES=0` goes back to the SPU jobs.
 

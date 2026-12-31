@@ -1,0 +1,58 @@
+diff --git a/runtime/ppu/ppu_loader.cpp b/runtime/ppu/ppu_loader.cpp
+index 40c6228f..0810560c 100644
+--- a/runtime/ppu/ppu_loader.cpp
++++ b/runtime/ppu/ppu_loader.cpp
+@@ -2582,6 +2582,40 @@ extern "C" void ncaa_set_camera(uint64_t* gpr, double* fpr, uint32_t lr);
+ static void ncaa_set_camera_005A8730(ppu_context* ctx) { ncaa_set_camera(&ctx->gpr[0], &ctx->fpr[0], static_cast<uint32_t>(ctx->lr)); }
+ #endif
+ 
++/* Six of the title's small command writers in native code (NATIVE_GCM=0: the lifted ones). Each reserves two or four words
++ * in the context (r3), calling the context's callback when it is full, and packs its arguments into them; the lifted
++ * versions spend most of their time saving registers. The formulas are the lifted code's (tools/test_native_gcm.py runs
++ * both on random arguments). From another contributor's patch 0106. */
++#define GCMN_ARGS const uint32_t a4 = (uint32_t)ctx->gpr[4], a5 = (uint32_t)ctx->gpr[5], a6 = (uint32_t)ctx->gpr[6], \
++    a7 = (uint32_t)ctx->gpr[7], a8 = (uint32_t)ctx->gpr[8], a9 = (uint32_t)ctx->gpr[9], a10 = (uint32_t)ctx->gpr[10]; \
++    (void)a5; (void)a6; (void)a7; (void)a8; (void)a9; (void)a10
++static inline uint32_t gcmn_rol(uint32_t x, int n) { return (x << n) | (x >> (32 - n)); }
++static inline void gcmn_tex(ppu_context* ctx, uint32_t unit, uint32_t base, uint32_t v, uint32_t ret)
++{
++    const uint32_t at = gcmn_reserve(ctx, (uint32_t)ctx->gpr[3], 2, ret);
++    if (at) { nv_wr32(at, 0x40000u | (((unit << 5) & 0x1FE0u) + base)); nv_wr32(at + 4, v); }
++}
++extern "C" void ncaa_gcm_01230628(ppu_context* ctx)
++{ GCMN_ARGS; gcmn_tex(ctx, a4, 0x1A0Cu, (gcmn_rol(a6, 19) & 0x7FF80000u) | (gcmn_rol(a8, 4) & 0xFF0u) | (gcmn_rol(a7, 7) & 0x7FF80u) | (a5 << 31), 0x012306F8u); }
++extern "C" void ncaa_gcm_01230D0C(ppu_context* ctx)
++{ GCMN_ARGS; gcmn_tex(ctx, a4, 0x090Cu, (gcmn_rol(a6, 19) & 0x7FF80000u) | (gcmn_rol(a7, 7) & 0x7FF80u) | (a5 << 31), 0x01230DC8u); }
++extern "C" void ncaa_gcm_012312C8(ppu_context* ctx)
++{ GCMN_ARGS; gcmn_tex(ctx, a4, 0x1A08u, (a5 & 0xFFu) | ((a6 & 0xFFu) << 8) | ((a7 & 0xFFu) << 16) | ((a8 & 0xFFu) << 12) | (a9 << 28) |
++                      ((a10 & 0xFFu) << 20), 0x012313C0u); }
++extern "C" void ncaa_gcm_01230584(ppu_context* ctx)
++{ GCMN_ARGS; gcmn_tex(ctx, a4, 0x1A1Cu, a5, 0x01230614u); }
++extern "C" void ncaa_gcm_012311E4(ppu_context* ctx)
++{ GCMN_ARGS; gcmn_tex(ctx, a4, 0x1A14u, (a5 & 0x1FFFu) | ((a6 & 0xFFu) << 16) | ((a8 & 0xFFu) << 13) | (a7 << 24), 0x012312B4u); }
++extern "C" void ncaa_gcm_01231F94(ppu_context* ctx)
++{
++    GCMN_ARGS;
++    const uint32_t at = gcmn_reserve(ctx, (uint32_t)ctx->gpr[3], 4, 0x0123209Cu);
++    if (!at) return;
++    const uint32_t i = (a4 << 2) & 0x3FCu;
++    nv_wr32(at, 0x40000u | (i + 0x1740u)); nv_wr32(at + 4, (a5 << 16) | ((a6 & 0xFFu) << 8) | ((a7 & 0xFFu) << 4) | (a8 & 0xFFu));
++    nv_wr32(at + 8, 0x40000u | (i + 0x1680u)); nv_wr32(at + 12, (a9 << 31) | a10);
++}
++
+ /* A lifted function's host code, entered through a jump to `repl` from now on: direct calls inside game.dll reach
+  * it as well as indirect ones. Before any guest thread runs. Refused when two guest functions share the host code. */
+ static void ncaa_native_replace(uint32_t guest, ppu_fn repl)
+@@ -2622,6 +2656,12 @@ extern "C" void ppu_recomp_register(void)
+       if (!(e && *e == '0')) ncaa_native_replace(0x00558928u, ncaa_job_busy_00558928); }
+     { const char* e = getenv("LOAD_SLEEP"); s_load_sleep = !(e && *e == '0'); s_load_sleep_stats = getenv("LOAD_SLEEP_STATS") != nullptr;
+       if (s_load_sleep || s_load_sleep_stats) ncaa_native_replace(0x0068F508u, ncaa_thread_sleep_0068F508); }
++    { const char* e = getenv("NATIVE_GCM");
++      if (!(e && *e == '0')) {
++          ncaa_native_replace(0x01230628u, ncaa_gcm_01230628); ncaa_native_replace(0x01230D0Cu, ncaa_gcm_01230D0C);
++          ncaa_native_replace(0x012312C8u, ncaa_gcm_012312C8); ncaa_native_replace(0x01230584u, ncaa_gcm_01230584);
++          ncaa_native_replace(0x012311E4u, ncaa_gcm_012311E4); ncaa_native_replace(0x01231F94u, ncaa_gcm_01231F94);
++      } }
+ #ifdef _WIN32
+     if (ncaa_wide_on()) ncaa_native_replace(0x005A8730u, ncaa_set_camera_005A8730);     /* only with RSX_ASPECT */
+ #endif

@@ -565,3 +565,429 @@ RSX does. Before, every draw read guest memory again. `FP_LATCH=0` turns it off.
 Measured on December 29 (docs/performance-baseline.md): no frame outgrows the ring any more; the speed is the same.
 
 Upstream candidate: 0098 yes. 0097 belongs to this game.
+
+## Loading, first contents of a target, and player parts (patches 0099 to 0101)
+
+From the same package: its numbers 0098, 0112 and 0115. Its 0121 went into `tools/native_vmx.py` instead of the toolkit, see below.
+
+**First contents of a target in blocks (0099).** A new render target or depth buffer gets its first contents from guest memory, with each value's bytes turned round. That now goes
+16 bytes at a time. `RT_FILL_SIMD=0` turns it off. Checked against a plain byte-by-byte version: 5,600 rows in the four formats, no difference.
+
+**Shorter sleeps while loading (0100).** On a loading screen the game's threads ask each other "done yet?" and sleep 1, 10 or 16 ms in between. At seven places these sleeps are cut to
+between 0.25 and 1 ms. They are real sleeps on a Windows timer; `sys_timer_usleep` would spin, which costs a small processor the cores it loads with. All other sleeps keep their length,
+and in the stadium none of the seven came to 60 ms in any 2 seconds. `LOAD_SLEEP=0` gives the game's own lengths, `LOAD_SLEEP_STATS=1` writes who slept where. Cutting one more place (005D3E74) gained nothing.
+
+**A work buffer for each player part (0101).** All parts of a player share one buffer, so the game waits for every job before it starts the next part. When a job is still out, a part now gets
+a piece of a ring of 1 MB at 0xCFF00000, and the game waits only when the ring starts over. `PART_RING=0` turns it off, `PART_RING_STATS=1` counts. It matters only on a processor without
+AVX2 or with `NCAA_FACES=0`: otherwise there are no such jobs. Their longer spinning before a wait (30 ms) is left out.
+
+**The job's loop on this thread (their 0121).** Their patch replaces the SPU job behind the player parts with host code. The job is BodyBlendsHelper; the name ShaderPatchSPU comes from the
+folder names, which are one off (docs/spu-modules.md). With our faces (docs/cutscene-stalls.md) that job never starts, so the patch would have done nothing here. Its loop now does the work inside
+`game.dll`, in place of the version that rounded a little differently: `BODY_BLEND` in `tools/native_vmx.py`.
+
+Upstream candidate: 0099 yes. 0100 and 0101 belong to this game.
+
+## Faster reading of the command list (patches 0102 and 0103)
+
+From the same package, its numbers 0089 and 0117. The game sends about 67,000 command headers a frame (their count), and our reader asked each of them some thirty questions about flips, jumps,
+labels, reports and diagnostics.
+
+**Inline vertex words in one copy (0102).** The menus and overlays send their vertices inside the command list. A run of them is now one copy, and ten methods without a handler, sent very often, end
+at once. `INLINE_RUN=0` turns the copy off. Their counter of methods (0088) is left out.
+
+**Ordinary commands in one walk (0103).** `rsx_fifo_fast` goes from header to header and takes only what is certain to be ordinary. At a zero word, a jump, a call, a reference, a semaphore, a report, a label
+write, a flip or a run that is not whole it stops, and the reader takes that word as it always did. `FIFO_FAST=0` turns it off; it is also off with the diagnostics that look at every word.
+
+- Changed from theirs: one walk covers 16 KB at most. `cellGcm_fifo_recycle` and `gcm_fifo_next_segment` wait for the read position to move and give up when it stands still too long; in theirs it
+  moved only at the end of up to 1 MB.
+- The graphics thread's sleep (0092) is decided after the walk, from the same facts as before.
+- Test: `test_rsx_fifo_fast.c` sends 30,000 random lists, 488,051 commands, through both ways and compares the state at each of 152,110 draws and clears, and every write. Five faults put in on purpose were
+  all noticed. The reader's own tests (`test_gcm_*.c`) pass with it on and off, 13 of 16; two do not build on Windows and `test_gcm_walker_prof.c` fails either way.
+
+Upstream candidate: yes, both.
+
+## Cheaper drawing (patches 0104 to 0109)
+
+From the same package: its numbers 0084, 0085, 0086, 0116, 0118, 0120 and 0122. Nearly all of them change `rsx_d3d12_backend.c`, where most of our own patches are, so they were merged by hand
+into six patches. Left out: the prefetch of 0116 (it is already in 0103), a second search for the constants a vertex program reads (we have one), and their counters.
+`DRAW_COST_STATS=1` writes every 600 batches how much work was left out.
+
+**Vertex constants written once (0104).** Each draw had its own copy of all 512 vertex constants, 8 KB. A draw whose constants did not change since the draw before now uses that draw's copy, and a new copy gets
+only the rows that the program reads. `VC_DEDUP=0` and `VC_ROWS=0` turn the two off. With in-between pictures (`RSX_FPS`) on, every draw keeps a copy of its own, because those pictures move the constants of single draws.
+
+**Texture views kept (0105).** A view that was made before is copied from a list of 16,384 instead of made again. `SRV_VCACHE=0` turns it off.
+
+**Pixel program and mesh of an earlier draw (0106).** While the copy of the pixel program (0098) stays the same, the next draw takes its scan, snapshot and constants over. A mesh that an earlier draw of the batch
+hashed keeps its hashes. `FP_REUSE=0` and `MESH_MEMO=0` turn them off; `MESH_MEMO=check` counts meshes that changed within a batch.
+
+**Only the texture units in use (0107).** A draw has 16 texture units and uses three or four. The others are no longer copied, searched or bound. Changed from theirs: an unused unit's surface numbers are set to
+"none", where theirs hold what an older draw left. The searches for samplers and targets begin where the last one ended. No switch.
+
+**Textures of an earlier draw (0108).** Draws with the same textures and targets share one window of views. A draw that reads a surface it writes shares with nobody. `TEX_SAME=0` turns it off.
+
+**Vertices in blocks (0109).** Vertices in a row are converted an attribute at a time, 16 vertices together, also those inside the command list and those reached through a dense index list. `VTX_RUN=0`,
+`VTX_BLOCK=0` and `INLINE_PLAN=0` turn the parts off. `VTX_PLAN=check` compares every value with the plain function.
+
+Checks on four recordings of frames:
+
+| Check | Result |
+|---|---|
+| Pictures after each of the six patches against the build before 0104 | 21 of 21 identical, on each recording |
+| `RSX_FPS_TEST=1` after each patch | 21 of 21 identical, 347 to 689 extra pictures drawn |
+| `RSX_FPS_TEST=2` after each patch, which has to fail | It fails: 3 of 21 on three recordings. `burst5` cannot show it, before 0104 either |
+| 720p, 1440p and 4K with SMAA, 4x shadows, contact shadows, light beams and 3D grass; each switch off by itself; all off | 21 of 21 identical |
+| `RSX_FPS_TEST=1` at 1440p with those options | 21 of 21 identical |
+| `VTX_PLAN=check` | Over 4 billion values, 0 differ |
+| `MESH_MEMO=check` | 200,000 meshes seen again on each of two recordings, 0 changed |
+| `test_rsx_vertex_run.c`: 20,000 random draws, 8.5 million values | 0 differ; five faults put in on purpose were all noticed |
+
+The in-between test needs a gap between saved pictures (`CELLMARK_DUMP_EVERY=3`): no extra picture is drawn for one that is saved, so with every picture saved it passes without testing anything.
+
+Upstream candidate: yes, all six.
+
+## No second look at what was not written (patches 0110 and 0111)
+
+From the same package: its numbers 0103 and 0104. The renderer keeps the converted form of meshes and textures, and compared their bytes in game memory in every batch to see whether they had changed: about 2,300 MB
+in 200 batches for the meshes of one recorded frame, nearly always for nothing.
+
+**Pages that were written (0110).** `runtime/memory/vm_watch.c` makes pages of game memory read-only. The first write to one faults; a handler counts it, makes the page writable and lets the write go on. A page
+written three times in 20 seconds is left alone for two minutes, then for twice as long each time.
+
+**The renderer's use of it (0111).** A mesh that stayed the same for 60 batches, or a texture for 30, has its pages watched. It is compared once more under that protection and is then used without reading it until one
+of its pages is written. `MESH_WATCH=0` and `TEX_WATCH=0` turn it off; with both, the handler is not installed. `=check` goes on comparing and reports every change the watch missed. `WATCH_STATS=1` prints what it does.
+
+**The rule for new code.** Windows does not fault on a read-only page, it fails the call: `fread`, `ReadFile` or `recv` straight into game memory comes back short. Such a call stands between `vm_host_write_begin` and
+`vm_host_write_end`, and so does anything that changes the protection of game memory. `tools/test_host_writes.py` fails when a new call does not.
+
+Changed from theirs:
+- Network data (`recv`, `recvfrom`, HTTP), `cellFsUtilReadFile`, random numbers, `vm_protect` and the SPU's commit are announced too.
+- An announcement has an end. Theirs only had a start, so a page could be closed again while a slow disk was still filling it, and the read would have failed.
+- New memory is committed by the watch itself, under its lock. Theirs left that to the next handler, and a page closed in between would have stayed writable unseen.
+- The error number of a failed network call survives.
+
+Checks, on recordings only. **The game itself has not run with these two patches yet.**
+
+| Check | Result |
+|---|---|
+| `test_vm_watch.c`: three threads write, one has files read, one opens new memory, for 4 seconds | 659,000 watches started, 139,000 writes caught, 246,000 file reads: 0 missed, 0 short; eight faults put in on purpose were all noticed |
+| 40 pictures out of 400 against the build before, on each of four recordings | 40 of 40 identical |
+| Three recordings that use the same memory, switched every 1, 65 or 90 pictures, on against off | 40 of 40 identical |
+| `=check` on the four recordings and while switching | 7.4 million uses, 0 changes missed. A watch broken on purpose: 3,566 missed |
+| In-between pictures, at 720p and at 1440p with all options | 21 of 21 identical; `RSX_FPS_TEST=2`, which has to fail, 0 of 21 |
+| 1440p and 4K with all options; each switch off | 21 of 21 identical |
+
+Time per frame on the recordings, after the watch has begun (four runs each):
+
+| Recording | Before (0109) | With 0110 and 0111 | Slowest 1% |
+|---|--:|--:|---|
+| `grass4` | 7.41 ms | 5.30 ms | 8.71 to 6.09 ms |
+| `grass5` | 7.03 ms | 5.22 ms | 9.54 to 6.70 ms |
+| `grass8` | 6.45 ms | 4.76 ms | 8.68 to 5.94 ms |
+| `burst5` | 5.09 ms | 3.31 ms | 5.81 to 3.77 ms |
+
+A recording plays the same frame again and again, the best case for this. In a match more memory changes, and the gain will be smaller.
+
+Upstream candidate: yes, both.
+
+## Render sizes up to 8K (patch 0112)
+
+`RSX_SCALE` took 1 to 3 times the title's size. It now also takes 4, 5 and 6 times: `2880p` (`5k`), `3600p` and `4320p` (`8k`) for a 1280x720 title.
+Nothing else changed: the renderer already sized every surface from the one factor. Below the title's own size nothing is offered, on purpose.
+
+| Check | Result |
+|---|---|
+| `test_enhance.c` | The new values are taken; 0.5, 0.75, 540p, 7 and 8 are refused |
+| One recorded stadium frame at 4K, 5K and 8K (RTX 4070, 12 GB) | A whole picture at each size, averaged down to the window. 8K: about 10 ms a frame for this recording, against 8 ms at 4K |
+
+One match at 8K with the original picture otherwise (RTX 4070, December 29): it plays, with 2.6 GB of graphics memory in use. Plays ran at 47 FPS: four frames in five took 16.7 ms and one in five 50 ms, although the card needed only 6 to 11 ms a frame. Why those frames take three refreshes is not known.
+
+Not checked: a match at 5K, the picture options at those sizes in a match, and a card with less than 12 GB.
+
+Upstream candidate: yes.
+
+## A picture wider than 16:9 (patch 0113)
+
+Another contributor's "true 21:9" work (their 0126 and 0127), carried over by hand onto our render size system: their patches do not apply here.
+`RSX_ASPECT=21:9`, `32:9`, `W:H`, `WxH` or `auto` (the main display's shape); `RSX_FULLSCREEN=1` starts in a borderless window over the display and
+Alt+Enter switches at any time. The height still comes from `RSX_SCALE`; the width is height times the shape.
+
+- **The camera.** The title's `SetCamera` (`005A8730`) is replaced: a 16:9 perspective projection gets its x scaled by 16:9 over the picture's shape, and
+  the culling angle widens with it. The game's own matrix is put back afterwards, so what it works out for labels stays in 16:9 terms.
+- **The 2D.** Menus and HUD are drawn with four vertex programs, known by their hash. Each draw is squeezed back to its 16:9 shape around the middle;
+  bars that ran from edge to edge still do, full-screen photos fill the width, strips that touch an edge stay pinned to it, and score bar pieces parked
+  outside the screen are cut. Three scenes with a camera of their own have rules of their own (the conference logo wipe, the menu wall, the player in Edit Player).
+- **Surfaces.** A display-sized surface has a horizontal factor of its own (`gx_len_x`, the flag `GX_WIDE` in its scale). With `RSX_ASPECT` unset every
+  expression is the old one.
+
+| Check | Result |
+|---|---|
+| `test_enhance.c` | The shapes are read; narrower than 16:9 and wider than 32:9 are refused |
+| Recorded frames at 16:9 against the build before | Pictures identical; times the same within the noise of a busy PC |
+| One match at `21:9` (1680x720), computer against computer, 199 pictures looked at as sheets and three at full size | The camera is widened in every view; players and field are not stretched; the score bar keeps its shape in the middle and its strip reaches both edges; the menus sit in the middle exactly where they are at 16:9, and tiles that 16:9 cuts off at the right edge show whole. 60 FPS in plays, as at 16:9 |
+
+Not checked: other shapes than 21:9, `auto`, full screen, Dynasty and the other modes, the picture options (ambient occlusion, light beams, grass, HDR)
+on a wide picture, in-between pictures on a wide picture, the three special scenes, a user playing. The contributor's own list of flaws applies: the
+menu wall and the strip under the menus are wider than drawn, and full-screen photos lose about 13% at the top and at the bottom.
+
+Upstream candidate: the surface part yes; the camera and the 2D rules are this title's.
+
+## A flip can stand for two refreshes (patch 0114)
+
+`GCM_FLIP_VSYNC` holds a VSYNC flip until a vblank has passed since the one before. `g_gcm_flip_refreshes` makes that two or more: a host sets it,
+on the thread that drains the FIFO, to hold a title that flips at every refresh to every second one. 1, the start value, is the code as it was.
+NCAA 14 uses it for `NCAA_PLAY_FPS` ([older-pcs.md](older-pcs.md)): plays at an even 30 on a PC that cannot hold 60.
+
+Two other places were tried first and do not work for this title: its own count of refreshes per frame (it sets the count again with every frame),
+and the word its vblank handler counts down (used in cutscenes only; in plays the flip is what paces the game).
+
+| Check | Result |
+|---|---|
+| A match on four slowed cores, `NCAA_PLAY_FPS=30` | 98.7% of the match's frames between 30 and 37 ms, none under 20; menus at 60 |
+| The same without it | 55% under 20 ms, 18% between 20 and 30, 25% between 30 and 37 |
+
+Upstream candidate: yes.
+
+## Six command writers in native code (patch 0115)
+
+Another contributor's patch 0106. Six small functions of the title write two or four command words each (texture address, filter, control, border
+colour, image rectangle, vertex array format and offset), and LoopRender calls them thousands of times a frame. The lifted versions spend most of their time
+saving registers. `ncaa_native_replace` puts native ones in their place: `01230584`, `01230628`, `01230D0C`, `012311E4`, `012312C8`, `01231F94`.
+`NATIVE_GCM=0` keeps the lifted ones. They use the reserve helper that patch 0097 brought.
+
+| Check | Result |
+|---|---|
+| `tools/test_native_gcm.py`: lifted and native on the same random arguments, 200,000 times each, the buffer full in a third of them, the callback refusing now and then | Same words, same context, same calls of the callback. A shift changed on purpose is caught at the first try |
+| First match with it and the rewritten library | No fault seen in 198 pictures; see [game-code-rewrites.md](game-code-rewrites.md) |
+
+A function replaced this way must be in `NATIVE_REPLACED` of `tools/ppu_rewrite.py`, which stops when the two lists differ.
+
+Upstream candidate: no, it is this title's code.
+
+## A long wait for a pipeline is logged (patch 0116)
+
+When the graphics thread waits more than half a second for a pipeline, `rsx_pipe_get` now says which one (hashes of both programs), how long, and how
+often its loop went round. One match on December 29 stood for 25.8 s on a single new pixel program of 2.6 KB, with a changed score bar file that is no
+longer used; the log could not say why. The line is there for the next time. No change in behaviour.
+
+Upstream candidate: yes.
+
+## Vertices decoded on the graphics card, and model files (patch 0117)
+
+Another contributor's patches 0123 and 0124. Until now the processor turned every vertex of a draw into a fixed form before the card saw it. Now the
+card's vertex shader reads the PS3's own vertex bytes and decodes them: each vertex program gets a second form (its hash XORed with `0x6A09E667`), the
+bytes go into a ring of 2 x 96 MB (`GVF_RING_MB`, 16 to 256), and a mesh that stays the same is kept as its raw bytes, about a ninth of the converted
+form. Neighbouring draws with the same state are joined.
+
+`GPU_VTX=0` is the old path, `GPU_VTX=check` runs both and compares every value; `MESH_RAW=0` keeps only changing vertices on the new path;
+`GVF_MERGE=0` joins no draws; `GVF_STATS=1` prints counts. `MESH_DUMP=<folder>` writes each kept mesh to a file once and `MESH_PACK=<folder>` loads such
+files in place of the game's meshes: the first step towards replacing models. The old `GPU_VTX=1` experiment of the toolkit is gone.
+
+Ours differs from theirs: the shader text and its CPU model are in a header of their own (`rsx_gpu_fetch.h`) with a test; the pipelines built ahead of
+time are built in the form that will be used, so the first match does not stop for the second form; a draw falls back to the processor when its fetch
+shader does not compile, when the ring is full, or when the buffers cannot be made at all. The fetch form needs shader model 5.0 and one raw buffer,
+which Direct3D feature level 11_0 has.
+
+| Check | Result |
+|---|---|
+| `test_rsx_gpu_fetch.c`: the shader's decode, modelled on the processor, against the converter | 29 million values of 17,244 random draws: the same bits, except half floats too small for a normal number, which the card keeps and the converter turns to 0 |
+| `test_rsx_pipelines.c` | Four runs on one cache folder, with the path on and off |
+| Three recordings, switched off, against the build before | Pictures identical, time the same |
+| One recording, switched on | 7 pixels of 921,600 differ, by 2 of 255 at most (the small half floats) |
+| A match with `GPU_VTX=check`, `MESH_WATCH=check`, `TEX_WATCH=check` | Two values reported, both the small half float; 0 missed writes in 16 reports |
+| A match of 200 s looked at as sheets, one at 21:9, one with in-between pictures | No fault seen |
+
+Ten starts and a full game of 50 minutes passed with it on. Not checked: a card of 2013, a card with 2 GB, `MESH_PACK` with a changed model.
+
+Upstream candidate: yes.
+
+## The recorder hands over whole batches (patch 0118)
+
+Another contributor's patch 0125 puts the driver's work on a second thread. Our recorder of patch 0091 (`RSX_RECORD_THREAD`) already was that thread,
+but handed calls over 2 KB at a time and was off by default. It now keeps a batch until it is submitted, as theirs does, and is on by default
+(`GFX_THREAD=0`: off; `GFX_THREAD_STATS=1` prints the driver's time per batch and the graphics thread's waits). Their recorder ended the program at a
+call it did not know. Ours records the 27 calls the renderer makes; any other one waits for the thread to catch up, is made on the real list, and is
+named once in the log.
+
+It turns itself off, with a line in the log, when in-between pictures are on (`RSX_FPS` shows pictures on a thread of its own), with `GPU_OVERLAP=0`
+and under RenderDoc. `RSX_RECORD_THREAD=1` still selects the old streaming.
+
+| Check | Result |
+|---|---|
+| `test_rsx_recorder.c` | 4,001 batches against a list that runs them directly, in both modes: identical; a batch larger than the ring; every one of the 60 methods has a handler |
+| Recordings, on against off | Pictures identical |
+| Recordings with both patches on, against stage 6 | 17 to 21% less time per frame (5.6 to 6.0 ms against 6.9 to 7.2) |
+| A match of 200 s | Graphics thread 0.9 ms per play frame against 1.6 to 1.9; 0.27 to 0.45 ms of driver calls a batch on the second thread; the graphics thread waited for it 0.05 to 0.3 ms at a time |
+
+Ten starts and a full game of 50 minutes passed with it on, the same evening.
+
+Upstream candidate: yes.
+
+## In-between pictures with a fresh price (patch 0119)
+
+`rsx_d3d12_between.h`. Four changes to the schedule of `RSX_FPS`:
+
+- **The price of an extra picture.** It was measured on extra pictures only, so with none running it stood still. After one heavy moment the
+  schedule refused every extra picture for as long as the title made 60 a second: 41% of the play time of a 4K match. With none for half a second
+  the title's own picture stands in (`bt_each_ms`); a new measure after a pause counts whole; a rise counts at once by half, a fall by a tenth.
+- **The title is behind.** Pictures that come late are counted (a step over 20 ms that is not a scene held at 30, or over 40 ms). Late in two
+  looks of half a second running: no more extra pictures than the display shows. In four more: none. Four good looks: back a step.
+- **Under 25 a second** no extra pictures: they would be guesses 40 ms and more ahead.
+- **Two processors or fewer:** none; the thread that shows them would stand in the title's way. `RSX_FPS_FORCE=1` shows them all the same.
+
+| Check | Result |
+|---|---|
+| A match of 330 s at 4K with every picture option, `RSX_FPS=max`, against the build before | 118 pictures shown a second in plays against 98; play time without a picture in between 0% against 25%; the title's own 60 unchanged (slowest 1% 56.1 both) |
+| 720p `max` | Not run again after the change |
+
+Not checked: `RSX_FPS=display` and a number, a display without variable refresh, the backing off in a match (no match of the day was behind with
+pictures in between on), recorded frames with `RSX_FPS_TEST=1`.
+
+Upstream candidate: yes.
+
+## The overlay search, and the lock's long wait (patch 0120)
+
+`runtime/spu/spu_channels.c`: `spu_overlay_note_get` compared the first 16 bytes of every DMA GET of 512 bytes or more with every registered code
+signature (up to 512), 3 to 5% of a job worker's time. A bit for each signature (4,096 bits, set before the count that publishes the entry) lets
+a GET of data leave before the search. What can match is unchanged.
+
+`runtime/spu/spu_coherency.c`: the waiter that gives up spinning for the line lock after about a millisecond sleeps on the lock word and is woken
+when the lock is given up, where it slept a blind millisecond (`SPU_LOCKLINE_SLEEP=1`: as before). A lock that sleeps after a few pauses was tried
+and taken back: see [performance-baseline.md](performance-baseline.md#two-things-that-were-tried-and-taken-back).
+
+| Check | Result |
+|---|---|
+| `tools/test_spu_lockline.py` | Eight threads on two processors, 1,200,000 additions under the lock: the sum is exact in all three modes |
+| `tools/run_tests.py` | Passes (the SPU overlay tests among them) |
+| Matches on the whole PC and on three slowed cores | See the performance document; no fault |
+
+Upstream candidate: yes.
+
+## A label write wakes its sleepers (patch 0121)
+
+`libs/video/rsx_commands.c`: after the back-end label write (`0x1D70`) the renderer calls `g_rsx_label_written` with the word's guest address,
+if a host has set it. A host that would rather sleep on a label word than let the title poll it between short sleeps sets the hook and wakes
+its sleeper there; without a hook nothing changes. Our use: `ncaa_label_wait` (`game/frame_timer.c`), called from the title's wait at `00F23B4C` by a hotfix.
+
+| Check | Result |
+|---|---|
+| A match with `NCAA_LABEL_LOG=1` | 470 to 960 waits in 10 s ended by the renderer's write, the others by their millisecond (the wait spans the frame limit) |
+| The title's render loop | 13% of a core against 31% |
+
+Upstream candidate: yes; the hotfix is ours.
+
+## From the contributor's package of 2026-12-30 (patches 0122 to 0125)
+
+The package (`recomp-optimization-ultrawide-handoff-2026-12-30`, their patches 0081 to 0132 on the old `PerfTest-Dev` tag) is the two earlier
+ones again, byte for byte, plus 0128 to 0132, a correction and a cloth step. What we lacked and could prove was ported by hand, each piece
+with a switch. Not taken: their frame thread (`RF_ASYNC`: it needs the second graphics thread, which is off with in-between pictures), the
+command ring size (broken by their own note), their 0132 (our depth surfaces are keyed by address and scale already), the joined full-screen
+passes, picture swaps and additive sums (they would meet our picture options), `GFX_SAME` and `DRAW_AHEAD` (made for their threads), and the
+cloth step (below).
+
+### Threads start in non-Java mode (patch 0122)
+
+`runtime/ppu/ppu_context.h`, `ppu_loader.cpp`, `libs/spurs/cellFiber.c`: a new thread's VSCR has the NJ bit set, so the vector helpers count
+numbers under about 1.2e-38 as zero, as RPCS3 does (`bool nj = true` in its thread). Before, VSCR stayed 0 and nothing ever wrote it. The
+rewritten library passes the same bit as a constant ([game-code-rewrites.md](game-code-rewrites.md)). The contributor's own correction flushes
+less than the toolkit's helpers do and flushes the compares' inputs, which they do not; ours follows the helpers, so lift and rewrite stay equal.
+
+Not checked: a real console. Seen in a match: no difference in processor use beyond what two matches differ.
+
+### A table of methods, and texture words that change nothing (patch 0123)
+
+`libs/video/rsx_commands.c`: `METHOD_TABLE` stores the 132 plain state methods by a table in the fast walker (`=check` compares every entry with
+its handler at start: 0 differ), and the five draw-time methods are reached directly. `TEX_SAME_WORD`: a texture word that writes what the
+unit holds does not mark the unit changed. Both on; `=0` off. New test `test_rsx_method_table.c`: 30,000 random lists, on against off, the same
+state at every draw.
+
+### Three more routines in native code, and texture-off commands left out (patch 0124)
+
+`runtime/ppu/ppu_loader.cpp`:
+
+- `008DEDC0`, the constant block writer (the top lifted function of the render loop), with the six writers of patch 0115 (`NATIVE_GCM=0`).
+- `013E98CC` (memcpy) and `0069D6E4` (strcmp), `NATIVE_MEM=0|1|check`. Without the contributor's AVX2. The original is a memcpy, not a
+  memmove: theirs treats every overlap as a memmove and so differs from the game's; ours keeps the original's direction. Copies that overlap
+  nearer than 48 bytes against that direction can still differ and are named in the log; a match had none in 11 million copies.
+- `TEX_OFF`: the writer `01230628` resends "texture off" for units 7 to 15 on every call. A word is left out when the same word was the last
+  one for that unit in the same run of calls, by thread, context and buffer (stricter than theirs). `=check` proves each one in a live run.
+
+| Check | Result |
+|---|---|
+| `tools/test_native_gcm.py` | Seven writers: 200,000 random calls each against the lifted code, the same words, context and callbacks; with `TEX_OFF` 175,165 words left out of 2,000,000 calls and the reader's units equal after every call |
+| `tools/test_native_mem.py` | 240,125 copies apart and 159,647 overlapping ones identical; 383,204 compares identical; the 228 "unsure" overlapping ones differ in 135, as documented |
+| A match with `TEX_OFF=check NATIVE_MEM=check METHOD_TABLE=check` | 20 million repeated switches compared, 0 differ; 11 million copies, 0 overlapping; 132 methods, 0 differ |
+
+### Pixel program scans, long lists, quads, a photo in quarters (patch 0125)
+
+`libs/video/rsx_d3d12_backend.c`:
+
+- `FP_SCAN_SIMD`: pixel programs compared 32 bytes a turn through a mask (SSE2) and their constants four at a time (SSSE3 where the build has
+  it). `FP_KNOWN`: a known program is copied by its known size.
+- `MESH_CHUNKS`, `MESH_QUADS`: the second piece of a list too long for one draw, and lists of quads, are kept in the mesh cache. Copied
+  vertices a frame fell from 59,500 to 18,200 in a grass close-up recording and from 14,100 to 6,100 in a play recording. `GVF_WHO=1` names
+  what is still copied every frame.
+- `MSG_POLL_MS` (2): window messages are read every 2 ms, not at every call.
+- `RSX_ASPECT_QUARTERS=1` (off): a full-screen photo drawn as four quarters fills a wide picture (CFBR's title screen). Off until the title
+  screen has been looked at with it.
+
+| Check | Result |
+|---|---|
+| Nine recordings (plays, the coin toss, grass close-ups), against the build before | Pictures identical byte for byte with everything on, with everything off, and with each switch off singly |
+| The same with `RSX_FPS=max` and `RSX_FPS_TEST=1`, and at `RSX_ASPECT=21:9` | Identical |
+| Time on recordings, least of five runs in turn | 3.68 ms to 3.23 ms a frame (12.3% less): the scans 5.1%, the method table 4.8%, the known size 3.5%, the long lists 1.2% |
+
+Not checked: a recording of a front-end menu (none exists), the title screen at 21:9, `MESH_MAIN` (meshes in main memory: the replay tool
+refuses such recordings, and none of ours has one).
+
+### The cloth step, not taken
+
+Their step 6 runs the cloth solver "2.6 times faster". Measured outside the game on the real lifted functions: the gain comes from running bare
+vector instructions with denormals flushed by the processor, which is not exact (a sum that rounds up to the smallest normal number, the sign of
+infinity minus infinity), not from flattening: an exact flattening was slower than the original (1,030 to 1,060 ns a call against 900 to 960).
+Their helper threads spin while they wait, and their towel limit changes what the game computes. None of it is in.
+
+Upstream candidates: 0122, 0123, 0125 yes; 0124 is this title's.
+
+## The store-conditional's locks in one order, and a slot lock that gives way (patch 0126)
+
+`runtime/ppu/ppu_loader.cpp`, `ppu_stwcx32` and `ppu_stdcx64`. With two or three processors the title stopped for 2.4 to 3.1 s at a time, several
+times a match on two, about every second match on three. A sampler outside the program showed the same picture in every stop:
+
+1. A thread of normal priority did a store-conditional on a line of EA's job queue. It took the slot lock, then, because an SPU had the line
+   reserved, waited for the lock-line lock, and after 4,096 pauses gave up its processor (`SwitchToThread`) with the slot lock still held.
+2. A thread above normal priority (the title's audio and job-manager threads: guest priority under 256) came to the same slot and spun in
+   `resv_lock`, which was `while (*L) YieldProcessor()`: no yield, no sleep. It kept its processor for good.
+3. The other processor was held by a thread that never blocks either (an SPU job's poll loop, or the second of the two raised threads).
+4. The holder needed microseconds and got none, until Windows raised the starved threads. The title's watchdog was starved with them.
+
+Two changes:
+
+- **One order.** The lock-line lock is taken before the slot lock and never while holding it. A first look at the reservation without a lock
+  spares both when it is lost already; the look that counts comes under both. Whether an SPU has the line reserved is looked at again with
+  the slot lock held, right before the swap: a first version that looked only before the locks froze a loading screen, because a swap that
+  lands outside the lock-line lock while an SPU pops the same line orphans a node of the job queue.
+- **A slot lock that gives way.** After 1,024 pauses a waiter sleeps on the lock word (0 free, 1 held, 2 held and somebody may sleep) and is
+  woken when the lock is given up, so a holder of any priority gets to run. `PPU_RESV_SPIN=1`: the bare spin.
+
+| Check | Result |
+|---|---|
+| Two slowed processors, matches of 117 to 186 s: stops of 1.5 s and more | 5 before (worst 2,788 ms); 0 and 0 after (worst 547 and 629 ms). Frames a second in the match: 17.6 before, 25.5 and 21.8 after |
+| Three slowed processors | Before: a stop of 2,388 to 2,566 ms in two matches of three. After: none in two matches (worst frame 77 ms), plays 59.9 FPS |
+| Without a build, before the fix | The raised threads set to normal priority from outside: 0 stops. Store-conditionals without the locks (`PPU_RESV_OFF=1`): 0 stops, then a freeze |
+| `tools/run_tests.py` | Passes |
+
+Not checked: a real PC with two or three cores (the stand-in limits a 24-processor PC to two or three, and Windows may queue threads
+differently there); a full game. Left: gaps of 0.3 to 0.7 s about once a second on two slowed processors, where SPU workers sit in poll loops.
+
+Upstream candidate: yes, for any title on few processors.
+
+## Where the walker stands, for a stall listing (patch 0127)
+
+`libs/video/cellGcmSys.c`: `cellGcm_stall_note()` prints what the walker's last rest waited for, where it stands, the word there, `put`, and the
+vblank and flip counters. Our listing (`NCAA_STALL_MS`, `game/crash_report.cpp`) calls it, and now lists the renderer's threads, the render loop
+and the main thread with their stacks even when they sleep. Two things learned with it: the long listings at the end of a test run are the
+runner closing the window, not a stop; and in a real stop of the kind above nothing is listed at all until it is over, because the listing's
+own thread is starved.
+
+Upstream candidate: yes.
+

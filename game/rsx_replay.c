@@ -1,6 +1,6 @@
 /* rsx_replay: play recorded frames through the renderer, without the game.
  *
- *   rsx_replay [--frames N] [--warmup N] [--csv file] [--profile file] [--loads N] capture.rrc [capture.rrc ...]
+ *   rsx_replay [--frames N] [--warmup N] [--hold N] [--csv file] [--profile file] [--loads N] capture.rrc [capture.rrc ...]
  *
  * A capture is what RSX_CAP_RRC=1 writes (libs/video/rsx_rrc.c): the frame's command words and copies of the memory its
  * draws read. The words go into a ring in guest memory and through the walker and D3D12 backend the game uses, so the
@@ -387,19 +387,21 @@ static int by_value(const void* a, const void* b) { const double x = *(const dou
 
 int main(int argc, char** argv)
 {
-    u32 frames = 200, warmup = 40, loads = 0, n = 0; const char *csv = NULL, *profile = NULL;
+    u32 frames = 200, warmup = 40, loads = 0, hold = 1, n = 0; const char *csv = NULL, *profile = NULL;
     capture_t* caps = calloc((size_t)argc, sizeof *caps);
     const char** paths = calloc((size_t)argc, sizeof *paths);
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "--frames") && i + 1 < argc) frames = (u32)atoi(argv[++i]);
         else if (!strcmp(argv[i], "--warmup") && i + 1 < argc) warmup = (u32)atoi(argv[++i]);
+        else if (!strcmp(argv[i], "--hold") && i + 1 < argc) hold = (u32)atoi(argv[++i]);     /* pictures before the next capture */
         else if (!strcmp(argv[i], "--loads") && i + 1 < argc) loads = (u32)atoi(argv[++i]);
         else if (!strcmp(argv[i], "--csv") && i + 1 < argc) csv = argv[++i];
         else if (!strcmp(argv[i], "--profile") && i + 1 < argc) profile = argv[++i];
         else if (argv[i][0] == '-') die("unknown option", argv[i]);
         else paths[n++] = argv[i];
     }
-    if (!n || !frames) die("usage: rsx_replay [--frames N] [--warmup N] [--csv file] [--loads N] capture.rrc ...", NULL);
+    if (!hold) hold = 1;
+    if (!n || !frames) die("usage: rsx_replay [--frames N] [--warmup N] [--hold N] [--csv file] [--loads N] capture.rrc ...", NULL);
     QueryPerformanceFrequency(&s_freq);
     timeBeginPeriod(1);
     AddVectoredExceptionHandler(1, commit_on_fault);
@@ -418,7 +420,7 @@ int main(int argc, char** argv)
     for (u32 i = 0; i < loads; i++) CreateThread(NULL, 0, busy, NULL, 0, NULL);
 
     double (*ms)[2] = malloc(sizeof *ms * frames), *total = malloc(sizeof *total * frames), skip[2];
-    for (u32 i = 0; i < warmup; i++) { frame(&caps[i % n], &skip[0], &skip[1]); if (rsx_d3d12_backend_pump_messages()) return 3; }
+    for (u32 i = 0; i < warmup; i++) { frame(&caps[i / hold % n], &skip[0], &skip[1]); if (rsx_d3d12_backend_pump_messages()) return 3; }
     if (profile) {
         DuplicateHandle(GetCurrentProcess(), GetCurrentThread(), GetCurrentProcess(), &s_main, 0, FALSE, DUPLICATE_SAME_ACCESS);
         const u8* exe = (const u8*)GetModuleHandleW(NULL);
@@ -426,7 +428,7 @@ int main(int argc, char** argv)
         CreateThread(NULL, 0, sampler, NULL, 0, NULL);
     }
     for (u32 i = 0; i < frames; i++) {
-        frame(&caps[i % n], &ms[i][0], &ms[i][1]);
+        frame(&caps[i / hold % n], &ms[i][0], &ms[i][1]);
         total[i] = ms[i][0] + ms[i][1];
         if (rsx_d3d12_backend_pump_messages()) return 3;
     }
@@ -434,7 +436,7 @@ int main(int argc, char** argv)
         FILE* f = fopen(csv, "w");
         if (!f) die("cannot write", csv);
         fprintf(f, "capture,commands_ms,present_ms,total_ms\n");
-        for (u32 i = 0; i < frames; i++) fprintf(f, "%u,%.3f,%.3f,%.3f\n", i % n, ms[i][0], ms[i][1], total[i]);
+        for (u32 i = 0; i < frames; i++) fprintf(f, "%u,%.3f,%.3f,%.3f\n", i / hold % n, ms[i][0], ms[i][1], total[i]);
         fclose(f);
     }
     s_stop = 1;

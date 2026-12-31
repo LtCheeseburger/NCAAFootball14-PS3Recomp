@@ -1,0 +1,315 @@
+diff --git a/libs/video/rsx_d3d12_backend.c b/libs/video/rsx_d3d12_backend.c
+index 4b242955..43a89670 100644
+--- a/libs/video/rsx_d3d12_backend.c
++++ b/libs/video/rsx_d3d12_backend.c
+@@ -36,6 +36,9 @@
+ #include <stdlib.h>
+ #include <math.h>
+ #include <emmintrin.h>
++#ifdef __SSSE3__
++#include <tmmintrin.h>
++#endif
+ 
+ #ifndef WIN32_LEAN_AND_MEAN
+ #define WIN32_LEAN_AND_MEAN
+@@ -3360,11 +3363,31 @@ static int fp_apply_dynamic_alpha_test(char* hlsl, u32 out_size)
+  * scans do not step over: such a program is compared whole. */
+ #define FP_SCAN_SETS 512u
+ #define FP_SCAN_WAYS 4u
+-typedef struct { u8* code; u8* isk; u16* k; u32 cap, key, size, hash, tex, gamma, expand, nk, id; int whole; } FPScan;
++typedef struct { u8* code; u8* isk; u8* msk; u16* k; u32 cap, key, size, hash, tex, gamma, expand, nk, id; int whole; } FPScan;
+ static FPScan s_fp_scan[FP_SCAN_SETS * FP_SCAN_WAYS];
++/* FP_SCAN_SIMD=0: the comparison and the constants as before. On: the comparison takes the bytes of the constants out with
++ * a mask (msk: 0 over a constant, 0xFF elsewhere) instead of stepping over them, 32 bytes a turn with SSE2, and the
++ * constants are turned to host order and checked four at a time. From another contributor's patch 0131 (their step 0015),
++ * which does the first with AVX2. */
++static int fp_scan_simd(void) { static int v = -1; if (v < 0) { const char* e = getenv("FP_SCAN_SIMD"); v = !(e && *e == '0'); } return v; }
+ static int fp_same_program(const FPScan* e, const u8* p)
+ {
+     if (e->whole) return !memcmp(e->code, p, e->size);
++    if (fp_scan_simd()) {
++        const __m128i zero = _mm_setzero_si128(); __m128i x = zero, y = zero;
++        const u32 n = e->size & ~31u; u32 i = 0;
++        for (; i < n; i += 32u) {
++            x = _mm_or_si128(x, _mm_and_si128(_mm_xor_si128(_mm_loadu_si128((const __m128i*)(e->code + i)), _mm_loadu_si128((const __m128i*)(p + i))),
++                                              _mm_loadu_si128((const __m128i*)(e->msk + i))));
++            y = _mm_or_si128(y, _mm_and_si128(_mm_xor_si128(_mm_loadu_si128((const __m128i*)(e->code + i + 16u)), _mm_loadu_si128((const __m128i*)(p + i + 16u))),
++                                              _mm_loadu_si128((const __m128i*)(e->msk + i + 16u))));
++            if ((i & 224u) == 224u && _mm_movemask_epi8(_mm_cmpeq_epi8(_mm_or_si128(x, y), zero)) != 0xFFFF) return 0;
++        }
++        if (e->size & 16u)
++            x = _mm_or_si128(x, _mm_and_si128(_mm_xor_si128(_mm_loadu_si128((const __m128i*)(e->code + i)), _mm_loadu_si128((const __m128i*)(p + i))),
++                                              _mm_loadu_si128((const __m128i*)(e->msk + i))));
++        return _mm_movemask_epi8(_mm_cmpeq_epi8(_mm_or_si128(x, y), zero)) == 0xFFFF;
++    }
+     __m128i d = _mm_setzero_si128();
+     for (u32 i = 0; i < e->size / 16u; i++)
+         if (i && !(i & 15u) && _mm_movemask_epi8(_mm_cmpeq_epi8(d, _mm_setzero_si128())) != 0xFFFF) return 0;
+@@ -3377,7 +3400,18 @@ static void fp_scan_consts(const FPScan* e, const u8* p, float* out)
+ {
+     extern u32 rsx_fp_sanitize_constant_word(u32 w);
+     const u32 n = e->nk < FP_K_MAX ? e->nk : FP_K_MAX;
++#ifdef __SSSE3__
++    const int simd = fp_scan_simd();
++#endif
+     for (u32 j = 0; j < n; j++) {
++#ifdef __SSSE3__
++        if (simd) {     /* rsx_fp_read_word: the two bytes of each half word change places. Any value the check would change goes the old way */
++            const __m128 f = _mm_castsi128_ps(_mm_shuffle_epi8(_mm_loadu_si128((const __m128i*)(p + e->k[j] * 16u)),
++                                                               _mm_setr_epi8(1, 0, 3, 2, 5, 4, 7, 6, 9, 8, 11, 10, 13, 12, 15, 14)));
++            const __m128 ok = _mm_cmple_ps(_mm_andnot_ps(_mm_set1_ps(-0.0f), f), _mm_set1_ps(3.0e38f));      /* false for "not a number" too */
++            if (_mm_movemask_ps(ok) == 15) { _mm_storeu_ps(&out[j * 4u], f); continue; }
++        }
++#endif
+         u32 v[4];
+         for (u32 i = 0; i < 4; i++) v[i] = rsx_fp_sanitize_constant_word(rsx_fp_read_word(p + e->k[j] * 16u + i * 4u));
+         memcpy(&out[j * 4u], v, 16);
+@@ -3395,9 +3429,29 @@ static u32 fp_scan_key(const u8* p)       /* of the first eight instructions, wi
+     }
+     return (u32)h;
+ }
++static u16 s_fp_scan_at[2048];                                /* the entry last found at an address */
++/* FP_KNOWN=0: off. The program at p copied to `to`, if it is one that fp_scan knows: its size comes with the entry, so the
++ * walk to its end is not made, and the copy is what is compared (the guest may be writing p), so that the entry need not
++ * be looked for again. NULL: not known, and `to` holds nothing of use. From the other contributor's patch 0131 (step 0021). */
++static const FPScan* fp_scan_copy(u32 off, const u8* p, u8* to)
++{
++    static int on = -1; if (on < 0) { const char* e = getenv("FP_KNOWN"); on = !(e && *e == '0'); }
++    if (!on) return NULL;
++    u16* const hint = &s_fp_scan_at[((off >> 4) * 2654435761u) >> 21];
++    FPScan* const h = &s_fp_scan[*hint];
++    if (h->size && !memcmp(h->code, p, 16)) { memcpy(to, p, h->size); if (fp_same_program(h, to)) return h; }
++    const u32 key = fp_scan_key(p), set = key % FP_SCAN_SETS;
++    for (u32 w = 0; w < FP_SCAN_WAYS; w++) {
++        FPScan* const e = &s_fp_scan[set * FP_SCAN_WAYS + w];
++        if (e == h || !e->size || e->key != key) continue;
++        memcpy(to, p, e->size);
++        if (fp_same_program(e, to)) { *hint = (u16)(e - s_fp_scan); return e; }
++    }
++    return NULL;
++}
+ static const FPScan* fp_scan(u32 off, const u8* p)
+ {
+-    static u16 at[2048];                                      /* the entry last found at an address */
++    u16* const at = s_fp_scan_at;
+     static u8 turn[FP_SCAN_SETS];
+     static u32 ids;
+     u16* const hint = &at[((off >> 4) * 2654435761u) >> 21];
+@@ -3413,9 +3467,9 @@ static const FPScan* fp_scan(u32 off, const u8* p)
+     e->size = e->id = 0;
+     if (!size) return NULL;                                   /* no end: the caller scans as before */
+     if (size > e->cap) {
+-        u8* n = (u8*)realloc(e->code, size + size / 16u * 3u);      /* and per 16 bytes: a constant? then, which are */
++        u8* n = (u8*)realloc(e->code, size * 2u + size / 16u * 3u);      /* and per 16 bytes: a constant? then, which are; and the mask */
+         if (!n) return NULL;
+-        e->code = n; e->cap = size; e->k = (u16*)(n + size); e->isk = n + size + size / 16u * 2u;
++        e->code = n; e->cap = size; e->k = (u16*)(n + size); e->isk = n + size + size / 16u * 2u; e->msk = e->isk + size / 16u;
+     }
+     memcpy(e->code, p, size);                                 /* scan the copy: the guest may be writing p */
+     if (rsx_fp_program_size(e->code, size) != size) return NULL;
+@@ -3425,13 +3479,13 @@ static const FPScan* fp_scan(u32 off, const u8* p)
+     e->gamma = rsx_fp_texture_gamma_units(e->code, size, every);
+     e->expand = rsx_fp_texture_expand_units(e->code, size, every);
+     e->nk = 0; e->whole = 0;
+-    memset(e->isk, 0, size / 16u);
++    memset(e->isk, 0, size / 16u); memset(e->msk, 0xFF, size);
+     for (u32 i = 0; i < size / 16u; i++) {
+         const u32 w1 = rsx_fp_read_word(e->code + i * 16u + 4), w2 = rsx_fp_read_word(e->code + i * 16u + 8),
+                   w3 = rsx_fp_read_word(e->code + i * 16u + 12);
+         if ((w1 & 3u) != 2 && (w2 & 3u) != 2 && (w3 & 3u) != 2) continue;      /* no constant operand */
+         if (w2 & 0x80000000u) e->whole = 1;                                     /* a branch */
+-        if (i + 1u < size / 16u) { e->isk[++i] = 1; e->k[e->nk++] = (u16)i; }
++        if (i + 1u < size / 16u) { e->isk[++i] = 1; e->k[e->nk++] = (u16)i; memset(e->msk + i * 16u, 0, 16); }
+     }
+     e->key = key; e->size = size; e->id = ++ids;
+     *hint = (u16)(e - s_fp_scan);
+@@ -5231,6 +5285,10 @@ static void wide_shape(void)        /* what RSX_ASPECT asks for: once, from the
+     s_wide.w = w; s_wide.h = h;
+ }
+ static int wide_dbg(void) { static int v = -1; if (v < 0) { const char* e = getenv("RSX_ASPECT_DBG"); v = e ? atoi(e) : 0; } return v; }
++/* RSX_ASPECT_QUARTERS=1: a photo over the whole screen that is drawn as four quarters fills the width like one drawn whole
++ * (wide_2d). From another contributor's patch 0128, who saw it on the title screen of the CFBR mod. Off until that screen
++ * has been looked at in a wide picture here: no recorded frame has such a draw. */
++static int wide_quarters(void) { static int v = -1; if (v < 0) { const char* e = getenv("RSX_ASPECT_QUARTERS"); v = e && *e == '1'; } return v; }
+ 
+ /* The camera. Every ordinary 3D scene hands its camera to the title's renderer through SetCamera, guest function 005A8730
+  * (the virtual entry 005A87F0 and two callers inside the renderer), right before the scene is culled and drawn:
+@@ -5386,6 +5444,9 @@ static __attribute__((noinline)) void wide_2d(const rsx_state* st, int vs_idx, c
+         } else if (((NEAR_(b[0], -1.0f) && NEAR_(b[2], 0.6f)) || (NEAR_(b[0], 0.6f) && NEAR_(b[2], 1.0f))) &&
+                    ((NEAR_(b[1], -0.422f) && NEAR_(b[3], 1.0f)) || NEAR_(b[3], -0.422f)) && s_wd_req.count == 6u && tw >= 256u) {
+             how = FILL;                                    /* the same, cut into 1024 + 256 by 512 + 208 pixels */
++        } else if (wide_quarters() && ((NEAR_(b[0], -1.0f) && NEAR_(b[2], 0.0f)) || (NEAR_(b[0], 0.0f) && NEAR_(b[2], 1.0f))) &&
++                   ((NEAR_(b[1], -1.0f) && NEAR_(b[3], 0.0f)) || (NEAR_(b[1], 0.0f) && NEAR_(b[3], 1.0f))) && s_wd_req.count <= 6u && tw >= 512u) {
++            how = FILL;                                    /* the same, cut into four quarters (the title screen of the CFBR mod) */
+         } else if (((le || re) && hh < 0.2f && (tw <= 64u || th <= 8u) && s_wd_req.count <= 12u) ||
+                    (le && re && s_wd_req.count <= 12u)) {        /* (or a band, or a piece left and a piece right of a panel) */
+             how = PIN;      /* pieces of a strip that reach an edge: their ends there stay there, the rest goes with the strip */
+@@ -5486,16 +5547,21 @@ static void vp_record_cb(u32 slot, int vs_idx, const D3D12DrawRecord* dr)
+                  * The program is copied at the first draw after each set; later draws read the copy. */
+                 static int latch = -1; if (latch < 0) { const char* e = getenv("FP_LATCH"); latch = !(e && *e == '0'); }
+                 static u8 s_lat[FP_MAX_BYTES + 128u]; static u32 s_lat_sets, s_lat_foff = 0xFFFFFFFFu, s_lat_n, s_lat_gen;
++                static const FPScan* s_lat_scan; static u32 s_lat_id;                /* FP_KNOWN: what fp_scan knows the copy as */
+                 if (latch && st) {
+                     if (s_lat_foff != foff || s_lat_sets != st->shader_program_sets) {
+                         s_lat_sets = st->shader_program_sets;
+                         if (s_lat_foff != foff || memcmp(s_lat, src, s_lat_n)) {
+-                            u32 z = rsx_fp_program_size(src, FP_MAX_BYTES); if (z == 0 || z > FP_MAX_BYTES) z = FP_MAX_BYTES;
+-                            s_lat_n = z; s_lat_foff = foff; memcpy(s_lat, src, z); memset(s_lat + z, 0, 128); s_lat_gen++;
++                            u32 z;
++                            s_lat_scan = fp_scan_copy(foff, src, s_lat);
++                            if (s_lat_scan) { z = s_lat_scan->size; s_lat_id = s_lat_scan->id; }
++                            else { z = rsx_fp_program_size(src, FP_MAX_BYTES); if (z == 0 || z > FP_MAX_BYTES) z = FP_MAX_BYTES; memcpy(s_lat, src, z); }
++                            s_lat_n = z; s_lat_foff = foff; memset(s_lat + z, 0, 128); s_lat_gen++;
+                         }
+                     }
+                     src = s_lat;
+                 }
++                const int lat_known = src == s_lat && s_lat_scan && s_lat_scan->size && s_lat_scan->id == s_lat_id;
+                 static int kdbg = -1; if (kdbg < 0) kdbg = getenv("FP_KDBG") ? 1 : 0;      /* reported by the walk */
+                 /* The copy has not changed since the draw before, and that draw's snapshot is still the newest: this draw has
+                  * the same scan, snapshot and constants (FP_REUSE=0: found again for every draw). */
+@@ -5511,7 +5577,7 @@ static void vp_record_cb(u32 slot, int vs_idx, const D3D12DrawRecord* dr)
+                     goto program_done;
+                 }
+                 same.scan = NULL;
+-                const FPScan* const scan = kdbg ? NULL : fp_scan(foff, src);
++                const FPScan* const scan = kdbg ? NULL : lat_known ? s_lat_scan : fp_scan(foff, src);
+                 s_d3d.draws[slot].fp_scan_id = scan ? scan->id : 0;
+                 s_d3d.draws[slot].fp_scan_at = scan ? (u32)(scan - s_fp_scan) : 0;
+                 /* snapshot the program for the PSO build at render time */
+@@ -5525,8 +5591,8 @@ static void vp_record_cb(u32 slot, int vs_idx, const D3D12DrawRecord* dr)
+                     else if (s_fps_off + cpy <= FPS_ARENA_SIZE) {
+                         memcpy(s_fps_arena + s_fps_off, src, cpy);
+                         memset(s_fps_arena + s_fps_off + cpy, 0, 64);
+-                        if (scan && !fp_same_program(scan, s_fps_arena + s_fps_off))
+-                            s_d3d.draws[slot].fp_scan_id = 0;      /* the guest wrote to it in between */
++                        if (scan && !lat_known && !fp_same_program(scan, s_fps_arena + s_fps_off))
++                            s_d3d.draws[slot].fp_scan_id = 0;      /* the guest wrote to it in between; not to a copy that was compared */
+                         s_fps_last = s_fps_off + 1u;
+                         s_d3d.draws[slot].fp_snap = s_fps_last;
+                         s_fps_off = (s_fps_off + cpy + 64u + 15u) & ~15u;
+@@ -10754,13 +10820,14 @@ static u64 mesh_vhash(const rsx_fetch_range* rg, int nr, u32 lo, u32 hi)
+ }
+ 
+ /* The cache's entry for this draw, or NULL when it is to be drawn the normal way and forgotten. *hit: use the copy. */
++/* indexed: 0 quads in a row, 1 a list of triangles by index, 4 a list of quads by index (MESH_QUADS; only ever kept raw). */
+ static MeshEnt* mesh_find(const rsx_state* st, u32 first, u32 count, int indexed, int* hit)
+ {
+     extern uint8_t* vm_base;
+     extern u32 cellGcmResolveLocated(int local, u32 offset);
+     *hit = 0;
+     if (!mesh_on() || !st || !vm_base || s_vplan.st != st || s_vtx_pos_on || s_vplan_mode == 2 || s_vs_gpu) return NULL;
+-    if (st->inline_active || !st->vertex_attribs[0].enabled || !count || count % (indexed ? 3u : 4u)) return NULL;
++    if (st->inline_active || !st->vertex_attribs[0].enabled || !count || count % (indexed == 1 ? 3u : 4u)) return NULL;
+     rsx_fetch_range rg[16]; u64 k2[2];
+     const int nr = rsx_fetch_plan_ranges(&s_vplan, k2, rg);
+     if (nr <= 0) { s_mc_st.plain++; return NULL; }
+@@ -10768,7 +10835,8 @@ static MeshEnt* mesh_find(const rsx_state* st, u32 first, u32 count, int indexed
+     const u32 isz = wide ? 4u : 2u;
+     const u32 iea = indexed ? cellGcmResolveLocated((st->index_array_dma & 0xF) == 0, st->index_array_offset) : 0u;
+     const u8* ip = vm_base + iea + (u64)first * isz;
+-    u64 kk[4]; kk[0] = k2[0]; kk[1] = k2[1]; kk[2] = (u64)iea << 32 | first; kk[3] = (u64)count << 2 | (u64)(indexed ? wide : 2);
++    u64 kk[4]; kk[0] = k2[0]; kk[1] = k2[1]; kk[2] = (u64)iea << 32 | first;
++    kk[3] = (u64)count << 2 | (u64)(indexed == 4 ? 3 : indexed ? wide : 2) | (indexed == 4 ? (u64)wide << 63 : 0u);
+     const u64 key = rsx_bytes_hash((const u8*)kk, sizeof kk, 7) | 1u;
+     MeshEnt* const set = &s_mc[(u32)(key >> 40) % MC_SETS * MC_WAYS];
+     MeshEnt* e = NULL; MeshEnt* old = &set[0];
+@@ -10994,6 +11062,20 @@ static int gvf_may(const rsx_state* st)
+     }
+     return 1;
+ }
++/* MESH_CHUNKS=0: off. A list longer than the command reader's limit (INDEX_RUN_MAX) comes in pieces, and only the first
++ * could be a kept mesh: the others of the same BEGIN followed it "from the ring", which copies their vertices for every
++ * batch. A piece of whole triangles that starts with nothing carried over stands on its own. In every recorded frame of
++ * this title one list has such a second piece, of 11,808 vertex numbers.
++ * MESH_QUADS=0: off. Lists of quads by index are kept as well: 14 to 310 draws of a recorded frame, up to 33,824 vertex
++ * numbers. Both from another contributor's patch 0131 (their step 0014). */
++static int mesh_quads_on(void) { static int on = -1; if (on < 0) { const char* e = getenv("MESH_QUADS"); on = !(e && *e == '0'); } return on; }
++static int gvf_own_chunk(const rsx_state* st, u32 primitive, u32 count)
++{
++    static int on = -1; if (on < 0) { const char* e = getenv("MESH_CHUNKS"); on = !(e && *e == '0'); }
++    const u32 per = primitive == RSX_PRIMITIVE_TRIANGLES ? 3u : primitive == RSX_PRIMITIVE_QUADS && mesh_quads_on() ? 4u : 0u;
++    if (!on || !per || count <= 256u || count % per || !ix_on() || !s_d3d.vp_ib_mapped) return 0;
++    return !s_gfs.valid || s_gfs.epoch != st->begin_epoch || (s_gfs.prim == primitive && s_gfs.np == 0);
++}
+ /* The program in the form that fetches its own vertices: its slot, or -1 when there is none or its shader does not
+  * compile. A worker compiles it (rsx_pipe_vs); until that is known the draws go ahead. */
+ static int gvf_vs(const rsx_state* st)
+@@ -11268,6 +11350,29 @@ static int gvf_record(u32 primitive, u32 first, u32 count, int indexed, MeshEnt*
+         s_gfs.valid = 1; s_gfs.epoch = epoch; s_gfs.prim = primitive;
+     }
+     const __typeof__(s_gfs) saved = s_gfs;
++    /* GVF_WHO=1: which draws still have their vertices copied for every batch, every 600 batches: by program, primitive,
++     * whether by index, inline, or about to be kept. From the other contributor's patch 0131. */
++    { static int wd = -1; if (wd < 0) wd = getenv("GVF_WHO") ? 1 : 0;
++      if (wd) {
++          static struct { u32 vs, prim, keep, ix, n; u64 idx; u32 minc, maxc; } wt[64]; static u32 wn, wb0; static int wi;
++          if (!wi) { wi = 1; wb0 = s_mc_batch; }
++          if (s_mc_batch - wb0 >= 600u) {
++              for (u32 r = 0; r < 14u; r++) {
++                  int bi = -1; for (u32 i = 0; i < wn; i++) if (wt[i].n && (bi < 0 || wt[i].idx > wt[bi].idx)) bi = (int)i;
++                  if (bi < 0) break;
++                  fprintf(stderr, "[GVFW] program %u primitive %u %s%s: %.2f draws a batch, %.0f vertex numbers a batch, %u to %u a draw%c", wt[bi].vs, wt[bi].prim,
++                          wt[bi].ix == 2u ? "inline" : wt[bi].ix ? "by index" : "in a row", wt[bi].keep ? ", to be kept" : "", wt[bi].n / 600.0, (double)wt[bi].idx / 600.0, wt[bi].minc, wt[bi].maxc, 10);
++                  wt[bi].n = 0;
++              }
++              wn = 0; wb0 = s_mc_batch;
++          }
++          u32 i = 0; const u32 kp = keep != NULL, ix = st->inline_active ? 2u : (u32)indexed;
++          while (i < wn && !(wt[i].vs == (u32)vs_idx && wt[i].prim == primitive && wt[i].keep == kp && wt[i].ix == ix)) i++;
++          if (i < 64u) {
++              if (i == wn) { wn++; memset(&wt[i], 0, sizeof wt[i]); wt[i].vs = (u32)vs_idx; wt[i].prim = primitive; wt[i].keep = kp; wt[i].ix = ix; wt[i].minc = count; }
++              wt[i].n++; wt[i].idx += count; if (count < wt[i].minc) wt[i].minc = count; if (count > wt[i].maxc) wt[i].maxc = count;
++          }
++      } }
+     u32* const ibw = (u32*)s_d3d.vp_ib_mapped + (u64)s_d3d.vp_parity * VP_MAX_INDICES + s_d3d.vp_ib_offset;
+     u32 ibt[776]; u32* const ib = count <= 256u ? ibt : ibw;   /* a small draw is held back: the record before may take it */
+     u32 ni = 0, lo = 0xFFFFFFFFu, hi = 0;
+@@ -11770,6 +11875,12 @@ static void d3d12_draw_indexed_impl(void* ud, u32 primitive, u32 first, u32 coun
+     if (count == 0 || count > MAX_VERTICES) return;
+     if (s_wide.on) { s_wd_req.prim = primitive; s_wd_req.first = first; s_wd_req.count = count; s_wd_req.indexed = 1; }       /* for wide_2d */
+     const int gvf_m = gvf_may(s_d3d.current_rsx_state);       /* GPU_VTX */
++    if (gvf_m == 2 && gvf_own_chunk(s_d3d.current_rsx_state, primitive, count)) {         /* MESH_CHUNKS */
++        int hit = 0; MeshEnt* m = mesh_find(s_d3d.current_rsx_state, first, count, primitive == RSX_PRIMITIVE_QUADS ? 4 : 1, &hit);
++        if (hit && m->raw && gvf_mesh_draw(s_d3d.current_rsx_state, m)) return;
++        if (hit || !mesh_raw_on()) m = NULL;                   /* kept converted, or not to be kept raw: from the ring */
++        if (gvf_record(primitive, first, count, 1, m)) return;
++    }
+     if (gvf_m == 2 && gvf_record(primitive, first, count, 1, NULL)) return;
+     if (!s_d3d.vp_vb_mapped || !s_d3d.vp_root_sig) return;
+ 
+@@ -11785,6 +11896,13 @@ static void d3d12_draw_indexed_impl(void* ud, u32 primitive, u32 first, u32 coun
+     MeshEnt* mesh = NULL; int mesh_hit = 0;
+     if (primitive == RSX_PRIMITIVE_TRIANGLES && ix_on() && s_d3d.vp_ib_mapped && !ix_can_continue(first))
+         mesh = mesh_find(s_d3d.current_rsx_state, first, count, 1, &mesh_hit);
++    else if (primitive == RSX_PRIMITIVE_QUADS && gvf_m == 1 && count >= 16u && ix_on() && s_d3d.vp_ib_mapped && mesh_raw_on() && mesh_quads_on()) {     /* MESH_QUADS */
++        MeshEnt* q = mesh_find(s_d3d.current_rsx_state, first, count, 4, &mesh_hit);
++        if (mesh_hit && q->raw && gvf_mesh_draw(s_d3d.current_rsx_state, q)) { vs_end(vs_t0, 0); return; }
++        if (mesh_hit) q = NULL;
++        mesh_hit = 0;
++        if (gvf_record(primitive, first, count, 1, q)) { vs_end(vs_t0, 0); return; }
++    }
+     if (mesh_hit && mesh->raw) {                               /* kept as the guest's bytes: only the GPU can read that */
+         if (gvf_m == 1 && gvf_mesh_draw(s_d3d.current_rsx_state, mesh)) { vs_end(vs_t0, 0); return; }
+         mesh = NULL; mesh_hit = 0;                             /* converted here, this once */
+@@ -12674,9 +12792,20 @@ void rsx_d3d12_backend_shutdown(void)
+     printf("[D3D12] Backend shut down\n");
+ }
+ 
++/* The host asks after every batch of commands, several times a frame, and each question is a system call (4.6% of the
++ * graphics thread in another port of this title, whose patch 0131 this is from). The window's messages are looked for
++ * every 2 ms at most. MSG_POLL_MS=<ms> sets that time; 0: at every call, as before. */
+ int rsx_d3d12_backend_pump_messages(void)
+ {
+     MSG msg;
++    { static LONGLONG every = -1, last; LARGE_INTEGER now;
++      if (every < 0) { const char* e = getenv("MSG_POLL_MS"); LARGE_INTEGER f; QueryPerformanceFrequency(&f);
++                       every = (LONGLONG)((e && *e ? atof(e) : 2.0) * (double)f.QuadPart / 1000.0); if (every < 0) every = 0; }
++      if (every) {
++          QueryPerformanceCounter(&now);
++          if (last && now.QuadPart - last < every) return s_d3d.window_closed ? -1 : 0;
++          last = now.QuadPart;
++      } }
+     while (PeekMessageA(&msg, NULL, 0, 0, PM_REMOVE)) {
+         if (msg.message == WM_QUIT) return -1;
+         TranslateMessage(&msg);

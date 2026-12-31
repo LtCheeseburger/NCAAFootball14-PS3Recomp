@@ -301,6 +301,7 @@ extern "C" volatile long long g_gcm_finish_count, g_gcm_finish_us, g_gcm_finish_
 extern "C" uint32_t ppu_prof_resolve_host(void* ra);      /* ppu_loader.cpp */
 
 /* For NCAA_STALL_MS: which threads had the processor since the last call, their priority, and where each is now. */
+extern "C" void cellGcm_stall_note(void);       /* cellGcmSys.c: where the renderer's walker stands */
 static void list_busy_threads()
 {
     static struct { DWORD id; ULONGLONG used; } old[512]; static int n_old; static ULONGLONG t_old;
@@ -317,9 +318,12 @@ static void list_busy_threads()
             ULONGLONG was = used; for (int i = 0; i < n_old; i++) if (old[i].id == e.th32ThreadID) was = old[i].used;
             now[n].id = e.th32ThreadID; now[n++].used = used;
             const double share = t_old ? (double)(used - was) / span * 100 : 0;
-            if (share >= 3) {
-                PWSTR w = NULL; char name[64] = "?"; GetThreadDescription(th, &w);
-                if (w) { if (*w) WideCharToMultiByte(CP_UTF8, 0, w, -1, name, sizeof name, NULL, NULL); LocalFree(w); }
+            PWSTR w = NULL; char name[64] = "?"; GetThreadDescription(th, &w);
+            if (w) { if (*w) WideCharToMultiByte(CP_UTF8, 0, w, -1, name, sizeof name, NULL, NULL); LocalFree(w); }
+            /* The threads a frame passes through are listed with their stack even when they sleep: a stop in which nothing
+             * is busy is a wait, and the question is whose. */
+            const bool key = !strcmp(name, "graphics") || !strncmp(name, "RSX", 3) || !strcmp(name, "ppu LoopRender") || !strcmp(name, "ppu main");
+            if (share >= 3 || key) {
                 CONTEXT c = {}; c.ContextFlags = CONTEXT_FULL; HMODULE m = NULL; char file[MAX_PATH] = "";
                 DWORD64 stack[40]; int depth = 0;
                 if (SuspendThread(th) != (DWORD)-1) {      /* no heap use while it stands still */
@@ -337,12 +341,13 @@ static void list_busy_threads()
                 if (GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, (LPCSTR)c.Rip, &m)) GetModuleFileNameA(m, file, sizeof file);
                 const char* s = strrchr(file, '\\');
                 fprintf(stderr, "[stall]   busy %3.0f%% prio %d \"%s\" at %s+0x%llX\n", share, GetThreadPriority(th), name, s ? s + 1 : "?", (unsigned long long)(c.Rip - (DWORD64)m));
-                if (share >= 60 && !strncmp(name, "ppu", 3)) {
+                if ((share >= 60 && !strncmp(name, "ppu", 3)) || key) {
                     fprintf(stderr, "[stall]     in");
                     for (int i = 0; i < depth; i++) {
                         HMODULE sm = NULL; GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, (LPCSTR)stack[i], &sm);
                         if (sm && sm == GetModuleHandleA("game.dll")) fprintf(stderr, " %08X", ppu_prof_resolve_host((void*)stack[i]));
                         else if (sm == GetModuleHandleA(NULL)) fprintf(stderr, " +%llX", (unsigned long long)(stack[i] - (DWORD64)sm));
+                        else if (sm && key) { char mf[MAX_PATH] = ""; GetModuleFileNameA(sm, mf, sizeof mf); const char* ms = strrchr(mf, '\\'); fprintf(stderr, " %s+%llX", ms ? ms + 1 : "?", (unsigned long long)(stack[i] - (DWORD64)sm)); }
                         else fprintf(stderr, " ?");
                     }
                     fprintf(stderr, "\n");
@@ -406,6 +411,7 @@ static DWORD WINAPI watch_frames(LPVOID p)
             ppu_report_guest_lrs();
             ncaa_dump_sync_objects();
             ncaa_dump_watch_words();
+            cellGcm_stall_note();
             spu_report_contexts();
         }
         if (!last && edat_progress() >= 0) since = t;     /* the first start of a folder: a large file is being decrypted */

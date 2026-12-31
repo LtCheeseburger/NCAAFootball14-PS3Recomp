@@ -37,5 +37,7 @@ HED-DATA
 USR-DATA
 # local-only: unreleased mod tooling, personal notes
 private/
+# cargo's own output folder, when the launcher is built or tested without build\launcher as the target
+launcher/target/
 
 !launcher/assets/*.png

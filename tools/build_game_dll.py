@@ -14,8 +14,20 @@ Everything is compiled for AVX2 and FMA when this computer's processor has them:
 SPU arithmetic then runs about three times as fast, and the game's own fused
 multiply-adds are one instruction in place of a library call, with the same results
 to the last bit. Set NCAA_CPU=sse41 for a library that runs on every processor.
+
+The generated PPU code is first rewritten into a second folder, <gen>/ppu_v102.rw (or --rewritten), and
+that one is compiled (tools/ppu_rewrite.py, docs/game-code-rewrites.md); the lift itself
+is never changed. NCAA_REWRITE=0 compiles the lift as before, NCAA_REWRITE_SKIP=<steps>
+leaves steps out. The object files of both kinds can stay in one work folder.
+
+For trials only, and not part of what a release is tested with:
+  NCAA_DLL_OPT=-O3                     in place of -O2
+  NCAA_DLL_EXTRA=-march=x86-64-v3      more compiler flags; refused when the library is for SSE4.1
 """
 import argparse, ctypes, hashlib, os, subprocess, sys, threading, time
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import ppu_rewrite
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
@@ -62,14 +74,27 @@ def has_avx2(clang):
     return r.returncode == 0 and '#define __AVX2__ 1' in r.stdout and '#define __FMA__ 1' in r.stdout
 
 
+def options(native, env=None):
+    """(optimisation level, more flags) from NCAA_DLL_OPT and NCAA_DLL_EXTRA. -O2 and nothing by default."""
+    env = os.environ if env is None else env
+    opt = env.get('NCAA_DLL_OPT', '').strip() or '-O2'
+    if opt not in ('-O1', '-O2', '-O3', '-Os'): raise SystemExit(f'NCAA_DLL_OPT={opt}: -O1, -O2, -O3 or -Os')
+    extra = env.get('NCAA_DLL_EXTRA', '').split()
+    wide = [f for f in extra if f.startswith(('-march=', '-mavx', '-mfma', '-mbmi', '-mlzcnt', '-mmovbe', '-mf16c'))]
+    if wide and not native:
+        raise SystemExit(f'NCAA_DLL_EXTRA asks for {" ".join(wide)}, but this library is for processors without AVX2 and FMA.')
+    return opt, extra
+
+
 NATIVE = ['-mavx2', '-mfma']
 # SPU_FLOAT_NATIVE: runtime/spu/spu_helpers.h. The program sets the processor's
 # rounding mode for this code (game_host.cpp); -frounding-math tells the compiler.
 NATIVE_SPU = NATIVE + ['-DSPU_FLOAT_NATIVE', '-frounding-math']
 
 
-def sources(gen_ppu, gen_spu, native=False):
-    """(source, extra flags) of every file of the library."""
+def sources(gen_ppu, gen_spu, native=False, rewrite=()):
+    """(source, extra flags) of every file of the library. rewrite: the steps of tools/ppu_rewrite.py that gen_ppu
+    went through; the library's own file must know of them (game/dll/game_dll.c)."""
     inc = lambda *p: [x for d in p for x in ('-I', d)]
     rt = lambda *p: os.path.join(TK, 'runtime', *p)
     ppu = inc(gen_ppu, rt('ppu'), os.path.join(TK, 'include')) + ['-std=c++20'] + (NATIVE if native else [])
@@ -88,7 +113,9 @@ def sources(gen_ppu, gen_spu, native=False):
         raise SystemExit(f'no lifted SPU files in {gen_spu}: run tools/lift_all.py first')
     # Its two thread-locals only serve a diagnostic (PS3_SPU_PCWATCH).
     out.append((rt('spu', 'spu_dispatch_mt.c'), spu + ['-D_Thread_local=']))
-    out.append((os.path.join(DLL, 'game_dll.c'), ['-std=gnu17', '-fno-builtin'] + (['-DNCAA_NATIVE=1'] if native else [])))
+    glue = (['-DNCAA_NATIVE=1'] if native else []) + (['-DNCAA_REWRITE_CHEAP=1'] if 'cheap' in rewrite else [])
+    if rewrite: glue.append('-DNCAA_REWRITE_STEPS="%s"' % ' '.join(rewrite))
+    out.append((os.path.join(DLL, 'game_dll.c'), ['-std=gnu17', '-fno-builtin'] + glue))
     return out
 
 
@@ -97,13 +124,14 @@ def newest_header(gen_ppu):
     def newest(*folders):
         return max(os.path.getmtime(os.path.join(d, f)) for d in folders for f in os.listdir(d) if f.endswith('.h'))
     both = newest(DLL, os.path.join(DLL, 'include'))
-    return {'.cpp': max(both, newest(os.path.join(TK, 'runtime', 'ppu')), os.path.getmtime(os.path.join(gen_ppu, 'ppu_recomp.h'))),
+    return {'.cpp': max(both, newest(os.path.join(TK, 'runtime', 'ppu')), newest(gen_ppu)),
             '.c': max(both, newest(os.path.join(TK, 'runtime', 'spu')))}
 
 
 class Build:
-    def __init__(self, clang, objdir, jobs, headers):
+    def __init__(self, clang, objdir, jobs, headers, opt='-O2', extra=()):
         self.clang, self.objdir, self.jobs, self.headers = clang, objdir, jobs, headers
+        self.common = [opt if f == '-O2' else f for f in COMMON] + list(extra)
         self.lock = threading.Lock(); self.failed = None; self.done = self.total = 0.0; self.t0 = time.time()
 
     def obj(self, src):
@@ -114,7 +142,7 @@ class Build:
         return os.path.join(self.objdir, f'{name}.{tag}.obj')
 
     def command(self, src, flags):
-        return [self.clang] + COMMON + flags + ['-c', src, '-o', self.obj(src)]
+        return [self.clang] + self.common + flags + ['-c', src, '-o', self.obj(src)]
 
     def current(self, src, flags):
         o = self.obj(src)
@@ -187,6 +215,7 @@ def main():
     ap.add_argument('--host-lib', default=os.path.join(ROOT, 'ncaa14.lib'), help='import library of ncaa14.exe')
     ap.add_argument('--out', default=ROOT, help='folder for game.dll')
     ap.add_argument('--work', help='folder for object files (default: <gen>/../dll)')
+    ap.add_argument('--rewritten', help='folder for the rewritten PPU code (default: <gen>/ppu_v102.rw)')
     ap.add_argument('--jobs', type=int, default=int(os.environ.get('NCAA_JOBS') or 0))
     a = ap.parse_args()
     t = time.time()
@@ -194,10 +223,14 @@ def main():
     llvm = find_llvm()
     ppu, spu = os.path.join(a.gen, 'ppu_v102'), os.path.join(a.gen, 'spu_all')
     native = has_avx2(os.path.join(llvm, 'clang.exe'))
-    print('Compiling for ' + ('AVX2 and FMA' if native else 'SSE4.1'), flush=True)
-    files = sources(ppu, spu, native)
+    opt, extra = options(native)
+    print('Compiling for ' + ('AVX2 and FMA' if native else 'SSE4.1') + ('' if (opt, extra) == ('-O2', []) else ' with ' + ' '.join([opt] + extra)), flush=True)
+    todo = ppu_rewrite.steps()
+    if todo: ppu = ppu_rewrite.ensure(ppu, os.path.abspath(a.rewritten or os.path.join(a.gen, 'ppu_v102.rw')), todo, a.jobs)
+    print('Generated PPU code: ' + ('rewritten (%s)' % ', '.join(todo) if todo else 'as lifted'), flush=True)
+    files = sources(ppu, spu, native, todo)
     b = Build(os.path.join(llvm, 'clang.exe'), os.path.abspath(a.work or os.path.join(a.gen, '..', 'dll')),
-              a.jobs or default_jobs(), newest_header(ppu))
+              a.jobs or default_jobs(), newest_header(ppu), opt, extra)
     objs = b.run(files)
     print(f'compiled in {time.time() - t:.0f} s, linking', flush=True)
     out = os.path.join(a.out, 'game.dll')

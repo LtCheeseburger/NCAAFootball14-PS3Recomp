@@ -3,6 +3,7 @@
 #include "../game/frame_timer.c"
 
 static uint8_t mem[4096]; uint8_t* vm_base = mem;
+void (*g_rsx_label_written)(uint32_t ea);        /* the renderer's hook (rsx_commands.c), which ncaa_label_wait sets */
 static uint64_t told; void cellGcm_frame_time(uint64_t ns) { told = ns; }
 static int bad;
 #define CHECK(x, ...) do { if (!(x)) { bad++; printf("FAILED line %d: %s ", __LINE__, #x); printf(__VA_ARGS__); printf("\n"); } } while (0)

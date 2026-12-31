@@ -14,8 +14,10 @@ wins over the file, and `NCAA_PICTURE=0` ignores the file (the measuring scripts
 
 | Option | Variable | Values |
 |---|---|---|
-| Frame rate | `RSX_FPS` | `0` (the original: 60 in plays, 30 in cutscenes), `display` (as many as the display shows), a number, `max`. The game's speed stays the same: [more](in-between-pictures.md) |
-| Resolution | `RSX_SCALE` | `720p` (the original), `900p`, `1080p`, `1440p`, `1800p`, `2160p`, or a factor: 1, 1.25, 1.5, 2, 2.5, 3 |
+| Frame rate | `RSX_FPS` | `0` (the original: 60 in plays, 30 in cutscenes), a number from 30 up as a limit (the launcher offers 120, 144, 165 and 240), `display` (as many as the display shows), `max` (no limit). The game's speed stays the same: [more](in-between-pictures.md). **A new copy starts at `max`**, unless the launcher finds a processor on the slow side (four threads or fewer, or a core under 60% of the development PC's), where it starts at `0`: the pictures in between take processor time. Without the launcher's file the game itself still starts at `0` |
+| Resolution | `RSX_SCALE` | `720p` (the original and the smallest), `900p`, `1080p`, `1440p`, `1800p`, `2160p`, `2880p` (5K), `3600p`, `4320p` (8K), or a factor: 1, 1.25, 1.5, 2, 2.5, 3, 4, 5, 6. 5K and 8K are for the strongest cards: 8K is 36 times the pixels of 720p. In a match an RTX 4070 played 8K with the original picture otherwise at 47 FPS in plays; with every option on, a recorded frame took it about 45 ms |
+| Shape | `RSX_ASPECT` | `16:9` (the original), `21:9`, `32:9`, `auto` (as the display), or any `W:H`. Wider shows more of the field at both sides; nothing is stretched, and menus and the score bar keep their shape in the middle. First run in the game on December 29: [what was checked](upstream.md#a-picture-wider-than-169-patch-0113) |
+| Window | `RSX_FULLSCREEN` | `0` (a window), `1` (full screen, borderless). Alt+Enter switches while you play |
 | Edge smoothing | `RSX_AA` | `off`, `fxaa`, `smaa` |
 | Distant turf | `RSX_ANISO` | 1 (the game's own filter), 2, 4, 8, 16 |
 | Upscaling, when the window is larger than the picture | `RSX_UPSCALE` | `cubic` (standard), `fsr` (FSR 1: crisper lines and text) |

@@ -33,6 +33,21 @@ typedef struct { uint64_t addr; void (*func)(void*); const char* name; } ncaa_fu
 extern const ncaa_func_entry function_table[];
 extern const uint64_t function_table_count;
 
+/* NCAA_REWRITE_CHEAP: the generated PPU files went through the "cheap" step of tools/ppu_rewrite.py
+ * (tools/build_game_dll.py sets it). Their indirect calls look the target up here: the host address of every guest
+ * function as an offset in this library, by guest address (game/dll/rewrite/cheap_ops.h). 23 MB of zeros that cost
+ * nothing until a slot is written. */
+#if defined(NCAA_REWRITE_CHEAP) || defined(NCAA_REWRITE_STEPS)
+#include <stdio.h>
+#endif
+#ifdef NCAA_REWRITE_CHEAP
+uint32_t g_icall_off[0x1700000 / 4];
+extern const char __ImageBase;
+#endif
+#ifdef NCAA_REWRITE_STEPS
+__declspec(dllexport) const char ncaa_game_rewrite[] = NCAA_REWRITE_STEPS;   /* what tools/ppu_rewrite.py did to this library */
+#endif
+
 /* 1: the SPU files were compiled for a processor with AVX2 and FMA, and run with
  * the processor rounding toward zero (SPU_FLOAT_NATIVE). The program looks at it
  * before it calls game_start. */
@@ -57,9 +72,30 @@ __declspec(dllexport) const ncaa_func_entry* game_start(const ncaa_game_host* h,
     ncaa_ppu_tramp_off  = h->ppu_tramp_off;
     ncaa_spu_tramp_off  = h->spu_tramp_off;
     g_resv_ver          = h->resv_ver;
+#ifdef NCAA_REWRITE_CHEAP
+    /* Lines whose stores always take the long way (cheap_mm.h, vm_mm_slow): the null page and the raw SPU windows
+     * from 0xE0000000, which the out-of-line stores treat specially. The rewritten stores ask this bitmap and nothing
+     * else, so it must be there: the program makes it before it calls us (game_host.cpp, spu_coh_reserve). It is the
+     * program's own bitmap, where a bit is only ever set. */
+    { unsigned char* bits = (unsigned char*)h->spu_coh_bits; uint32_t i;
+      if (!bits) return 0;
+      for (i = 0; i < (0x10000u >> 10); i++) ((volatile unsigned char*)bits)[i] = 0xFF;
+      for (i = 0xE0000000u >> 10; i < (1u << 22); i++) ((volatile unsigned char*)bits)[i] = 0xFF; }
+#endif
     /* volatile: the linker puts the entries of other files between the two */
     for (const ncaa_ctor* volatile p = &s_ctor_first; p < &s_ctor_last; p++)
         if (*p) (*p)();
+#ifdef NCAA_REWRITE_CHEAP
+    /* An address registered twice: the last one wins, as in the program's table. */
+    for (uint64_t i = 0; i < function_table_count; i++) {
+        const uint32_t k = ((uint32_t)function_table[i].addr - 0x10000u) >> 2;
+        if (k < 0x1700000u / 4 && !(function_table[i].addr & 3u) && function_table[i].addr < 0x100000000ull)
+            g_icall_off[k] = (uint32_t)((const char*)function_table[i].func - &__ImageBase);
+    }
+#endif
+#ifdef NCAA_REWRITE_STEPS
+    fprintf(stderr, "[game] game.dll: generated code rewritten (%s)\n", ncaa_game_rewrite);
+#endif
     *count = function_table_count;
     return function_table;
 }

@@ -1,0 +1,136 @@
+diff --git a/libs/video/rsx_d3d12_backend.c b/libs/video/rsx_d3d12_backend.c
+index 852da292..3e896e03 100644
+--- a/libs/video/rsx_d3d12_backend.c
++++ b/libs/video/rsx_d3d12_backend.c
+@@ -160,6 +160,8 @@ typedef struct {
+      * written, and hold what an older draw left: ask TEX_ON or use FOR_TEX, never tex[u].set. Their tex_rt, tex_ds and tex_chain
+      * are -1. */
+     u32 tex_mask;
++    u32 tex_same;       /* an earlier draw of the batch has the same textures and targets: that draw + 1 (tex_same_find) */
++    int tex_own;        /* a unit has a surface that the draw writes: its window is changed while drawing, nobody else may use it */
+     int tex_rt[16];     /* pre-pass: OffRT index sampled by unit, -1 = none */
+     int tex_ds[16];     /* pre-pass: OffDS read through unit u (its colour copy is tex_rt), -1 = none */
+     int tex_chain[16];  /* pre-pass: MipChain sampled by unit u (levels are render targets), -1 = none */
+@@ -5024,7 +5026,7 @@ static int vp_upload_tex_slot(u32 off, u32 w, u32 h, u32 fmt, int cube, u32 mips
+  * -----------------------------------------------------------------------*/
+ 
+ static void bt_record(u32 slot, int vs, const rsx_state* st);
+-static unsigned long long s_fp_reused, s_mesh_again;             /* DRAW_COST_STATS=1 */
++static unsigned long long s_fp_reused, s_mesh_again, s_vtx_run, s_vtx_one;             /* DRAW_COST_STATS=1 */
+ 
+ /* ---- Vertex constants of a draw --------------------------------------------
+  * A slot holds 512 rows of 16 bytes, and writing all of them for each draw was 8 KB of upload memory a time. More than half
+@@ -6850,6 +6852,47 @@ static void half_wait(void)
+ static void mesh_copies(void);
+ static void mesh_batch_end(void);
+ static ID3D12Resource* s_mc_buf; static u32 s_mc_size;
++/* Most draws of a frame use a set of textures that an earlier draw used: the lookups and the window of views are made once
++ * for each set. The targets have to be the same too: what a unit reads depends on them. TEX_SAME=0: for each draw. */
++static unsigned long long s_tex_sets, s_tex_draws;               /* DRAW_COST_STATS=1 */
++static void tex_same_find(void)
++{
++    enum { N = 1024 };
++    static struct { u32 gen, draw; u64 h; } tab[N]; static u32 gen; static int on = -1;
++    if (on < 0) { const char* e = getenv("TEX_SAME"); on = !(e && *e == '0') && !getenv("RTT_VIEWRT"); }
++    if (++gen == 0) { memset(tab, 0, sizeof tab); gen = 1; }
++    for (u32 d = 0; d < s_d3d.draw_count && d < MAX_DRAWS; d++) {
++        D3D12DrawRecord* dr = &s_d3d.draws[d];
++        dr->tex_same = 0; dr->tex_own = 0;
++        if (!on || !dr->is_vp || dr->is_clear || dr->ui_trace_bytes) continue;
++        u64 h = dr->tex_mask ^ (u64)dr->rt_off << 32 ^ (u64)dr->zeta_off << 7;
++        FOR_TEX(dr, u) { h = (h ^ dr->tex[u].raw ^ (u64)dr->tex[u].ctrl1 << 32) * 0x9E3779B97F4A7C15ull; h ^= h >> 29; }
++        for (u32 k = 0, i = (u32)(h >> 40) & (N - 1); k < 8; k++, i = (i + 1) & (N - 1)) {
++            if (tab[i].gen != gen) { tab[i].gen = gen; tab[i].draw = d; tab[i].h = h; break; }
++            if (tab[i].h != h) continue;
++            const D3D12DrawRecord* q = &s_d3d.draws[tab[i].draw];
++            int same = q->tex_mask == dr->tex_mask && q->rt_off == dr->rt_off && q->zeta_off == dr->zeta_off && q->no_color == dr->no_color &&
++                       q->rt_w == dr->rt_w && q->rt_h == dr->rt_h && !memcmp(q->rt_mrt, dr->rt_mrt, sizeof dr->rt_mrt);
++            if (same) FOR_TEX(dr, u) if (memcmp(&q->tex[u], &dr->tex[u], sizeof dr->tex[u])) same = 0;
++            if (same) { dr->tex_same = tab[i].draw + 1u; break; }
++        }
++    }
++}
++
++/* DRAW_COST_STATS=1: every 600 batches, how much of the work per draw was left out. */
++static void draw_cost_stats(void)
++{
++    static int on = -1; static u32 n; static unsigned long long was[13];
++    if (on < 0) on = getenv("DRAW_COST_STATS") != NULL;
++    if (!on || ++n % 600u) return;
++    const unsigned long long now[13] = { s_vc_n.draws, s_vc_n.shared, s_vc_n.more, s_vc_n.part, s_vc_n.rows, s_srv_n.made, s_srv_n.copied,
++                                         s_fp_reused, s_mesh_again, s_tex_draws, s_tex_sets, s_vtx_run, s_vtx_one };
++    double a[13]; for (int i = 0; i < 13; i++) { a[i] = (double)(now[i] - was[i]) / 600.0; was[i] = now[i]; }
++    fprintf(stderr, "[DRAWCOST] a batch: %.0f draws; constants: %.0f shared (%.0f with more rows), %.0f in part, %.0f rows written; views: %.1f made, "
++            "%.0f copied; pixel programs: %.0f again; meshes: %.0f again; textures: %.0f sets for %.0f draws; vertices: %.0f in blocks, %.0f one by one%c",
++            a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7], a[8], a[10], a[9], a[11], a[12], 10);
++}
++
+ static void render_frame(void)
+ {
+     double _rf0 = perf_on() ? perf_now() : 0.0;
+@@ -7150,10 +7193,12 @@ static void render_frame(void)
+      * one of this batch's own targets could free exactly the surface the lit geometry then
+      * samples, which resolved to no GPU resource. Pin sampled targets first.
+      * RT_PIN_SAMPLED=0 restores the old behaviour for an A/B comparison. */
++    tex_same_find();
++    draw_cost_stats();
+     { static int pin = -1; if (pin < 0) { const char* e = getenv("RT_PIN_SAMPLED"); pin = e ? atoi(e) : 1; }
+       if (pin) for (u32 _d = 0; _d < s_d3d.draw_count && _d < MAX_DRAWS; _d++) {
+           const D3D12DrawRecord* dr = &s_d3d.draws[_d];
+-          if (!dr->is_vp || dr->is_clear) continue;
++          if (!dr->is_vp || dr->is_clear || dr->tex_same) continue;
+           FOR_TEX(dr, _u) {
+               const int s = off_rt_find(dr->tex[_u].raw);
+               if (s >= 0) s_d3d.off_rt[s].used = 1; } } }
+@@ -7173,7 +7218,7 @@ static void render_frame(void)
+     }
+     for (u32 _d = 0; _d < s_d3d.draw_count && _d < MAX_DRAWS; _d++) {
+         const D3D12DrawRecord* dr = &s_d3d.draws[_d];
+-        if (dr->is_vp && !dr->is_clear) FOR_TEX(dr, _u) {
++        if (dr->is_vp && !dr->is_clear && !dr->tex_same) FOR_TEX(dr, _u) {
+             const int ds = ds_for_texture(dr, _u);
+             if (ds < 0) continue;
+             s_d3d.off_ds[ds].last_frame = s_d3d.frame_count;
+@@ -7282,7 +7327,13 @@ static void render_frame(void)
+             dr->ui_trace_bytes = 0;
+         }
+         double _sv0 = perf_on() ? perf_now() : 0.0;
+-        for (int _u = 0; _u < DRAW_SRV_STRIDE; _u++) {
++        if (dr->tex_same && s_d3d.draws[dr->tex_same - 1u].tex_own) dr->tex_same = 0;
++        if (dr->tex_same) {                 /* that draw's answers; its window is bound below */
++            const D3D12DrawRecord* q = &s_d3d.draws[dr->tex_same - 1u];
++            FOR_TEX(dr, _u) { dr->tex_rt[_u] = q->tex_rt[_u]; dr->tex_ds[_u] = q->tex_ds[_u]; dr->tex_chain[_u] = q->tex_chain[_u]; }
++        }
++        s_tex_draws++; s_tex_sets += !dr->tex_same;
++        for (int _u = 0; _u < DRAW_SRV_STRIDE && !dr->tex_same; _u++) {
+             u32 wslot = DRAW_SRV_WINDOW(_d) + (u32)_u;
+             if (!TEX_ON(dr, _u)) { srv_write_null(wslot); continue; }
+             /* A depth surface read as a texture: its colour copy (made in the
+@@ -7431,6 +7482,10 @@ static void render_frame(void)
+             srv_write(wslot, NULL, DXGI_FORMAT_R8G8B8A8_UNORM,
+                       D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING);
+         }
++        if (!dr->tex_same && (dr->rt_off || dr->rt_mrt[0] || dr->rt_mrt[1] || dr->rt_mrt[2])) {
++            int own[4]; own[0] = off_rt_find(dr->rt_off); for (int m = 0; m < 3; m++) own[m + 1] = off_rt_find(dr->rt_mrt[m]);
++            FOR_TEX(dr, _u) { const int r = dr->tex_rt[_u]; if (r >= 0 && (r == own[0] || r == own[1] || r == own[2] || r == own[3])) dr->tex_own = 1; }
++        }
+         if (perf_on()) s_perf_srv += perf_now() - _sv0;
+         double _ps0 = perf_on() ? perf_now() : 0.0;
+         u32 unnorm_dim[16][3];
+@@ -7987,6 +8042,7 @@ static void render_frame(void)
+                     int rt = dr->tex_rt[_u];
+                     if (rt >= 0 && (rt == cur_rt || rt == cur_m[0] || rt == cur_m[1] || rt == cur_m[2])) {
+                         const int read = (sampled >> _u) & 1u;
++                        { static int told; if (dr->tex_same && !told++) fprintf(stderr, "[D3D12] draw %u writes a surface it reads and shares its textures%c", d, 10); }     /* never: tex_own */
+                         ID3D12Resource* fc = read ? rt_feedback_copy(rt) : NULL;
+                         if (fc || !read) srv_write(DRAW_SRV_WINDOW(d) + (u32)_u, fc,
+                                           (DXGI_FORMAT)s_d3d.off_rt[rt].dxgi,
+@@ -7994,7 +8050,7 @@ static void render_frame(void)
+                     }
+                 }
+                 D3D12_GPU_DESCRIPTOR_HANDLE gh = gh_base;
+-                gh.ptr += (u64)DRAW_SRV_WINDOW(d) * s_d3d.srv_inc;
++                gh.ptr += (u64)DRAW_SRV_WINDOW(dr->tex_same ? dr->tex_same - 1u : d) * s_d3d.srv_inc;
+                 s_d3d.cmd_list->lpVtbl->SetGraphicsRootDescriptorTable(s_d3d.cmd_list, 1, gh);
+                 if (s_d3d.samp_heap) {
+                     D3D12_GPU_DESCRIPTOR_HANDLE sb;

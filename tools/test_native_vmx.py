@@ -52,8 +52,41 @@ int main(void) {
 }
 '''
 
+# BODY_BLEND on fixed made-up vertices. Its result was compared with the game's own job in a match (docs/upstream.md, stage 3 of the speed
+# package); the sum below is the result of that version, so a change to the loop cannot go by unseen.
+BLEND = r'''
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+#include <immintrin.h>
+%s
+static uint64_t seed = 88172645463325252ull;
+static uint8_t rnd(void) { seed ^= seed << 13; seed ^= seed >> 7; seed ^= seed << 17; return (uint8_t)(seed >> 20); }
+int main(void) {
+    enum { N = 1000 }; static uint8_t s[4][N * 40 + 16], rows[256 * 16], off[N * 8 + 16], out[N * 32 + 32]; uint64_t h = 14695981039346656037ull;
+    for (int k = 0; k < 4; k++) for (int i = 0; i < N * 40; i++) s[k][i] = rnd();
+    for (int i = 0; i < 1024; i++) { float f = (float)rnd() / 512.0f; uint32_t w; memcpy(&w, &f, 4); w = __builtin_bswap32(w); memcpy(rows + i * 4, &w, 4); }
+    for (int i = 0; i < N * 4; i++) { off[i * 2] = (uint8_t)((rnd() & 0x80) | 0x20 | (rnd() & 15)); off[i * 2 + 1] = rnd(); }
+    const unsigned csr = _mm_getcsr(); memset(out, 0x55, sizeof out);
+    for (int k = 0; k < 2; k++) { _mm_setcsr(csr | 0xE040u); n_body_blend(N, s[0], s[1], s[2], s[3], rows, k ? off : 0, out); _mm_setcsr(csr);
+        for (int i = 0; i < N * 32; i++) h = (h ^ out[i]) * 1099511628211ull; }
+    for (int i = 0; i < 32; i++) if (out[N * 32 + i] != 0x55) h = 0;       /* nothing behind the last vertex */
+    printf("%%016llx\n", (unsigned long long)h); return 0;
+}
+'''
+
 
 class NativeVmxTest(unittest.TestCase):
+    @unittest.skipUnless(GCC, 'no C compiler')
+    def test_body_blend(self):
+        with tempfile.TemporaryDirectory() as d:
+            src, exe = os.path.join(d, 'b.c'), os.path.join(d, 'b.exe')
+            with open(src, 'w') as f: f.write(BLEND % native_vmx.BODY_BLEND)
+            env = dict(os.environ, PATH=os.path.dirname(GCC) + os.pathsep + os.environ.get('PATH', ''))
+            c = subprocess.run([GCC, '-O2', '-mavx2', '-mfma', '-ffp-contract=off', '-frounding-math', '-fno-strict-aliasing', '-w', src, '-o', exe], capture_output=True, text=True, env=env)
+            self.assertEqual(c.returncode, 0, c.stderr[-2000:])
+            self.assertEqual(subprocess.run([exe], capture_output=True, text=True, env=env).stdout.strip(), 'caf1d300fa1d69ec')
+
     @unittest.skipUnless(GCC, 'no C compiler')
     def test_operations(self):
         more = {'vmaddfp': ['vscr'], 'vaddfp': ['vscr'], 'vcfsx': ['0'], 'vcfux': ['0'], 'vctsxs': ['0', '&vscr'], 'vupksh': ['0'],

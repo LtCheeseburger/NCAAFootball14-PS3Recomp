@@ -28,6 +28,9 @@ applied here, by function, with the reason, and re-applied after every lift.
 6. every lwarx and ldarx: note the version of the reserved line, and ppu_context gets room around its reservation. The
    lifter does both since patches 0093 and 0094; this brings a tree that was lifted before to the same text. See
    reservation_versions below. The program and game.dll must both have it (NCAA_GAME_ABI 3).
+
+Order: this script (and native_vmx.py, which it runs) first; tools/ppu_rewrite.py afterwards, into another folder.
+Both read the text as the lifter writes it, so this script refuses a folder that ppu_rewrite.py made.
 """
 import glob, os, re, sys
 
@@ -174,11 +177,10 @@ def slot_wait(ctl, *before):
 # (docs/cutscene-stalls.md). A face is 17 steps: func_005C1C70 blends the shape on this thread, then func_005CA9C0 starts a
 # job that makes the vertices from it, and the next step waits for that job because it blends into the same buffer. On this
 # computer the blend is slow and the job too small to be worth its start and the wait: 3.7 ms a face, 70 ms for a cut.
-# func_005CA9C0 has the same calculation for this thread, which the game takes for more than 2,048 vertices. Here it takes
-# it every time, and both run in native instructions (tools/native_vmx.py). No job is started, so nothing waits.
-# The blend gives the same bytes. The vertices are rounded toward zero, as an SPU does. Each value is then the same as the
-# job's or one step beside it (44,363 vertices of a camera cut); the first of the four weights, which takes what the other
-# three leave, is up to 3 of 255 beside it.
+# Here this thread does both, in native instructions (tools/native_vmx.py). No job is started, so nothing waits.
+# The blend is translated from the lifted code and gives the same bytes. The vertices come from BODY_BLEND, the job's own loop as
+# host code, and are the job's to the bit; the game's version for this thread, which it takes for more than 2,048 vertices and
+# which stood here before, rounds a little differently and is slower.
 FACES = """/* ncaa14-hotfix-faces: tools/ppu_hotfix.py, FACES. */
 #if defined(__AVX2__) && defined(__FMA__)
 #include <immintrin.h>
@@ -192,13 +194,14 @@ static int ncaa_face_blend(ppu_context* ctx) {
     const unsigned csr = _mm_getcsr(); _mm_setcsr((csr & ~0x6000u) | 0x8040u);     /* round to nearest, denormals are zero */
     const bool done = n_face_blend(ctx->gpr); _mm_setcsr(csr); return done;
 }
-static int ncaa_face_vertices(ppu_context* ctx) {
+static int ncaa_face_vertices(ppu_context* ctx) {       /* r3: rows, r5: out, r6: the four shapes, r8: how many, r9: offsets or 0 */
     if (!ncaa_faces_on()) return 0;
-    uint64_t g[32]; memcpy(g, ctx->gpr, sizeof g);          /* the registers func_005CA9C0 has at 005CAA88 */
-    const uint32_t from = (uint32_t)g[6]; g[31] = n_read32(from); g[30] = n_read32(from + 4); g[29] = n_read32(from + 8); g[28] = n_read32(from + 12);
-    g[27] = g[3]; g[26] = g[5]; g[23] = g[8]; g[22] = g[9]; g[1] -= 0x320;
+    const int32_t n = (int32_t)ctx->gpr[8]; const uint32_t from = (uint32_t)ctx->gpr[6], off = (uint32_t)ctx->gpr[9];
+    if (n <= 0) return 0;
     const unsigned csr = _mm_getcsr(); _mm_setcsr(csr | 0xE040u);       /* round toward zero, denormals are zero */
-    const bool done = n_face_vertices(g); _mm_setcsr(csr); return done;
+    n_body_blend((uint32_t)n, vm_base + n_read32(from), vm_base + n_read32(from + 4), vm_base + n_read32(from + 8), vm_base + n_read32(from + 12),
+                 vm_base + (uint32_t)ctx->gpr[3], off ? vm_base + off : 0, vm_base + (uint32_t)ctx->gpr[5]);
+    _mm_setcsr(csr); return 1;
 }
 #else
 static int ncaa_face_blend(ppu_context*) { return 0; }
@@ -213,16 +216,21 @@ def first(call):
 
 FACE_FIXES = [('func_005C1C70', first('ncaa_face_blend')), ('func_005CA9C0', first('ncaa_face_vertices'))]
 
+FACES_HEAD = '/* ncaa14-hotfix-faces: tools/ppu_hotfix.py, FACES. */'
+
 def faces(src, name):
-    """Both functions are in one source. Returns the changed source."""
-    if FACES_MARK in src: return src
-    native = native_vmx.translate(src, [('n_face_blend', '005C1C70', None), ('n_face_vertices', '005CA9C0', 'loc_005CAA88')], ['005CA69C'])
+    """Both functions are in one source. Returns the changed source. An older version of this change is taken out first."""
+    nl = '\r\n' if '\r\n' in src else '\n'; start = 'void func_005C1C70(ppu_context* ctx) {'; new = src
+    if FACES_HEAD in new:
+        i = new.index(FACES_HEAD); new = new[:i] + new[new.index(start, i):]
+        new = re.sub(r'        if \(ncaa_face_\w+\(ctx\)\) return; %s\r?\n' % re.escape(FACES_MARK), '', new)
+    native = native_vmx.translate(new, [('n_face_blend', '005C1C70', None)]) + '\n' + native_vmx.BODY_BLEND
     for fname, fn in FACE_FIXES:
-        src, found = patch_function(src, fname, fn, FACES_MARK)
+        new, found = patch_function(new, fname, fn, FACES_MARK)
         if not found: raise SystemExit(f'{fname} is not beside func_005C1C70')
-        print(f'[hotfix] faces: {fname} in {name}')
-    i = src.index('void func_005C1C70(ppu_context* ctx) {')
-    return src[:i] + (FACES % native).replace('\n', '\r\n' if '\r\n' in src else '\n') + src[i:]
+    i = new.index(start); new = new[:i] + (FACES % native).replace('\n', nl) + new[i:]
+    if new != src: print(f'[hotfix] faces in {name}')
+    return new
 
 # FRAME TIMERS: calls into game/frame_timer.c, which says what they do.
 def timer_call(declare, old, new):
@@ -249,7 +257,43 @@ SLOT_WAITS = [('func_00F0EB90', slot_wait(31, '        ctx->gpr[5] = vm_read32(c
               ('func_00F0ECD8', slot_wait(31, clear(25, 3), clear(25, 8))),
               ('func_00F0F0EC', slot_wait(30, clear(27, 3), clear(27, 7)))]
 
+def label_wait(body):
+    # The game's wait for the renderer: it has written a label command and polls the label word, with one sleep of 50 us
+    # and then sleeps of 250 us (4,000 of them before it complains). Both sleeps become a sleep on the word itself, which
+    # the renderer ends when it writes the label (ncaa_label_wait, game/frame_timer.c). r3 is the value just read at both
+    # places. A wait that ran its millisecond counts as four of the game's sleeps, so the complaint comes when it did.
+    nl = '\r\n' if '\r\n' in body else '\n'
+    for label, usec, late in (('loc_00F23C5C', '0x32', ''), ('loc_00F23C8C', '0xFA', ' if (w == 2) ctx->gpr[28] -= 3;')):
+        old = (label + ':' + nl + '        ctx->gpr[11] = (int64_t)(int32_t)(0x8D);' + nl +
+               '        ctx->gpr[3] = (int64_t)(int32_t)(' + usec + ');' + nl + '        lv2_syscall(ctx);' + nl)
+        if body.count(old) != 1:
+            raise SystemExit('label wait: %d places for %s' % (body.count(old), label))
+        body = body.replace(old, label + ':' + nl + '        ctx->gpr[11] = (int64_t)(int32_t)(0x8D);' + nl +
+               '        { const int w = ncaa_label_wait(vm_read32(ctx->gpr[30] + 0x1398), (uint32_t)ctx->gpr[3]); ' + MARK + nl +
+               '          if (w) { ctx->gpr[3] = 0;' + late + ' } else {' + nl +
+               '        ctx->gpr[3] = (int64_t)(int32_t)(' + usec + ');' + nl + '        lv2_syscall(ctx); } }' + nl)
+    return 'extern "C" int ncaa_label_wait(uint32_t, uint32_t);' + nl + body
+
+def mask_followers(body):
+    # EA's Flash player (Apt), drawing a mask. After the mask itself it goes on drawing every later item of the clip
+    # into the mask for as long as the item lies above the mask's range (0082455C to 00824684). For a mask with
+    # something in its range the first item ends that at once. For a mask with nothing in its range (five in CFBR's
+    # score bar movie, where clip depth = depth) the loop takes every item after it; the walker (00824AA0) then ends
+    # the mask at the very next item and draws the same items again to clear it, and a third time to show them. In a
+    # play that is 340 to 390 draws of 1,300 to 1,600, with no pixel changed: what the loop set, the clear takes back
+    # before anything is tested against it. Leaving the loop out leaves the mask's own set and clear.
+    # NCAA_MASK_LOOP=1 runs the loop as the game does.
+    nl = '\r\n' if '\r\n' in body else '\n'
+    old = nl + 'loc_00824568:' + nl
+    if body.count(old) != 1 or body.count('goto loc_00824684;') < 2:
+        raise SystemExit('mask followers: the loop is not where it was')
+    return body.replace(old, nl +
+           '        { static int on = -1; ' + MARK + nl +
+           '          if (on < 0) { const char* e = getenv("NCAA_MASK_LOOP"); on = !(e && e[0] == \'1\'); }' + nl +
+           '          if (on) goto loc_00824684; }' + old)
+
 FIXES = [('func_00ED5F10', bounded_segment), ('func_005D044C', frontend_arena_size), ('func_00F0F0EC', dbg_f0f0ec),
+         ('func_0082444C', mask_followers), ('func_00F23B4C', label_wait),
          ('func_005C31F0', dbg_5c31f0), ('func_0061AF98', match_grass),
          ('func_006FE7FC', vt_guard('006FE858')), ('func_006FE91C', vt_guard('006FE964')),
          ('func_006FE980', vt_guard('006FE9C8'))] + TIMERS
@@ -259,6 +303,10 @@ FIXES = [('func_00ED5F10', bounded_segment), ('func_005D044C', frontend_arena_si
 # watch env var is set. Editing the header rebuilds every lifted source.
 HDR = os.path.join(GEN, 'ppu_recomp.h')
 hs = open(HDR, encoding='utf-8', errors='surrogateescape', newline='').read()
+# The hotfixes read the text as the lifter writes it, and tools/ppu_rewrite.py reads what they leave: hotfix first,
+# rewrite after, into a folder of its own. A rewritten tree is never an input.
+if '/* tools/ppu_rewrite.py: ' in hs:
+    raise SystemExit('%s was made by tools/ppu_rewrite.py: the hotfixes belong on the lift it was made from' % GEN)
 if 'ppu_vec_st_watch' not in hs:
     nl = '\r\n' if '\r\n' in hs else '\n'
     old = 'static inline void vm_raw_st16(uint64_t ea, const void* src) {'

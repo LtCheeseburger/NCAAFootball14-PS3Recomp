@@ -1,6 +1,7 @@
 //! The setup program and launcher. It holds no game code: it makes game.dll
 //! from the player's own copy (tools/setup_game.py), then starts the game.
 #![windows_subsystem = "windows"]
+mod perf;
 mod saves;
 use eframe::egui::{self, Color32, RichText, Vec2};
 use std::{
@@ -31,9 +32,13 @@ struct Setup {
 /// The picture options: variable, name, hint, choices (value, name). The first choice is the original PS3 picture.
 /// run_game.bat reads them from run\picture.txt.
 type Choices = &'static [(&'static str, &'static str)];
-const PICTURE: [(&str, &str, &str, Choices); 8] = [
+const PICTURE: [(&str, &str, &str, Choices); 10] = [
     ("RSX_SCALE", "Resolution", "",
-        &[("1", "720p (original)"), ("1080p", "1080p"), ("1440p", "1440p"), ("2160p", "4K")]),
+        &[("1", "720p (original)"), ("1080p", "1080p"), ("1440p", "1440p"), ("2160p", "4K"), ("2880p", "5K"), ("4320p", "8K")]),
+    ("RSX_ASPECT", "Shape", "wider shows more of the field, nothing is stretched",
+        &[("16:9", "16:9 (original)"), ("auto", "As the display"), ("21:9", "21:9"), ("32:9", "32:9")]),
+    ("RSX_FULLSCREEN", "Window", "Alt+Enter switches while you play",
+        &[("0", "Window"), ("1", "Full screen")]),
     ("RSX_UPSCALE", "Upscaling", "for a window larger than that",
         &[("cubic", "Standard"), ("fsr", "FSR 1 (sharper)")]),
     ("RSX_AA", "Edge smoothing", "SMAA keeps more detail",
@@ -46,8 +51,8 @@ const PICTURE: [(&str, &str, &str, Choices); 8] = [
         &[("off", "Off (original)"), ("turf", "Better turf"), ("on", "Turf and 3D blades")]),
     ("RSX_HDR", "HDR", "HDR must be on in Windows",
         &[("off", "Off (original)"), ("on", "On")]),
-    ("RSX_FPS", "Frame rate", "pictures in between, same game speed",
-        &[("0", "Original"), ("display", "Display's rate"), ("max", "Uncapped")]),
+    ("RSX_FPS", "Frame rate", "a limit, or none; the game's own speed stays the same",
+        &[("0", "Original (60)"), ("120", "120"), ("144", "144"), ("165", "165"), ("240", "240"), ("display", "As the display"), ("max", "Uncapped")]),
 ];
 /// The sliders: variable, name, hint, lowest, highest, the original.
 const LEVELS: [(&str, &str, &str, u32, u32, u32); 10] = [
@@ -70,13 +75,17 @@ struct Picture {
 }
 
 impl Default for Picture {
-    fn default() -> Picture { Picture { chosen: [0; PICTURE.len()], level: LEVELS.map(|l| l.5) } }
+    /// What a new copy starts with: the original PS3 picture, without a limit on the frame rate.
+    fn default() -> Picture { let mut p = Picture::original(); p.set("RSX_FPS", "max"); p }
 }
 
 impl Picture {
-    /// Anything not understood stays at the original.
+    /// The first choice of everything: the PS3's picture at the PS3's rate.
+    fn original() -> Picture { Picture { chosen: [0; PICTURE.len()], level: LEVELS.map(|l| l.5) } }
+
+    /// Anything not understood, and anything a file of an older release does not name, stays at the original.
     fn read(text: &str) -> Picture {
-        let mut p = Picture::default();
+        let mut p = Picture::original();
         for (name, value) in text.lines().filter_map(|l| l.trim().split_once('=')) {
             for (i, (var, _, _, all)) in PICTURE.iter().enumerate() {
                 if *var == name { p.chosen[i] = all.iter().position(|c| c.0 == value).unwrap_or(0); }
@@ -86,6 +95,18 @@ impl Picture {
             }
         }
         p
+    }
+
+    /// One option by its variable, as the performance screen's advice names it. False: no such option or value.
+    fn set(&mut self, name: &str, value: &str) -> bool {
+        if let Some((i, n)) = PICTURE.iter().enumerate().find_map(|(i, o)| Some((i, o.3.iter().position(|c| o.0 == name && c.0 == value)?))) {
+            self.chosen[i] = n;
+            return true;
+        }
+        match (LEVELS.iter().position(|l| l.0 == name), value.parse::<u32>()) {
+            (Some(i), Ok(v)) => { self.level[i] = v.clamp(LEVELS[i].3, LEVELS[i].4); true }
+            _ => false,
+        }
     }
 
     fn text(&self) -> String {
@@ -115,6 +136,10 @@ struct Launcher {
     saves: Option<Saves>,  // the saves screen, while it is open
     picture: Picture,
     picture_open: bool,
+    perf: perf::Options,
+    perf_open: bool,
+    pc: Option<perf::Pc>,           // looked at when the performance screen first opens
+    last: Option<perf::Game>,       // the newest performance log with a match in it
     backdrop: egui::TextureHandle,
     logo: egui::TextureHandle,
 }
@@ -395,25 +420,30 @@ impl Launcher {
         };
         ui.label(RichText::new("Picture").strong().size(19.));
         note(ui, "Changes take effect the next time you press PLAY. Drag or maximize the game's window to see a higher resolution.");
-        note(ui, "If the game slows down, choose a lower one. One larger than the window makes edges smoother.");
+        note(ui, "Frame rate: the game makes 60 pictures a second in plays and 30 in cutscenes. Above that the pictures in between are drawn, up to the limit you choose.");
+        note(ui, "If the game slows down, choose a lower one. One larger than the window makes edges smoother. 5K and 8K are for the strongest cards.");
+        note(ui, "Rest the pointer on a name to read what the option does.");
         if busy { ui.label(RichText::new("The game keeps its picture until you start it again.").color(GOLD)); }
         ui.spacing_mut().scroll = egui::style::ScrollStyle::solid();
         egui::ScrollArea::vertical().max_height((ui.available_height() - 62.).max(60.)).auto_shrink([false, true]).show(ui, |ui| {
-            egui::Grid::new("picture").num_columns(3).spacing([12., 5.]).show(ui, |ui| {
+            /* Two columns: the hint of a row shows when the pointer rests on its name. A third column was pushed off the panel by the longest row. */
+            egui::Grid::new("picture").num_columns(2).spacing([12., 5.]).show(ui, |ui| {
+                let name_of = |ui: &mut egui::Ui, name: &str, hint: &str| {
+                    let l = ui.label(RichText::new(name).strong());
+                    if !hint.is_empty() { l.on_hover_text(hint); }
+                };
                 for (i, (_, name, hint, all)) in PICTURE.iter().enumerate() {
-                    ui.label(RichText::new(*name).strong());
+                    name_of(ui, name, hint);
                     ui.horizontal(|ui| {
                         for (n, (_, choice)) in all.iter().enumerate() {
                             if ui.add(mark(self.picture.chosen[i] == n, choice)).clicked() { self.picture.chosen[i] = n; }
                         }
                     });
-                    note(ui, hint);
                     ui.end_row();
                 }
                 for (i, (_, name, hint, lo, hi, _)) in LEVELS.iter().enumerate() {
-                    ui.label(RichText::new(*name).strong());
-                    ui.add(egui::Slider::new(&mut self.picture.level[i], *lo..=*hi));
-                    note(ui, hint);
+                    name_of(ui, name, hint);
+                    ui.add(egui::Slider::new(&mut self.picture.level[i], *lo..=*hi)).on_hover_text(*hint);
                     ui.end_row();
                 }
             });
@@ -421,19 +451,83 @@ impl Launcher {
         ui.add_space(6.);
         ui.horizontal(|ui| {
             if ui.button("Back").clicked() { self.picture_open = false; }
-            if ui.add_enabled(self.picture != Picture::default(), egui::Button::new("Original PS3 picture")).clicked() {
-                self.picture = Picture::default();
+            if ui.add_enabled(self.picture != Picture::original(), egui::Button::new("Original PS3 picture")).clicked() {
+                self.picture = Picture::original();
             }
         });
-        if self.picture != before {
-            let dir = self.root.join("run");
-            let _ = fs::create_dir_all(&dir);
-            self.status = match fs::write(dir.join("picture.txt"), self.picture.text()) {
-                Ok(()) => String::new(),
-                Err(e) => format!("The picture options could not be saved: {e}"),
-            };
-        }
+        if self.picture != before { self.status = self.save("picture.txt", self.picture.text()).err().unwrap_or_default(); }
         if !self.status.is_empty() { ui.label(&self.status); }
+    }
+
+    /// run\picture.txt and run\performance.txt: what tools\run_game.bat reads at the next start.
+    fn save(&self, name: &str, text: String) -> Result<(), String> {
+        let dir = self.root.join("run");
+        let _ = fs::create_dir_all(&dir);
+        fs::write(dir.join(name), text).map_err(|e| format!("The options could not be saved: {e}"))
+    }
+
+    fn open_performance(&mut self) {
+        if self.pc.is_none() { self.pc = Some(perf::pc()); }
+        self.last = perf::last_game(&self.root.join("run/perf"));
+        self.perf_open = true;
+    }
+
+    fn performance_screen(&mut self, ui: &mut egui::Ui, busy: bool) {
+        let (before, picture_before) = (self.perf.clone(), self.picture.clone());
+        let note = |ui: &mut egui::Ui, t: &str| { ui.label(RichText::new(t).small().color(GREY)); };
+        let mark = |on: bool, t: &str| {
+            let b = egui::Button::new(if on { RichText::new(t).strong().color(Color32::BLACK) } else { RichText::new(t) });
+            if on { b.fill(GOLD) } else { b }
+        };
+        let pc = self.pc.clone().unwrap_or_default();
+        ui.label(RichText::new("Performance").strong().size(19.));
+        note(ui, "Changes take effect the next time you press PLAY. Nothing here changes how fast the game itself runs.");
+        if busy { ui.label(RichText::new("The game keeps its settings until you start it again.").color(GOLD)); }
+        ui.spacing_mut().scroll = egui::style::ScrollStyle::solid();
+        egui::ScrollArea::vertical().max_height((ui.available_height() - 96.).max(60.)).auto_shrink([false, true]).show(ui, |ui| {
+            ui.label(RichText::new("This PC").strong().color(GOLD));
+            for l in pc.lines() { ui.label(l); }
+            note(ui, &format!("One processor core does about {}% of the work of the PC the game is developed on.", pc.speed));
+            for p in pc.problems() { ui.label(RichText::new(p).small().color(RED)); }
+            ui.add_space(4.);
+            ui.label(RichText::new("The last game").strong().color(GOLD));
+            match &self.last {
+                Some(g) => for l in g.lines() { ui.label(l); },
+                None => note(ui, "None has been measured yet. Play a few minutes of a match, then look here again."),
+            }
+            ui.add_space(4.);
+            egui::Grid::new("performance").num_columns(3).spacing([12., 5.]).show(ui, |ui| {
+                for (i, (_, name, hint, all)) in perf::OPTIONS.iter().enumerate() {
+                    ui.label(RichText::new(*name).strong());
+                    ui.horizontal(|ui| {
+                        for (n, (_, choice)) in all.iter().enumerate() {
+                            if ui.add(mark(self.perf.chosen[i] == n, choice)).clicked() { self.perf.chosen[i] = n; }
+                        }
+                    });
+                    note(ui, hint);
+                    ui.end_row();
+                }
+            });
+            note(ui, "Automatic plays at 60 and goes to a steady 30 only when this PC keeps missing 60. Cutscenes are 30 on every PC.");
+            note(ui, "For smooth motion at 30, Frame rate on the Picture screen can draw the pictures in between. They are shown one picture (1/30 s) later.");
+            note(ui, "If the graphics card is the limit, leave the picture options at their original: 720p is the smallest picture the game draws.");
+        });
+        ui.add_space(6.);
+        ui.horizontal(|ui| {
+            if ui.button("Back").clicked() { self.perf_open = false; self.status.clear(); }
+            if ui.button("Best for this PC").on_hover_text("From the last game's measurements, or from the processor if there are none").clicked() {
+                let a = perf::advice(&pc, self.last.as_ref());
+                self.perf = a.options;
+                for (name, value) in a.picture { self.picture.set(name, value); }
+                self.status = a.why;
+            }
+            if ui.button("Picture").clicked() { self.perf_open = false; self.picture_open = true; self.status.clear(); }
+        });
+        let mut saved = Ok(());
+        if self.perf != before { saved = self.save("performance.txt", self.perf.text()); }
+        if self.picture != picture_before { saved = saved.and(self.save("picture.txt", self.picture.text())); }
+        if let Err(e) = saved { self.status = e; }
+        if !self.status.is_empty() { ui.label(RichText::new(&self.status).small()); }
     }
 
     fn open(&mut self, folder: &str) {
@@ -503,6 +597,7 @@ impl eframe::App for Launcher {
                 let busy = self.setup.is_some() || self.game.is_some();
                 if self.saves.is_some() { return self.saves_screen(ui, busy); }
                 if self.picture_open { return self.picture_screen(ui, self.game.is_some()); }
+                if self.perf_open { return self.performance_screen(ui, self.game.is_some()); }
                 ui.add_enabled_ui(!busy, |ui| {
                     row(ui, "Disc folder", "the folder that contains PS3_GAME", &mut self.disc,
                         |now| folder("Disc folder of BLUS31159", now).map(disc_folder));
@@ -549,6 +644,7 @@ impl eframe::App for Launcher {
                 ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
                     ui.horizontal(|ui| {
                         if ui.button("Picture").clicked() { self.picture_open = true; self.status.clear(); self.problems.clear(); }
+                        if ui.button("Performance").clicked() { self.open_performance(); self.status.clear(); self.problems.clear(); }
                         if ui.button("Saves").clicked() { self.list_saves(None); self.status.clear(); self.problems.clear(); }
                         if ui.button("Performance logs").clicked() { self.open(r"run\perf"); }
                         if ui.button("Crash reports").clicked() { self.open(r"run\reports"); }
@@ -581,10 +677,39 @@ fn main() -> eframe::Result {
         let backdrop = picture("backdrop", include_bytes!("../assets/backdrop.png"))?;
         let logo = picture("logo", include_bytes!("../assets/logo.png"))?;
         let home = saves::home(&root);
-        let picture = Picture::read(&fs::read_to_string(root.join("run/picture.txt")).unwrap_or_default());
-        let mut l = Launcher { home, picture, picture_open: false, root, disc, elf, update, ready: false, status: String::new(), problems: vec![],
+        /* A copy without the file is a new one: its picture is chosen from this PC (perf::first_picture: the card's memory, the
+         * display's height, and the original picture and rate on a slow processor). After the first game the Performance
+         * screen goes by what was measured. */
+        let mut pc = None;
+        let picture = match fs::read_to_string(root.join("run/picture.txt")) {
+            Ok(text) => Picture::read(&text),
+            Err(_) => {
+                let this = perf::pc();
+                let mut p = Picture::original();
+                for (name, value) in perf::first_picture(&this) { p.set(name, value); }
+                let _ = fs::create_dir_all(root.join("run"));
+                let _ = fs::write(root.join("run/picture.txt"), p.text());
+                pc = Some(this);
+                p
+            }
+        };
+        /* A copy without the file is a new one: it gets the defaults, written down so that the game reads them too. */
+        let perf = match fs::read_to_string(root.join("run/performance.txt")) {
+            Ok(text) => perf::Options::read(&text),
+            Err(_) => {
+                let this = pc.take().unwrap_or_else(perf::pc);
+                let o = perf::advice(&this, None).options;      /* a higher priority on four threads or fewer */
+                let _ = fs::create_dir_all(root.join("run"));
+                let _ = fs::write(root.join("run/performance.txt"), o.text());
+                pc = Some(this);
+                o
+            }
+        };
+        let mut l = Launcher { home, picture, picture_open: false, perf, perf_open: false, pc, last: None, root, disc, elf, update, ready: false, status: String::new(), problems: vec![],
             game: None, setup: None, saves: None, backdrop, logo };
         l.check_ready();
+        if env::args().any(|a| a == "--performance") { l.open_performance(); }     /* straight to that screen, for a shortcut or a test */
+        if env::args().any(|a| a == "--picture") { l.picture_open = true; }
         Ok(Box::new(l))
     }))
 }
@@ -594,16 +719,38 @@ mod tests {
     use super::Picture;
 
     #[test]
+    fn first_picture_names_only_what_the_picture_screen_knows() {
+        for memory in [0u64, 2017, 4096, 6144, 8192, 12010, 24000] {
+            for (threads, speed) in [(4u32, 100u32), (12, 45), (12, 100)] {
+                for screen in [0u32, 768, 1080, 1440, 2160] {
+                    let pc = crate::perf::Pc { threads, cores: threads, speed, screen, cards: vec![crate::perf::Card { name: "card".into(), memory_mb: memory }], ..crate::perf::Pc::default() };
+                    let mut p = Picture::original();
+                    for (name, value) in crate::perf::first_picture(&pc) { assert!(p.set(name, value), "{name}={value}"); }
+                    for (name, value) in crate::perf::advice(&pc, None).picture { assert!(p.set(name, value), "{name}={value}"); }
+                    assert_eq!(Picture::read(&p.text()), p);
+                }
+            }
+        }
+    }
+
+    #[test]
     fn picture_options() {
         // A file of the release that had four options.
         let p = Picture::read("RSX_SCALE=1440p\r\nRSX_AA=smaa\nRSX_ANISO=16\nRSX_SHARPEN=30\n");
-        assert_eq!(p, Picture { chosen: [2, 0, 2, 1, 0, 0, 0, 0], level: [30, 0, 0, 100, 100, 100, 100, 100, 100, 200] });
+        assert_eq!(p, Picture { chosen: [2, 0, 0, 0, 2, 1, 0, 0, 0, 0], level: [30, 0, 0, 100, 100, 100, 100, 100, 100, 200] });
         assert!(Picture::read(&p.text()) == p);
-        let p = Picture::read("RSX_UPSCALE=fsr\nRSX_SHADOWS=4\nRSX_GRASS=on\nRSX_HDR=on\nRSX_BLOOM=0\nRSX_VOLUMETRIC=70\nRSX_CONTRAST=900\nRSX_HDR_WHITE=1\nRSX_FPS=display\n");
-        assert_eq!(p, Picture { chosen: [0, 1, 0, 0, 2, 2, 1, 1], level: [0, 0, 70, 0, 100, 100, 100, 150, 100, 80] });
+        let p = Picture::read("RSX_ASPECT=21:9\nRSX_FULLSCREEN=1\nRSX_UPSCALE=fsr\nRSX_SHADOWS=4\nRSX_GRASS=on\nRSX_HDR=on\nRSX_BLOOM=0\nRSX_VOLUMETRIC=70\nRSX_CONTRAST=900\nRSX_HDR_WHITE=1\nRSX_FPS=display\n");
+        assert_eq!(p, Picture { chosen: [0, 2, 1, 1, 0, 0, 2, 2, 1, 5], level: [0, 0, 70, 0, 100, 100, 100, 150, 100, 80] });
         assert!(Picture::read(&p.text()) == p);
-        assert!(Picture::read("RSX_SCALE=9000p\nRSX_SHARPEN=lots\nPATH=x\n") == Picture::default());
-        assert_eq!(Picture::default().text(), "RSX_SCALE=1\nRSX_UPSCALE=cubic\nRSX_AA=off\nRSX_ANISO=1\nRSX_SHADOWS=1\nRSX_GRASS=off\nRSX_HDR=off\nRSX_FPS=0\n\
+        assert!(Picture::read("RSX_SCALE=9000p\nRSX_SHARPEN=lots\nPATH=x\n") == Picture::original());
+        let mut p = Picture::original();
+        assert!(p.set("RSX_SCALE", "4320p") && p.set("RSX_FPS", "display") && p.set("RSX_AO", "40") && !p.set("RSX_SCALE", "8k") && !p.set("PATH", "x"));
+        assert_eq!((p.chosen[0], p.chosen[9], p.level[1]), (5, 5, 40));
+        assert!(p.set("RSX_FPS", "144") && p.chosen[9] == 2 && Picture::read(&p.text()) == p && !p.set("RSX_FPS", "1000"));
+        assert!(Picture::read(&p.text()) == p);
+        assert_eq!(Picture::default().text().replace("RSX_FPS=max", "RSX_FPS=0"), Picture::original().text());
+        assert!(Picture::default().text().contains("RSX_FPS=max\n") && Picture::read(&Picture::default().text()) == Picture::default());
+        assert_eq!(Picture::original().text(), "RSX_SCALE=1\nRSX_ASPECT=16:9\nRSX_FULLSCREEN=0\nRSX_UPSCALE=cubic\nRSX_AA=off\nRSX_ANISO=1\nRSX_SHADOWS=1\nRSX_GRASS=off\nRSX_HDR=off\nRSX_FPS=0\n\
             RSX_SHARPEN=0\nRSX_AO=0\nRSX_VOLUMETRIC=0\nRSX_BLOOM=100\nRSX_GLARE=100\nRSX_DOF=100\nRSX_BRIGHTNESS=100\nRSX_CONTRAST=100\n\
             RSX_SATURATION=100\nRSX_HDR_WHITE=200\n");
     }

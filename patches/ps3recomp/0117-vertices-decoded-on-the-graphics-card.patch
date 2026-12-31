@@ -1,0 +1,2201 @@
+diff --git a/libs/video/rsx_d3d12_backend.c b/libs/video/rsx_d3d12_backend.c
+index cc9a2bcc..4b242955 100644
+--- a/libs/video/rsx_d3d12_backend.c
++++ b/libs/video/rsx_d3d12_backend.c
+@@ -24,6 +24,7 @@
+ #include "rsx_present_policy.h"
+ #include "rsx_primitives.h"
+ #include "rsx_vertex_fetch.h"
++#include "rsx_gpu_fetch.h"
+ #include "../../runtime/memory/vm_watch.h"
+ #include "rsx_texture_layout.h"
+ #include "rsx_enhance.h"
+@@ -210,6 +211,7 @@ typedef struct {
+      * raw-bytes buffer (t20) using this draw's descriptors (b2, slot cb_slot);
+      * ib_first/index_count hold RSX vertex ids, not expanded vertices. */
+     int   gpufetch;
++    u32   gf_desc1;     /* 1 + where in the mesh buffer this draw's attribute lines lie; 0 = in s_gf_cb at cb_slot */
+     /* Fragment program bytes as they were when the draw was recorded (offset+1
+      * into s_fps_arena, 0 = none). NCAA 14 writes patched programs into a ring
+      * and reuses an address for later draws in the same frame: read at render
+@@ -226,11 +228,17 @@ typedef struct {
+ #define TEX_ON(r, u) ((r)->tex_mask >> (u) & 1u)
+ /* for each unit u with a texture; `continue` goes to the next one, `break` does too */
+ #define FOR_TEX(r, u) for (u32 _tm = (r)->tex_mask; _tm; _tm &= _tm - 1u) for (int u = __builtin_ctz(_tm), _t1 = 1; _t1; _t1 = 0)
++/* The vertices a draw sends to the rasterizer, for the rules that know a pass by its shape (three for a full-screen
++ * triangle). vertex_count of a GPU_VTX record is its highest vertex number + 1, whatever it starts at. */
++#define DR_NVERTS(r) ((r)->gpufetch ? (r)->index_count : (r)->vertex_count)
+ /* An indexed run (upload_tris_vp_ix) may take the next batch; cleared with the records. */
+ static int s_ix_run_valid;
+-/* GPU_VTX raw vertex-bytes ring (per parity) and per-draw fetch descriptors. */
+-#define GF_RAW_SIZE   (96u << 20)
+-#define GF_CB_STRIDE  512u
++/* GPU_VTX raw vertex-bytes ring (per parity) and per-draw fetch descriptors. The ring is 96 MB a half; GVF_RING_MB=<16-256>
++ * sets another size, and a PC that cannot give that much gets half, down to 16 (gvf_buffers). */
++static u32 s_gf_raw_size = 96u << 20;
++#define GF_RAW_SIZE   s_gf_raw_size
++#define GF_CB_STRIDE  768u      /* fa[16], fdef[16], flim: 528 bytes, in whole 256s */
++#define GF_VS_XOR     0x6A09E667u   /* a vertex program's hash ^ this names its form that fetches its own vertices */
+ static ID3D12Resource* s_gf_raw;  static u8* s_gf_raw_mapped;  static u32 s_gf_raw_off;
+ static ID3D12Resource* s_gf_cb;   static u8* s_gf_cb_mapped;
+ static u32 s_gf_rawgen;   /* bumped whenever the raw ring is reset */
+@@ -351,6 +359,8 @@ typedef struct {
+     u32 in_mask;            /* ATTRn the program reads (input.aN in its HLSL) */
+     u32 c_used[16];         /* the constants it reads, a bit each */
+     int c_indexed;          /* it also reads some through an address register: the first of them + 1, 0 = none */
++    int gf_state;           /* GPU_VTX, the form that fetches its vertices: 1 its shader is compiled, -1 it does not compile, 0 not known yet */
++    u32 gf_asked;           /* the batch that last asked (gvf_vs) */
+ } VPVSEntry;
+ #define VP_VS_CACHE 1024 /* NCAA 14 in-game: >128. wave uses 5+ distinct VPs; at 4 the cache
+                          * thrashed every frame and eviction shifted slots
+@@ -2718,90 +2728,19 @@ static u32 vp_hash_ucode(const u8* p, u32 n)
+     return h ? h : 1u;
+ }
+ 
+-/* GPU_VTX=1: vertex attributes are fetched and decoded by the vertex shader
+- * from the guest's raw bytes, instead of the CPU expanding every vertex into
+- * 16 float4 (256 bytes) per draw. NCAA 14 in-game uploaded >1M expanded
+- * vertices a frame that way. */
++/* GPU_VTX: the vertex shader reads the guest's own vertex bytes and decodes them (gvf_record), instead of the CPU expanding
++ * every vertex into 16 float4 (256 bytes) per draw; NCAA 14 in-game uploaded >1M expanded vertices a frame that way.
++ * On unless GPU_VTX=0. GPU_VTX=check also decodes three vertices of each draw here and compares (slow).
++ * It asks nothing of the card beyond feature level 11_0: vs_5_0, a raw buffer read through a root SRV (t20) and one more
++ * root constant buffer (b2). When its buffers cannot be made it goes off for the rest of the run (s_gvf_broken). */
++static int s_gvf_broken;
+ static int gpu_vtx_on(void)
+ {
+     static int on = -1;
+-    if (on < 0) { const char* e = getenv("GPU_VTX"); on = e ? atoi(e) : 0; }
+-    return on;
+-}
+-static int s_vs_gpu;   /* vp_get_vs: build the GPU-fetch variant */
+-static const char s_gf_hlsl[] =
+-    "struct VSInput { uint vid:SV_VertexID; };\n"
+-    /* fa[k]: x = byte offset of element 0 in rsx_vraw (two's complement),
+-     * y = stride, z = type | size<<8 | mode<<16 (mode 0 plain, 1 divide,
+-     * 2 modulo; type 0xFF = disabled), w = frequency. fdef[k]: the constant
+-     * register a disabled attribute reads. */
+-    "cbuffer VtxFetch : register(b2) { uint4 fa[16]; float4 fdef[16]; };\n"
+-    "ByteAddressBuffer rsx_vraw : register(t20);\n"
+-    /* Addresses: bit 30 set = direct offset into the ring (inline arrays);
+-     * else bit 31 = MAIN (1) / LOCAL (0) and bits 0-27 the RSX offset, looked
+-     * up through the per-frame 64 KB page table at the start of the ring. */
+-    /* The ring is bound as a root SRV, which has NO bounds checking: a stray
+-     * address (a garbage index, a primitive-restart 0xFFFF) read past it
+-     * page-faulted the GPU and removed the device. Clamp every load into
+-     * the 96 MB parity half (GF_RAW_SIZE). */
+-    "uint rsx_rd(uint ga) {\n"
+-    "  if (ga & 0x40000000u) return rsx_vraw.Load(min(ga & 0x3FFFFFFCu, 0x05FFFFF8u));\n"
+-    "  uint pg = rsx_vraw.Load((((ga >> 31) << 12) | ((ga >> 16) & 0xFFFu)) * 4u);\n"
+-    "  if (pg == 0xFFFFFFFFu) return 0u; return rsx_vraw.Load(min(pg + (ga & 0xFFFCu), 0x05FFFFF8u)); }\n"
+-    "uint rsx_ld32(uint a) { uint b = a & ~3u; uint s = (a & 3u) * 8u; uint lo = rsx_rd(b);\n"
+-    "  if (s == 0u) return lo; uint hi = rsx_rd(b + 4u); return (lo >> s) | (hi << (32u - s)); }\n"
+-    "uint rsx_be32(uint a) { uint x = rsx_ld32(a); return (x >> 24) | ((x >> 8) & 0xFF00u) | ((x << 8) & 0xFF0000u) | (x << 24); }\n"
+-    "uint rsx_be16(uint a) { uint w = rsx_ld32(a); return ((w & 0xFFu) << 8) | ((w >> 8) & 0xFFu); }\n"
+-    "uint rsx_u8(uint a) { return rsx_ld32(a) & 0xFFu; }\n"
+-    "float4 rsx_fetch(uint k, uint vid) {\n"
+-    "  uint4 d = fa[k]; float4 o = fdef[k];\n"
+-    "  uint type = d.z & 0xFFu, size = (d.z >> 8) & 0xFFu, mode = (d.z >> 16) & 3u;\n"
+-    "  if (type == 0xFFu) return o;\n"
+-    "  uint ei = vid; uint f = max(d.w, 1u);\n"
+-    "  if (mode == 1u) ei = vid / f; else if (mode == 2u) ei = vid % f;\n"
+-    "  uint a = d.x + ei * d.y;\n"
+-    "  if (type == 6u) { uint w = rsx_be32(a);\n"
+-    "    int x = ((int)(w << 21)) >> 21; int y = ((int)((w >> 11) << 21)) >> 21; int z = ((int)((w >> 22) << 22)) >> 22;\n"
+-    "    return float4(x / 1023.0, y / 1023.0, z / 511.0, 1.0); }\n"
+-    "  float4 v = o;\n"
+-    "  [unroll] for (uint c = 0u; c < 4u; c++) { if (c < size) { float r;\n"
+-    "    if (type == 3u) r = f16tof32(rsx_be16(a + c * 2u));\n"
+-    "    else if (type == 4u) r = rsx_u8(a + c) / 255.0;\n"
+-    "    else if (type == 7u) r = (float)rsx_u8(a + c);\n"
+-    "    else if (type == 1u) r = (float)(((int)(rsx_be16(a + c * 2u) << 16)) >> 16) / 32767.0;\n"
+-    "    else if (type == 5u) r = (float)(((int)(rsx_be16(a + c * 2u) << 16)) >> 16);\n"
+-    "    else r = asfloat(rsx_be32(a + c * 4u));\n"
+-    "    v[c] = r; } }\n"
+-    "  if (size < 4u) v.w = 1.0; if (size < 3u) v.z = 0.0; if (size < 2u) v.y = 0.0;\n"
+-    "  return v; }\n";
+-/* Rewrite a decompiled VS (16 float4 ATTR inputs) to fetch its attributes
+- * itself. 0 when the source does not have the expected shape. */
+-static int vs_hlsl_gpu_fetch(char* hlsl, size_t cap)
+-{
+-    char* a = strstr(hlsl, "struct VSInput {");
+-    char* ae = a ? strstr(a, "};\n") : NULL;
+-    if (!a || !ae) return 0;
+-    ae += 3;
+-    const size_t gl = sizeof s_gf_hlsl - 1, len = strlen(hlsl);
+-    if (len - (size_t)(ae - a) + gl + 256 >= cap) return 0;
+-    memmove(a + gl, ae, strlen(ae) + 1);
+-    memcpy(a, s_gf_hlsl, gl);
+-    char* b = strstr(hlsl, "    v[0]=input.a0;");
+-    char* be = b ? strstr(b, "v[15]=input.a15;\n") : NULL;
+-    if (!b || !be) return 0;
+-    be += strlen("v[15]=input.a15;\n");
+-    /* 16 explicit fetches: an [unroll] loop over them is "too large to unroll"
+-     * for fxc on bigger programs (X3511). */
+-    static const char loop[] =
+-        "    v[0] = rsx_fetch(0u, input.vid); v[1] = rsx_fetch(1u, input.vid); v[2] = rsx_fetch(2u, input.vid); v[3] = rsx_fetch(3u, input.vid);\n"
+-        "    v[4] = rsx_fetch(4u, input.vid); v[5] = rsx_fetch(5u, input.vid); v[6] = rsx_fetch(6u, input.vid); v[7] = rsx_fetch(7u, input.vid);\n"
+-        "    v[8] = rsx_fetch(8u, input.vid); v[9] = rsx_fetch(9u, input.vid); v[10] = rsx_fetch(10u, input.vid); v[11] = rsx_fetch(11u, input.vid);\n"
+-        "    v[12] = rsx_fetch(12u, input.vid); v[13] = rsx_fetch(13u, input.vid); v[14] = rsx_fetch(14u, input.vid); v[15] = rsx_fetch(15u, input.vid);\n";
+-    const size_t ll = sizeof loop - 1;
+-    memmove(b + ll, be, strlen(be) + 1);
+-    memcpy(b, loop, ll);
+-    return strstr(hlsl, "input.a") == NULL;
++    if (on < 0) { const char* e = getenv("GPU_VTX"); on = !e || !*e ? 1 : !strcmp(e, "check") ? 2 : atoi(e); }
++    return s_gvf_broken ? 0 : on;
+ }
++static int s_vs_gpu;   /* vp_get_vs: build the GPU-fetch variant (rsx_gvf_rewrite) */
+ 
+ /* Vertex programs seen, by a 64-bit hash taken eight bytes at a time: finds a program's slot in vp_vs without
+  * the byte-by-byte hash and the walk over every slot. Emptied when a slot is evicted, because that moves them. */
+@@ -2820,7 +2759,7 @@ static u64 vp_hash_fast(const u8* p, u32 n)
+ #define WIDE_VS_OTHER 0x3DD59DF9u   /* a second one for flat pictures */
+ #define WIDE_VS_WALL  0x592CCBBAu   /* the dark wall behind the menus, a model */
+ #define WIDE_VS_PASTE 0x47677DCDu   /* a 3D picture laid over a menu: the player in Edit Player */
+-static int wide_vs_is(u32 hash, u32 which) { return hash == which || hash == (which ^ 0x6A09E667u); }
++static int wide_vs_is(u32 hash, u32 which) { return hash == which || hash == (which ^ GF_VS_XOR); }
+ /* Two more lines for the main 2D program, steered by vp_posoffset.w, which nothing else uses (wide_2d sets it for a draw).
+  * Above 0: a corner at the left or right edge of the title's screen goes to the edge of the picture. Below 0: nothing is
+  * drawn beyond the title's screen. Only in a wide picture, so that a program's text is otherwise what it always was. */
+@@ -2844,10 +2783,13 @@ static void wide_vs_lines(char* hlsl, size_t cap, u32 hash)
+ static int vp_get_vs(const rsx_state* st)
+ {
+     if (!st || st->vp_ucode_bytes < 16) return -1;
+-    /* The last draw's program, unless a word of the store or the start has changed since (vp_dirty). */
+-    static const rsx_state* s_last; static int s_last_slot = -1;
+-    if (st == s_last && !st->vp_dirty && s_last_slot >= 0) return s_last_slot;
+-    s_last = st; s_last_slot = -1; ((rsx_state*)st)->vp_dirty = 0;
++    /* The last draw's program, unless a word of the store or the start has changed since (vp_dirty). The form that fetches
++     * its own vertices (GPU_VTX) is another shader in another slot: each form keeps its own last answer. */
++    static struct { const rsx_state* st; int slot; } s_lastv[2] = { { NULL, -1 }, { NULL, -1 } };
++    const int form = s_vs_gpu ? 1 : 0;
++    if (st->vp_dirty) s_lastv[0].st = s_lastv[1].st = NULL;
++    if (st == s_lastv[form].st && s_lastv[form].slot >= 0) return s_lastv[form].slot;
++    s_lastv[form].st = st; s_lastv[form].slot = -1; ((rsx_state*)st)->vp_dirty = 0;
+     /* Start at the instruction SET_TRANSFORM_PROGRAM_START selects, not at 0.
+      * The microcode store holds every resident program -- this title keeps its
+      * scene, fluid, caustics and droplet programs in it at once -- so
+@@ -2867,21 +2809,22 @@ static int vp_get_vs(const rsx_state* st)
+     { extern u32 rsx_vp_program_size_instrs(const u8*, u32);
+       const u32 instrs = rsx_vp_program_size_instrs(vuc, vlen);
+       if (instrs) vlen = instrs * 16u; }
+-    const u64 fast = vp_hash_fast(vuc, vlen);
++    const u64 fast = vp_hash_fast(vuc, vlen) ^ (s_vs_gpu ? 0x5851F42D4C957F2Dull : 0ull);
+     const u32 fi = (u32)(fast >> 40) & (VP_FIND_N - 1);
+     if (s_vp_find[fi].slot && s_vp_find[fi].h == fast && s_vp_find[fi].len == vlen)
+-        return s_last_slot = s_vp_find[fi].slot - 1;
++        return s_lastv[form].slot = s_vp_find[fi].slot - 1;
+     u32 hash = vp_hash_ucode(vuc, vlen);
+-    if (s_vs_gpu) hash ^= 0x6A09E667u;   /* GPU-fetch variant of the same program */
++    if (s_vs_gpu) hash ^= GF_VS_XOR;     /* GPU-fetch variant of the same program */
+     for (int i = 0; i < s_d3d.vp_vs_n; i++)
+         if (s_d3d.vp_vs[i].hash == hash) {
+             s_vp_find[fi].h = fast; s_vp_find[fi].len = vlen; s_vp_find[fi].slot = i + 1;
+-            return s_last_slot = i;
++            return s_lastv[form].slot = i;
+         }
+     static char hlsl[262144];
+     int ni = vp_decompile(vuc, vlen, hlsl, sizeof hlsl);
+     if (ni <= 0) return -1;
+-    if (s_vs_gpu && !vs_hlsl_gpu_fetch(hlsl, sizeof hlsl)) {
++    u32 gf_inmask = 0;
++    if (s_vs_gpu && !rsx_gvf_rewrite(hlsl, sizeof hlsl, &gf_inmask)) {
+         static int _n = 0; if (PS3_LOG_FIRST(_n, 4)) fprintf(stderr, "[GPU_VTX] VS rewrite failed; CPU path for this program%c", 10);
+         return -1;
+     }
+@@ -3001,21 +2944,23 @@ static int vp_get_vs(const rsx_state* st)
+                         fprintf(f, "\n"); }
+                     fprintf(f, " */\n%s", hlsl); fclose(f); } } }
+     /* A worker compiles it while the rest of the batch is recorded (rsx_d3d12_pipelines.c). */
+-    rsx_pipe_vs(hash, vuc, vlen, hlsl, !s_vs_gpu);
++    rsx_pipe_vs(hash, vuc, vlen, hlsl, 1, s_vs_gpu);
+     int slot;
+     if (s_d3d.vp_vs_n < VP_VS_CACHE) slot = s_d3d.vp_vs_n++;
+     else {  /* evict slot 0 */
+         memmove(&s_d3d.vp_vs[0], &s_d3d.vp_vs[1], sizeof(VPVSEntry)*(VP_VS_CACHE-1));
+         memset(s_vp_find, 0, sizeof s_vp_find);
++        s_lastv[!form].st = NULL;        /* its slot has moved */
+         slot = VP_VS_CACHE - 1;
+     }
+-    s_d3d.vp_vs[slot].hash = hash;
++    s_d3d.vp_vs[slot].hash = hash; s_d3d.vp_vs[slot].gf_state = 0; s_d3d.vp_vs[slot].gf_asked = 0;
+     { u32 m = 0; const char* q = hlsl;
+       while ((q = strstr(q, "input.a")) != NULL) {
+           q += 7; int k = 0, nd = 0;
+           while (*q >= '0' && *q <= '9' && nd < 3) { k = k * 10 + (*q - '0'); q++; nd++; }
+           if (nd && k < 16) m |= 1u << k;
+       }
++      if (s_vs_gpu) m = gf_inmask;     /* that form names no inputs: what its body reads */
+       s_d3d.vp_vs[slot].in_mask = m ? m : 0xFFFFu; }
+     { VPVSEntry* const e = &s_d3d.vp_vs[slot];
+       memset(e->c_used, 0, sizeof e->c_used); e->c_indexed = 0;
+@@ -3532,6 +3477,14 @@ static int pipe_vs_text(const u8* code, u32 len, char* text)
+     if (n > 0 && s_wide.on) wide_vs_lines(text, FP_TEXT_MAX, vp_hash_ucode(code, len));     /* as vp_get_vs gives it */
+     return n;
+ }
++/* The same program in the form that fetches its own vertices (GPU_VTX), as vp_get_vs gives it with s_vs_gpu. */
++static int pipe_vs2_text(const u8* code, u32 len, char* text)
++{
++    const int n = vp_decompile(code, len, text, FP_TEXT_MAX);
++    if (n <= 0 || !rsx_gvf_rewrite(text, FP_TEXT_MAX, NULL)) return 0;
++    if (s_wide.on) wide_vs_lines(text, FP_TEXT_MAX, vp_hash_ucode(code, len) ^ GF_VS_XOR);
++    return n;
++}
+ /* 1. The fragment program's HLSL. fp_addr is 0 when no draw asked yet; only messages and debug switches use it. */
+ static int pipe_ps_text(const RsxPipeKey* k, const u8* fpu, u32 fp_addr, char* hlsl, char* tmp)
+ {
+@@ -3869,7 +3822,7 @@ static ID3DBlob* pipe_compile(int fragment, const char* hlsl, size_t hl, u64 hh,
+ }
+ 
+ /* 3. The pipeline. */
+-static ID3D12PipelineState* pipe_create(const RsxPipeKey* k, ID3DBlob* vsb, ID3DBlob* pb, u32 fp_addr)
++static ID3D12PipelineState* pipe_create(const RsxPipeKey* k, ID3DBlob* vsb, ID3DBlob* pb, u32 fp_addr, int vs_form2)
+ {
+     const u32 blend = k->blend, cull = k->cull; const int nrt = k->nrt; const u64 zs = k->zs;
+     u32 cmask = k->cmask;
+@@ -3889,6 +3842,7 @@ static ID3D12PipelineState* pipe_create(const RsxPipeKey* k, ID3DBlob* vsb, ID3D
+     pd.PS.pShaderBytecode = pb->lpVtbl->GetBufferPointer(pb);
+     pd.PS.BytecodeLength  = pb->lpVtbl->GetBufferSize(pb);
+     pd.InputLayout.pInputElementDescs = il; pd.InputLayout.NumElements = 16;
++    if (vs_form2) { pd.InputLayout.pInputElementDescs = NULL; pd.InputLayout.NumElements = 0; }      /* GPU_VTX: its only input is SV_VertexID */
+     pd.RasterizerState.FillMode = D3D12_FILL_MODE_SOLID;
+     /* Guest face culling. CULL_OFF=1 forces double-sided, the old
+      * unconditional behaviour -- geometry that vanishes under culling is a
+@@ -4011,7 +3965,8 @@ static int pipe_debug_on(void)
+ }
+ static void pipe_start(void)
+ {
+-    static const RsxPipeBuilder b = { FP_TEXT_MAX, pipe_program_hash, pipe_vs_text, pipe_ps_text, pipe_compile, pipe_create };
++    static RsxPipeBuilder b = { FP_TEXT_MAX, pipe_program_hash, pipe_vs_text, pipe_ps_text, pipe_compile, pipe_create, GF_VS_XOR, 0, pipe_vs2_text };
++    b.vs2_on = gpu_vtx_on() != 0;       /* the lists then stand for pipelines with shaders that fetch their vertices */
+     if (s_d3d.vp_root_sig) rsx_pipe_start(&b, getenv("RSX_FP_CACHE_DIR"), !pipe_debug_on());
+ }
+ static int s_pso_nowait, s_pso_pending;   /* render_frame's first pass: ask for every missing pipeline before waiting for one */
+@@ -8081,6 +8036,7 @@ static void render_frame(void)
+             s_d3d.srv_heap->lpVtbl->GetGPUDescriptorHandleForHeapStart(s_d3d.srv_heap, &gh);
+             s_d3d.cmd_list->lpVtbl->SetGraphicsRootDescriptorTable(s_d3d.cmd_list, 1, gh);
+             int samp_bound[16];
++            u64 srv20_bound = 0;                   /* GPU_VTX: root SRV 20 as it stands, 0 = not set under this root signature */
+             for (int _s = 0; _s < 16; _s++) samp_bound[_s] = -1;
+             D3D12_VERTEX_BUFFER_VIEW vbv;
+             vbv.BufferLocation = s_d3d.vp_vb->lpVtbl->GetGPUVirtualAddress(s_d3d.vp_vb)
+@@ -8091,8 +8047,8 @@ static void render_frame(void)
+             D3D12_GPU_DESCRIPTOR_HANDLE gh_base;
+             s_d3d.srv_heap->lpVtbl->GetGPUDescriptorHandleForHeapStart(s_d3d.srv_heap, &gh_base);
+             int cur_rt = -1;                       /* target A: -1 = backbuffer */
+-            int ib_bound = 0;                      /* vp_ib bound for indexed records */
+-            int mesh_bound = 0;                    /* the mesh cache's buffer bound instead of vp_vb / vp_ib */
++            int ib_bound = 0;                      /* the index buffer: 0 none, 1 vp_ib, 2 the mesh cache's buffer */
++            int mesh_bound = 0;                    /* the mesh cache's buffer bound as the vertex buffer instead of vp_vb */
+             float vp_last_w = 0, vp_last_h = 0;    /* for DRAWARGS */
+             float dvp_x = 0, dvp_y = 0, dvp_w = 0, dvp_h = 0;  /* per-draw, for DRAWARGS */
+             int cur_m[3] = {-1, -1, -1};           /* MRT B/C/D: -1 = unbound   */
+@@ -8128,6 +8084,7 @@ static void render_frame(void)
+                     { ID3D12DescriptorHeap* hp2[] = { s_d3d.srv_heap, s_d3d.samp_heap };
+                       s_d3d.cmd_list->lpVtbl->SetDescriptorHeaps(s_d3d.cmd_list, s_d3d.samp_heap ? 2 : 1, hp2); }
+                     for (int _s = 0; _s < 16; _s++) samp_bound[_s] = -1;
++                    srv20_bound = 0;
+                     force_rebind = 1;
+                 }
+                 if (fx && !dr->is_clear) { gx_before(dr, sampled); fx_last = dr; fx_sampled = sampled; }
+@@ -8136,6 +8093,7 @@ static void render_frame(void)
+                     s_d3d.cmd_list->lpVtbl->SetGraphicsRootSignature(s_d3d.cmd_list, s_d3d.vp_root_sig);
+                     s_d3d.cmd_list->lpVtbl->SetDescriptorHeaps(s_d3d.cmd_list, s_d3d.samp_heap ? 2 : 1, hp2);
+                     for (int _s = 0; _s < 16; _s++) samp_bound[_s] = -1;
++                    srv20_bound = 0;
+                     force_rebind = 1; s_gx.dirty = 0;
+                 }
+                 /* The reduced-viewport passes (this title's reflection, drawn
+@@ -8358,6 +8316,11 @@ static void render_frame(void)
+                   if (pn > 0 && !dpso) { pn--;
+                       fprintf(stderr, "[PSONULL] d=%u fp=0x%X vs=%d rt=0x%X n=%u blend=%u zs=0x%llX\n", d, dr->fp_addr,
+                               dr->vs_idx, dr->rt_off, dr->vertex_count, (unsigned)dr->blend_key, (unsigned long long)dr->zs_key); } }
++                /* GPU_VTX: such a record has no converted vertices for the fallback pipeline to read, only vertex numbers. */
++                if (!dpso && dr->gpufetch) {
++                    static int told; if (!told++) fprintf(stderr, "[GPU_VTX] a draw without its pipeline is left out (fp=0x%X)%c", dr->fp_addr, 10);
++                    continue;
++                }
+                 s_d3d.cmd_list->lpVtbl->SetPipelineState(s_d3d.cmd_list,
+                                                          dpso ? dpso : vpso);
+                 s_d3d.cmd_list->lpVtbl->OMSetStencilRef(s_d3d.cmd_list, dr->stencil_ref & 0xFFu);
+@@ -8458,11 +8421,15 @@ static void render_frame(void)
+                         s_d3d.vp_fpcb->lpVtbl->GetGPUVirtualAddress(s_d3d.vp_fpcb)
+                         + ((u64)s_d3d.vp_parity * MAX_DRAWS + dr->cb_slot) * VP_FPCB_STRIDE);
+                 if (dr->gpufetch && s_gf_raw && s_gf_cb) {
++                    /* A kept mesh has its attribute lines and its bytes in the mesh cache's buffer, any other draw in this
++                     * batch's half of the ring. */
+                     s_d3d.cmd_list->lpVtbl->SetGraphicsRootConstantBufferView(s_d3d.cmd_list, 19,
+-                        s_gf_cb->lpVtbl->GetGPUVirtualAddress(s_gf_cb)
++                        dr->gf_desc1 && s_mc_buf ? s_mc_buf->lpVtbl->GetGPUVirtualAddress(s_mc_buf) + (dr->gf_desc1 - 1u)
++                        : s_gf_cb->lpVtbl->GetGPUVirtualAddress(s_gf_cb)
+                         + ((u64)s_d3d.vp_parity * MAX_DRAWS + dr->cb_slot) * GF_CB_STRIDE);
+-                    s_d3d.cmd_list->lpVtbl->SetGraphicsRootShaderResourceView(s_d3d.cmd_list, 20,
+-                        s_gf_raw->lpVtbl->GetGPUVirtualAddress(s_gf_raw) + (u64)s_d3d.vp_parity * GF_RAW_SIZE);
++                    const u64 a20 = dr->mesh && s_mc_buf ? s_mc_buf->lpVtbl->GetGPUVirtualAddress(s_mc_buf)
++                                                         : s_gf_raw->lpVtbl->GetGPUVirtualAddress(s_gf_raw) + (u64)s_d3d.vp_parity * GF_RAW_SIZE;
++                    if (a20 != srv20_bound) { s_d3d.cmd_list->lpVtbl->SetGraphicsRootShaderResourceView(s_d3d.cmd_list, 20, a20); srv20_bound = a20; }
+                 }
+                 /* DRAWARGS=<N>: the arguments actually handed to the GPU, plus
+                  * the target they are aimed at. A zero vertex count, or a start
+@@ -8502,19 +8469,22 @@ static void render_frame(void)
+                       s_d3d.cmd_list->lpVtbl->OMSetRenderTargets(
+                           s_d3d.cmd_list, bn, brh, FALSE, &cur_dsv);
+                   } }
+-                if (dr->mesh != mesh_bound) {
+-                    mesh_bound = dr->mesh; ib_bound = 0;
++                /* A GPU_VTX record reads no vertex buffer: the one bound stays. Its indices are in the mesh cache's buffer
++                 * when it draws a kept mesh, like those of a converted one. */
++                if (!dr->gpufetch && (dr->mesh ? 1 : 0) != mesh_bound) {
++                    mesh_bound = dr->mesh ? 1 : 0; ib_bound = 0;
+                     D3D12_VERTEX_BUFFER_VIEW mv = vbv;
+                     if (mesh_bound) { mv.BufferLocation = s_mc_buf->lpVtbl->GetGPUVirtualAddress(s_mc_buf); mv.SizeInBytes = s_mc_size; }
+                     s_d3d.cmd_list->lpVtbl->IASetVertexBuffers(s_d3d.cmd_list, 0, 1, &mv);
+-                    if (mesh_bound) {
+-                        D3D12_INDEX_BUFFER_VIEW mi = { mv.BufferLocation, s_mc_size, DXGI_FORMAT_R32_UINT };
+-                        s_d3d.cmd_list->lpVtbl->IASetIndexBuffer(s_d3d.cmd_list, &mi);
+-                        ib_bound = 1;
+-                    }
+                 }
+                 if (dr->indexed) {
+-                    if (!ib_bound) {
++                    if (dr->mesh) {
++                        if (ib_bound != 2) {
++                            D3D12_INDEX_BUFFER_VIEW mi = { s_mc_buf->lpVtbl->GetGPUVirtualAddress(s_mc_buf), s_mc_size, DXGI_FORMAT_R32_UINT };
++                            s_d3d.cmd_list->lpVtbl->IASetIndexBuffer(s_d3d.cmd_list, &mi);
++                            ib_bound = 2;
++                        }
++                    } else if (ib_bound != 1) {
+                         D3D12_INDEX_BUFFER_VIEW ibv;
+                         ibv.BufferLocation = s_d3d.vp_ib->lpVtbl->GetGPUVirtualAddress(s_d3d.vp_ib)
+                                            + (u64)s_d3d.vp_parity * VP_MAX_INDICES * 4;
+@@ -9754,7 +9724,10 @@ static void vtx_mask_update(void)
+     s_vplan.st = NULL;
+     if (!s_d3d.current_rsx_state) return;
+     if (!full && !s_vs_gpu) {
++        /* With the GPU decoding vertices it is that form of the program that is needed, and it knows what it reads. */
++        if (gpu_vtx_on()) s_vs_gpu = 1;
+         const int vi = vp_get_vs(s_d3d.current_rsx_state);
++        s_vs_gpu = 0;
+         if (vi >= 0 && s_d3d.vp_vs[vi].in_mask) s_vtx_mask = s_d3d.vp_vs[vi].in_mask | 1u;
+     }
+     if (s_vplan_mode) rsx_fetch_plan_prepare(&s_vplan, s_d3d.current_rsx_state, s_vtx_mask);
+@@ -10644,7 +10617,7 @@ static u32 upload_quad_strip_vp_indexed(const rsx_state* state, u32 first, u32 c
+     return o;
+ }
+ 
+-/* ---- GPU_VTX: record a draw whose VS fetches its own attributes ---------- */
++/* ---- GPU_VTX: record a draw whose VS fetches its own attributes (gvf_record, after the mesh cache) ---------- */
+ static ID3D12Resource* gf_make_upload(u64 size, u8** mapped)
+ {
+     D3D12_HEAP_PROPERTIES hp = {0}; hp.Type = D3D12_HEAP_TYPE_UPLOAD;
+@@ -10664,230 +10637,6 @@ static ID3D12Resource* gf_make_upload(u64 size, u8** mapped)
+  * stream into batches of <=256 vertices, and triangles/strips/fans continue
+  * across them. Leftover ids are carried to the next batch's record. */
+ static struct { u32 epoch, prim, n, np; u32 p[4]; u32 first_id, a, b; int valid; } s_gfs;
+-/* Page table generation the ring was last initialised for (see gf_page_in). */
+-static u32 s_gfpt_gen = 0xFFFFFFFFu;
+-#define GF_PT_BYTES  (8192u * 4u)   /* 2 locations x 4096 pages of 64 KB */
+-
+-/* Make the guest bytes [s,e) of location loc (1 = LOCAL, 0 = MAIN) readable
+- * through the page table: copy each 64 KB page on first touch this frame; if
+- * already copied, compare this draw's bytes and recopy the page when they
+- * changed (dynamic vertex rings are rewritten between draws). 0 = ring full. */
+-static int gf_page_in(int loc, u32 s, u32 e)
+-{
+-    extern uint8_t* vm_base;
+-    extern u32 cellGcmResolveLocated(int local, u32 offset);
+-    u8* raw = s_gf_raw_mapped + (u64)s_d3d.vp_parity * GF_RAW_SIZE;
+-    u32* pt = (u32*)raw;
+-    const u32 ptbase = (loc ? 0u : 1u) << 12;
+-    for (u32 pg = s >> 16; pg <= ((e - 1u) >> 16); pg++) {
+-        if (pg >= 4096u) return 1;   /* beyond 256 MB: leave unmapped (reads 0) */
+-        u32* ent = &pt[ptbase | pg];
+-        const u32 gpage = pg << 16;
+-        const u32 ea = cellGcmResolveLocated(loc, gpage);
+-        if (ea == 0xFFFFFFFFu) continue;
+-        if (*ent != 0xFFFFFFFFu) {
+-            const u32 cs = (s > gpage) ? s - gpage : 0u;
+-            const u32 ce = ((e - gpage) < 65536u) ? e - gpage : 65536u;
+-            if (memcmp(raw + *ent + cs, vm_base + ea + cs, ce - cs) == 0) continue;
+-        }
+-        const u32 at = (s_gf_raw_off + 255u) & ~255u;
+-        if ((u64)at + 65536u > GF_RAW_SIZE) return 0;
+-        memcpy(raw + at, vm_base + ea, 65536u);
+-        s_gf_raw_off = at + 65536u;
+-        *ent = at;
+-    }
+-    return 1;
+-}
+-
+-static int gf_record(u32 primitive, u32 first, u32 count, int indexed)
+-{
+-    extern uint8_t* vm_base;
+-    extern u32 cellGcmResolveLocated(int local, u32 offset);
+-    const rsx_state* st = s_d3d.current_rsx_state;
+-    if (!st || !vm_base || !s_d3d.vp_root_sig || st->vp_ucode_bytes < 16 || !s_d3d.vp_ib_mapped) return 0;
+-    if (primitive != RSX_PRIMITIVE_TRIANGLES && primitive != RSX_PRIMITIVE_QUADS &&
+-        primitive != RSX_PRIMITIVE_TRIANGLE_STRIP && primitive != RSX_PRIMITIVE_TRIANGLE_FAN &&
+-        primitive != RSX_PRIMITIVE_POLYGON && primitive != RSX_PRIMITIVE_QUAD_STRIP) return 0;
+-    if (s_d3d.draw_count >= MAX_DRAWS) return 0;
+-    if (!s_gf_raw) {
+-        s_gf_raw = gf_make_upload((u64)GF_RAW_SIZE * 2u, &s_gf_raw_mapped);
+-        s_gf_cb  = gf_make_upload((u64)GF_CB_STRIDE * MAX_DRAWS * 2u, &s_gf_cb_mapped);
+-        if (!s_gf_raw || !s_gf_cb) { fprintf(stderr, "[GPU_VTX] buffer creation failed; CPU path%c", 10); return 0; }
+-    }
+-    const u32 need = count * 3u + 8u;
+-    if (s_d3d.vp_ib_offset + need > VP_MAX_INDICES) return 0;
+-
+-    /* The GPU-fetch VS first: no record without one. */
+-    s_vs_gpu = 1;
+-    const int vs_idx = vp_get_vs(st);
+-    s_vs_gpu = 0;
+-    if (vs_idx < 0) return 0;
+-
+-    /* 1. vertex ids -> triangle list, straight into vp_ib. */
+-    const u32 epoch = st->begin_epoch;
+-    if (!s_gfs.valid || s_gfs.epoch != epoch || s_gfs.prim != primitive) {
+-        memset(&s_gfs, 0, sizeof s_gfs);
+-        s_gfs.valid = 1; s_gfs.epoch = epoch; s_gfs.prim = primitive;
+-    }
+-    const __typeof__(s_gfs) saved = s_gfs;
+-    u32* ib = (u32*)s_d3d.vp_ib_mapped + (u64)s_d3d.vp_parity * VP_MAX_INDICES + s_d3d.vp_ib_offset;
+-    u32 ni = 0, lo = 0xFFFFFFFFu, hi = 0;
+-#define GF_EMIT(x) do { u32 _v = (x); ib[ni++] = _v; if (_v < lo) lo = _v; if (_v > hi) hi = _v; } while (0)
+-    for (u32 k = 0; k < count; k++) {
+-        const u32 id = indexed ? read_guest_index(st, first + k) : first + k;
+-        switch (primitive) {
+-        case RSX_PRIMITIVE_TRIANGLES:
+-            s_gfs.p[s_gfs.np++] = id;
+-            if (s_gfs.np == 3) { GF_EMIT(s_gfs.p[0]); GF_EMIT(s_gfs.p[1]); GF_EMIT(s_gfs.p[2]); s_gfs.np = 0; }
+-            break;
+-        case RSX_PRIMITIVE_QUADS:
+-            s_gfs.p[s_gfs.np++] = id;
+-            if (s_gfs.np == 4) {
+-                GF_EMIT(s_gfs.p[0]); GF_EMIT(s_gfs.p[1]); GF_EMIT(s_gfs.p[2]);
+-                GF_EMIT(s_gfs.p[0]); GF_EMIT(s_gfs.p[2]); GF_EMIT(s_gfs.p[3]);
+-                s_gfs.np = 0; }
+-            break;
+-        case RSX_PRIMITIVE_TRIANGLE_STRIP:
+-            if (s_gfs.n >= 2) {
+-                if (((s_gfs.n - 2) & 1u) == 0) { GF_EMIT(s_gfs.a); GF_EMIT(s_gfs.b); GF_EMIT(id); }
+-                else                           { GF_EMIT(s_gfs.b); GF_EMIT(s_gfs.a); GF_EMIT(id); }
+-            }
+-            s_gfs.a = s_gfs.b; s_gfs.b = id; s_gfs.n++;
+-            break;
+-        case RSX_PRIMITIVE_QUAD_STRIP:
+-            /* quad k = v[2k], v[2k+1], v[2k+3], v[2k+2] */
+-            if (s_gfs.n >= 2) {
+-                if ((s_gfs.n & 1u) == 0) s_gfs.p[0] = id;          /* c = v[2k+2] */
+-                else { GF_EMIT(s_gfs.a); GF_EMIT(s_gfs.b); GF_EMIT(id);
+-                       GF_EMIT(s_gfs.a); GF_EMIT(id); GF_EMIT(s_gfs.p[0]);
+-                       s_gfs.a = s_gfs.p[0]; s_gfs.b = id; }
+-            } else if (s_gfs.n == 0) s_gfs.a = id; else s_gfs.b = id;
+-            s_gfs.n++;
+-            break;
+-        default:   /* TRIANGLE_FAN, POLYGON */
+-            if (s_gfs.n == 0) s_gfs.first_id = id;
+-            else if (s_gfs.n >= 2) { GF_EMIT(s_gfs.first_id); GF_EMIT(s_gfs.b); GF_EMIT(id); }
+-            s_gfs.b = id; s_gfs.n++;
+-            break;
+-        }
+-    }
+-#undef GF_EMIT
+-    if (ni == 0) return 1;   /* a partial primitive, carried to the next batch */
+-
+-    /* 2. raw bytes. The ring starts with the page table; (re)initialise it
+-     * when the ring was reset (new frame / mid-frame flush) or the parity changed. */
+-    u8* raw = s_gf_raw_mapped + (u64)s_d3d.vp_parity * GF_RAW_SIZE;
+-    { const u32 g = s_gf_rawgen * 2u + (u32)s_d3d.vp_parity;
+-      if (s_gfpt_gen != g || s_gf_raw_off < GF_PT_BYTES) {
+-          memset(raw, 0xFF, GF_PT_BYTES);
+-          s_gf_raw_off = GF_PT_BYTES;
+-          s_gfpt_gen = g;
+-      } }
+-    u32 base[16]; u32 desc_z[16]; u32 desc_y[16]; u32 desc_w[16];
+-    for (int k = 0; k < 16; k++) { base[k] = 0; desc_z[k] = 0xFFu; desc_y[k] = 0; desc_w[k] = 0; }
+-    if (st->inline_active) {
+-        if (!st->inline_buf || !st->inline_stride) { s_gfs = saved; return 0; }
+-        const u32 bytes = (hi + 1u) * st->inline_stride;
+-        const u32 at = (s_gf_raw_off + 15u) & ~15u;
+-        if ((u64)at + bytes + 16u > GF_RAW_SIZE) { s_gfs = saved; return 0; }
+-        memcpy(raw + at, st->inline_buf, bytes);
+-        s_gf_raw_off = at + bytes;
+-        for (int k = 0; k < 16; k++) {
+-            const rsx_vertex_attrib* a = &st->vertex_attribs[k];
+-            if (!a->size) continue;
+-            base[k] = 0x40000000u | (at + st->inline_attr_off[k]); desc_y[k] = st->inline_stride;
+-            desc_z[k] = (a->type & 0xFFu) | ((u32)a->size << 8);
+-        }
+-    } else {
+-        for (int k = 0; k < 16; k++) {
+-            const rsx_vertex_attrib* a = &st->vertex_attribs[k];
+-            if (!a->enabled || !a->stride || !a->size) continue;
+-            u32 mode = 0, elo = lo, ehi = hi;
+-            /* plain per-vertex: frequency 0, or 1 with division (rsx_vertex_formats.h) */
+-            const u32 _mod = (st->frequency_divider_op >> k) & 1u;
+-            if (!(a->frequency == 0 || (a->frequency == 1 && !_mod))) {
+-                const u32 f = a->frequency ? a->frequency : 1u;
+-                if (_mod) { mode = 2; elo = 0; ehi = (hi < f) ? hi : f - 1u; }
+-                else { mode = 1; elo = lo / f; ehi = hi / f; }
+-            }
+-            const int loc = (a->offset & 0x80000000u) ? 0 : 1;
+-            const u32 off0 = a->offset & 0x0FFFFFFFu;
+-            const u32 rs = off0 + elo * a->stride, re = off0 + ehi * a->stride + 16u;
+-            if (re - rs > (64u << 20)) { s_gfs = saved; return 0; }
+-            if (!gf_page_in(loc, rs, re)) { s_gfs = saved; return 0; }
+-            base[k] = (loc ? 0u : 0x80000000u) | off0;
+-            desc_y[k] = a->stride;
+-            desc_z[k] = (a->type & 0xFFu) | ((u32)a->size << 8) | (mode << 16);
+-            desc_w[k] = a->frequency;
+-        }
+-    }
+-
+-    /* 3a. same stream, same descriptors as the previous record: extend it. */
+-    const u32 ib_start = s_d3d.vp_ib_offset;
+-    if (s_d3d.draw_count > 0) {
+-        D3D12DrawRecord* pv = &s_d3d.draws[s_d3d.draw_count - 1];
+-        if (pv->gpufetch && pv->begin_epoch == epoch && pv->vs_idx == vs_idx &&
+-            pv->fp_addr == st->shader_program && pv->ib_first + pv->index_count == ib_start) {
+-            const u32* pfa = (const u32*)(s_gf_cb_mapped + ((u64)s_d3d.vp_parity * MAX_DRAWS + pv->cb_slot) * GF_CB_STRIDE);
+-            int same = 1;
+-            for (int k = 0; k < 16 && same; k++)
+-                same = pfa[k*4] == base[k] && pfa[k*4+1] == desc_y[k] && pfa[k*4+2] == desc_z[k] && pfa[k*4+3] == desc_w[k];
+-            if (same) {
+-                pv->index_count += ni;
+-                if (hi + 1u > pv->vertex_count) pv->vertex_count = hi + 1u;
+-                s_d3d.vp_ib_offset += ni;
+-                return 1;
+-            }
+-        }
+-    }
+-
+-    /* 3. fetch descriptors for this draw's slot. */
+-    const u32 slot = s_d3d.draw_count;
+-    u32* fa = (u32*)(s_gf_cb_mapped + ((u64)s_d3d.vp_parity * MAX_DRAWS + slot) * GF_CB_STRIDE);
+-    float* fd = (float*)(fa + 64);
+-    for (int k = 0; k < 16; k++) {
+-        fa[k * 4 + 0] = base[k]; fa[k * 4 + 1] = desc_y[k];
+-        fa[k * 4 + 2] = desc_z[k]; fa[k * 4 + 3] = desc_w[k];
+-        fd[k * 4 + 0] = st->vertex_data4f[k][0]; fd[k * 4 + 1] = st->vertex_data4f[k][1];
+-        fd[k * 4 + 2] = st->vertex_data4f[k][2]; fd[k * 4 + 3] = st->vertex_data4f[k][3];
+-    }
+-
+-    /* 4. the record: same state capture as the indexed VP path. */
+-    D3D12DrawRecord* dr = &s_d3d.draws[slot];
+-    dr->vb_byte_offset = 0;
+-    dr->vertex_count   = hi + 1u;
+-    dr->indexed        = 1;
+-    dr->gpufetch       = 1;
+-    dr->ib_first       = s_d3d.vp_ib_offset;
+-    dr->index_count    = ni;
+-    s_d3d.vp_ib_offset += ni;
+-    dr->topology       = RSX_TOPOLOGY_TRIANGLES;
+-    dr->textured       = s_d3d.tex_bound;
+-    dr->is_vp          = 1;
+-    dr->fp_addr = st->shader_program;
+-    dr->fp_ctrl = rec_fp_ctrl();
+-    dr->cull = rsx_cull_key(st); dr_set_zbias(&dr->zb_scale, &dr->zb_bias, st); dr->zs_key = rsx_zs_key(st); dr->stencil_ref = st->stencil_ref;
+-    dr->begin_epoch = st->begin_epoch;
+-    { const u32 _cm = st->color_mask;
+-      dr->cmask = ((_cm & 0x00010000) ? 1u : 0u) | ((_cm & 0x00000100) ? 2u : 0u)
+-                | ((_cm & 0x00000001) ? 4u : 0u) | ((_cm & 0x01000000) ? 8u : 0u); }
+-    dr->alpha_ctl = ((st->alpha_test_enable ? 1u : 0u) << 16) | ((st->alpha_func & 0xFFu) << 8) | (st->alpha_ref & 0xFFu);
+-    rec_textures(dr);
+-    dr->tex_slot = -1;
+-    dr->vs_idx = vs_idx;
+-    dr->is_clear = 0;
+-    dr->blend = st->blend_enable;
+-    dr->blend_key = rsx_blend_key(st, dr->blend);
+-    dr->rt_off = current_rt_off(&dr->rt_w, &dr->rt_h, dr->rt_mrt); rec_zeta(dr); rec_rt_pitch(dr);
+-    dr->rt_fmt = st->surface_format;
+-    dr->vp_x = st->viewport_x; dr->vp_y = st->viewport_y; dr->vp_w = st->viewport_w; dr->vp_h = st->viewport_h;
+-    dr->cb_slot = slot;
+-    vp_record_cb(slot, dr->vs_idx, dr);
+-    s_d3d.draw_count++;
+-    s_d3d.merge_prev_draw = 0;
+-    s_ix_run_valid = 0;
+-    return 1;
+-}
+ 
+ /* ---- Mesh cache ------------------------------------------------------------
+  * Most indexed meshes never change: in NCAA 14's stadium 1,229 of 1,241 a frame were the same bytes ten seconds
+@@ -10912,13 +10661,14 @@ typedef struct {
+     u32 used, skip_until, gen, seq;      /* seq: its place in s_mc_ring */
+     u8  state, changes;                  /* 0 empty, 1 seen, 2 in the buffer */
+     u8  watched, stable;                 /* its guest pages are read-only (vm_watch.h); reuses in a row */
++    u8  raw;                             /* GPU_VTX: kept as the guest's bytes; its attribute lines lie at vb, the bytes after them */
+     vm_watch_mark mark;
+ } MeshEnt;
+ static MeshEnt* s_mc;
+ static struct { u32 off, size, ent, gen, used; } *s_mc_ring; /* what lies in the buffer, oldest first; used: last batch that draws it */
+ #define MC_RING_N 65536u
+ static u32 s_mc_rh, s_mc_rn, s_mc_head, s_mc_gen, s_mc_batch = 1;
+-static struct { u64 vsrc, isrc; u32 vdst, idst, vbytes, ibytes, ent, gen; } s_mc_copy[MC_COPIES];
++static struct { u64 vsrc, isrc; u32 vdst, idst, vbytes, ibytes, ent, gen; int raw; } s_mc_copy[MC_COPIES];      /* raw: vsrc is in the GPU_VTX ring */
+ static u32 s_mc_ncopy; static u64 s_mc_bytes;
+ static ID3D12Resource* s_mc_buf; static u32 s_mc_size;
+ static int s_mc_mode = -1;               /* 0 off, 1 on, 2 check */
+@@ -11101,7 +10851,7 @@ static MeshEnt* mesh_find(const rsx_state* st, u32 first, u32 count, int indexed
+             else s_watch_n.late[0]++;           /* the next draw of it finds the change */
+         }
+     }
+-    if (s_mc_mode == 2 && mesh_conv_hash(st, first, count, indexed) != e->conv && s_mc_st.bad++ < 16)
++    if (s_mc_mode == 2 && !e->raw && mesh_conv_hash(st, first, count, indexed) != e->conv && s_mc_st.bad++ < 16)
+         fprintf(stderr, "[MESH] CHECK: a reused mesh differs (fp=0x%X first=%u count=%u)%c", st->shader_program, first, count, 10);
+     s_mc_st.hit++;
+     s_mc_ring[e->seq % MC_RING_N].used = s_mc_batch;
+@@ -11145,6 +10895,7 @@ static void mesh_keep(MeshEnt* e, const rsx_state* st, u32 first, u32 refs, int
+     s_mc_ring[q].off = at; s_mc_ring[q].size = size; s_mc_ring[q].ent = ent; s_mc_ring[q].gen = s_mc_gen; s_mc_ring[q].used = s_mc_batch;
+     s_mc_copy[s_mc_ncopy].vsrc = vsrc; s_mc_copy[s_mc_ncopy].vdst = e->vb; s_mc_copy[s_mc_ncopy].vbytes = vbytes;
+     s_mc_copy[s_mc_ncopy].isrc = isrc; s_mc_copy[s_mc_ncopy].idst = e->ib; s_mc_copy[s_mc_ncopy].ibytes = count * 4u;
++    s_mc_copy[s_mc_ncopy].raw = 0; e->raw = 0;
+     s_mc_copy[s_mc_ncopy].ent = ent; s_mc_copy[s_mc_ncopy++].gen = s_mc_gen;
+     s_mc_bytes += size; s_mc_st.copy++; s_mc_st.bytes += size;
+     if (s_mc_mode == 2) e->conv = mesh_conv_hash(st, first, refs, indexed);
+@@ -11157,13 +10908,18 @@ static void mesh_copies(void)
+     ID3D12GraphicsCommandList* cl = s_d3d.cmd_list;               /* the buffer is in COMMON: promoted by the copy */
+     for (u32 i = 0; i < s_mc_ncopy; i++) {
+         /* All of them, also a mesh that changed later in the batch: draws before the change use its copy. */
+-        cl->lpVtbl->CopyBufferRegion(cl, s_mc_buf, s_mc_copy[i].vdst, s_d3d.vp_vb, s_mc_copy[i].vsrc, s_mc_copy[i].vbytes);
+-        cl->lpVtbl->CopyBufferRegion(cl, s_mc_buf, s_mc_copy[i].idst, s_d3d.vp_ib, s_mc_copy[i].isrc, s_mc_copy[i].ibytes);
++        /* A mesh kept as the guest's bytes (GPU_VTX) comes in pieces: its attribute lines and each group of bytes from the
++         * ring, its indices from vp_ib. A piece has one of the two. */
++        if (s_mc_copy[i].vbytes)
++            cl->lpVtbl->CopyBufferRegion(cl, s_mc_buf, s_mc_copy[i].vdst, s_mc_copy[i].raw ? s_gf_raw : s_d3d.vp_vb, s_mc_copy[i].vsrc, s_mc_copy[i].vbytes);
++        if (s_mc_copy[i].ibytes)
++            cl->lpVtbl->CopyBufferRegion(cl, s_mc_buf, s_mc_copy[i].idst, s_d3d.vp_ib, s_mc_copy[i].isrc, s_mc_copy[i].ibytes);
+     }
+     D3D12_RESOURCE_BARRIER b = {0}; b.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+     b.Transition.pResource = s_mc_buf; b.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+     b.Transition.StateBefore = D3D12_RESOURCE_STATE_COPY_DEST;
+     b.Transition.StateAfter = D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER | D3D12_RESOURCE_STATE_INDEX_BUFFER;
++    if (gpu_vtx_on()) b.Transition.StateAfter |= D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;     /* the vertex shader reads kept bytes there */
+     cl->lpVtbl->ResourceBarrier(cl, 1, &b);
+     s_mc_ncopy = 0;
+ }
+@@ -11186,6 +10942,556 @@ static void mesh_batch_end(void)
+     }
+ }
+ 
++/* ---- GPU_VTX: vertices decoded by the GPU (on unless GPU_VTX=0; =check also compares) ---------------------------
++ * After the work of another port of this title (its patches 0123 and 0124). A draw no longer has its vertices converted
++ * here. The guest's bytes for the vertices it uses are copied as they are into this batch's half of a ring, and the form
++ * of its vertex shader that fetches its own vertices reads them there (rsx_gpu_fetch.h): one line per attribute
++ * says where element 0 lies, its stride and its type. Interleaved attributes share one copy. Indices go to vp_ib as guest
++ * vertex numbers.
++ *   MESH_RAW=0     meshes that do not change are kept converted, as before; only the other draws go this way
++ *   GVF_MERGE=0    a draw is never added to the record before it
++ *   GVF_STATS=1    counts in the log
++ *   GVF_RING_MB=n  the ring's size per half (96)
++ *   MESH_DUMP, MESH_PACK   kept meshes as files, see mp_mode
++ * A draw is converted here as before when its program has no such form or the form does not compile, when an array has
++ * a type the fetch plan does not know, with VTX_PLAN=0 or VTX_POS, for points and lines, and when the ring is full.
++ * Two rules for what comes after: a pass known by its shape asks DR_NVERTS, and a record without a pipeline is left out
++ * (render_frame), as the fallback pipeline reads converted vertices. */
++static u32 s_gvf_epoch; static int s_gvf_epoch_valid;
++static struct { unsigned long long draws, verts, bytes, declined, checked, bad, merged, kept, mesh, mesh_tris; } s_gvf_st;
++
++static int gvf_buffers(void)
++{
++    if (s_gf_raw) return 1;
++    if (s_gvf_broken) return 0;
++    const char* e = getenv("GVF_RING_MB");
++    u32 mb = e && *e ? (u32)atoi(e) : 96u;
++    mb = mb < 16u ? 16u : mb > 256u ? 256u : mb;
++    for (; mb >= 16u && !s_gf_raw; mb /= 2u) {
++        s_gf_raw_size = mb << 20;
++        s_gf_raw = gf_make_upload((u64)s_gf_raw_size * 2u, &s_gf_raw_mapped);
++    }
++    if (s_gf_raw) s_gf_cb = gf_make_upload((u64)GF_CB_STRIDE * MAX_DRAWS * 2u, &s_gf_cb_mapped);
++    if (!s_gf_raw || !s_gf_cb) {
++        if (s_gf_raw) { s_gf_raw->lpVtbl->Release(s_gf_raw); s_gf_raw = NULL; }
++        s_gvf_broken = 1;
++        fprintf(stderr, "[GPU_VTX] no memory for its buffers: the processor converts the vertices, as with GPU_VTX=0%c", 10);
++        return 0;
++    }
++    fprintf(stderr, "[GPU_VTX] vertices are decoded by the GPU%s, from a ring of 2 x %u MB (GPU_VTX=0: off)%c",
++            gpu_vtx_on() == 2 ? " (and checked here)" : "", s_gf_raw_size >> 20, 10);
++    return 1;
++}
++
++/* 2: this BEGIN's earlier batches went to the GPU path, so must this one. 0: they went the other way. 1: free. */
++static int gvf_may(const rsx_state* st)
++{
++    if (!gpu_vtx_on() || !st) return 0;
++    if (s_gvf_epoch_valid && st->begin_epoch == s_gvf_epoch) return 2;
++    if (s_d3d.draw_count && s_d3d.draw_count <= MAX_DRAWS) {
++        const D3D12DrawRecord* pv = &s_d3d.draws[s_d3d.draw_count - 1];
++        if (pv->is_vp && !pv->is_clear && !pv->gpufetch && pv->begin_epoch == st->begin_epoch) return 0;
++    }
++    return 1;
++}
++/* The program in the form that fetches its own vertices: its slot, or -1 when there is none or its shader does not
++ * compile. A worker compiles it (rsx_pipe_vs); until that is known the draws go ahead. */
++static int gvf_vs(const rsx_state* st)
++{
++    s_vs_gpu = 1;
++    const int vs_idx = vp_get_vs(st);
++    s_vs_gpu = 0;
++    if (vs_idx < 0) return -1;
++    VPVSEntry* const e = &s_d3d.vp_vs[vs_idx];
++    if (!e->gf_state && e->gf_asked != (u32)s_batch_no) {
++        e->gf_asked = (u32)s_batch_no;
++        e->gf_state = rsx_pipe_vs_state(e->hash);
++        if (e->gf_state < 0)
++            fprintf(stderr, "[GPU_VTX] vertex program %08X does not compile in the form that fetches its vertices: its draws are converted here%c", e->hash ^ GF_VS_XOR, 10);
++    }
++    return e->gf_state < 0 ? -1 : vs_idx;
++}
++/* GPU_VTX=check: the first, the last and the middle vertex of a draw, as the shader will decode them and as the converter here does. */
++static void gvf_check(const u8* raw, u32 (*fa)[4], float (*fd)[4], u32 lo, u32 hi, u32 dv)
++{
++    const u32 vv[3] = { lo, hi, lo + (hi - lo) / 2u };
++    for (int t = 0; t < 3; t++) {
++        if (t && (vv[t] == vv[0] || (t == 2 && vv[2] == vv[1]))) continue;
++        VPSlot ref[16]; memset(ref, 0, sizeof ref);
++        rsx_fetch_plan_vertex(&s_vplan, vv[t], (float (*)[4])ref);
++        for (u32 j = 0; j < s_vplan.count; j++) {
++            const u32 k = s_vplan.a[j].index; float o[4];
++            rsx_gvf_emul(raw, GF_RAW_SIZE, fa[k], fd[k], vv[t] + dv, o);
++            for (int c = 0; c < 4; c++) {
++                const float x = o[c], y = ref[k].v[c];
++                float df = x - y, m = y < 0.0f ? -y : y;
++                if (df < 0.0f) df = -df;
++                if (m < 1.0f) m = 1.0f;
++                s_gvf_st.checked++;
++                if (!(df <= m * 1e-5f) && memcmp(&x, &y, 4) && s_gvf_st.bad++ < 16u)
++                    fprintf(stderr, "[gvf-check] attr %u vertex %u part %d line %08X %u %06X %u: %g want %g%c", k, vv[t], c,
++                            fa[k][0], fa[k][1], fa[k][2], fa[k][3], (double)x, (double)y, 10);
++            }
++        }
++    }
++}
++static int gvf_copy_main(u8* dst, u32 off, u32 n)      /* main memory is mapped a megabyte at a time */
++{
++    extern uint8_t* vm_base;
++    while (n) {
++        const u32 ea = cellGcmResolveLocated(0, off & 0xFFF00000u);
++        if (ea == 0xFFFFFFFFu) return 0;
++        u32 run = 0x100000u - (off & 0xFFFFFu); if (run > n) run = n;
++        memcpy(dst, vm_base + ea + (off & 0xFFFFFu), run);
++        dst += run; off += run; n -= run;
++    }
++    return 1;
++}
++
++/* The last record made here, for the next draw to continue: where element 0 of its one array lies in the ring. */
++static struct { int valid; u32 gen, slot, stride, used; long long base; u32 rel[16]; u32 fa[16][4]; float fd[16][4]; } s_gvf_last;
++/* May b's triangles be drawn by a's record? Everything a pipeline, a target, a texture or a constant comes from. With
++ * pictures in between (RSX_FPS) and wherever RSX_ASPECT gives two draws different rules their constants are in slots of
++ * their own (vc_store), so they never are. */
++static int gvf_same_state(const D3D12DrawRecord* a, const D3D12DrawRecord* b)
++{
++    if (a->vs_idx != b->vs_idx || a->fp_addr != b->fp_addr || a->fp_ctrl != b->fp_ctrl || a->alpha_ctl != b->alpha_ctl ||
++        a->zb_scale != b->zb_scale || a->zb_bias != b->zb_bias || a->cull != b->cull || a->zs_key != b->zs_key ||
++        a->stencil_ref != b->stencil_ref || a->cmask != b->cmask || a->blend != b->blend || a->blend_key != b->blend_key ||
++        a->rt_off != b->rt_off || a->rt_w != b->rt_w || a->rt_h != b->rt_h || a->rt_fmt != b->rt_fmt ||
++        a->zeta_off != b->zeta_off || a->no_color != b->no_color || a->textured != b->textured ||
++        a->vp_x != b->vp_x || a->vp_y != b->vp_y || a->vp_w != b->vp_w || a->vp_h != b->vp_h ||
++        a->fp_snap != b->fp_snap || a->tex_mask != b->tex_mask || a->light != b->light ||
++        memcmp(a->rt_mrt, b->rt_mrt, sizeof a->rt_mrt) || memcmp(a->rt_pitch, b->rt_pitch, sizeof a->rt_pitch)) return 0;
++    if (vc_slot(a) != vc_slot(b)) return 0;
++    FOR_TEX(a, u) if (memcmp(&a->tex[u], &b->tex[u], sizeof a->tex[u])) return 0;
++    return 1;
++}
++
++/* MESH_DUMP=<dir>: each mesh kept as the guest's bytes is written there once, as <key>.cfm (the key is made of its bytes
++ * and layout, not of addresses, so it is the same in every run). MESH_PACK=<dir>: a file of that name there takes the
++ * mesh's place in video memory, with its own vertices (any number, any layout the fetch shader reads) and triangles.
++ * The file: MpHead, vbytes of vertex bytes, nidx u32 vertex numbers (triangles). fa[k][0] counts from the first vertex
++ * byte of the file; the other fields are those of the fetch shader's attribute lines. Written files are the title's
++ * models: not for publishing. Files are read on this thread at first use. */
++typedef struct { char magic[4]; u32 version; u64 key; u32 nverts, nidx, vbytes, lo; u32 fa[16][4]; float fd[16][4]; u32 used, fp, resv[2]; } MpHead;
++typedef char mp_head_is_560_bytes[sizeof(MpHead) == 560 ? 1 : -1];
++typedef struct { u64 key; u8* data; u32 size; u8 state; } MpEnt;            /* state 1 listed, 2 loaded, 3 unusable */
++static MpEnt* s_mp; static u32 s_mp_cap; static int s_mp_mode = -1; static char s_mp_dump[200], s_mp_pack[200];
++static u64* s_mp_seen; static const u32 s_mp_seen_cap = 1u << 16;
++static struct { unsigned long long dumped, swapped, tris_in, tris_out, failed; } s_mp_st;
++static int mp_mode(void)
++{
++    if (s_mp_mode >= 0) return s_mp_mode;
++    s_mp_mode = 0;
++    const char* d = getenv("MESH_DUMP"); const char* p = getenv("MESH_PACK");
++    if (d && *d && strlen(d) < sizeof s_mp_dump - 40u) {
++        strcpy(s_mp_dump, d); CreateDirectoryA(d, NULL);
++        s_mp_seen = (u64*)calloc(s_mp_seen_cap, 8);
++        if (s_mp_seen) s_mp_mode |= 1;
++        fprintf(stderr, "[MESHPACK] meshes are written to %s%c", d, 10);
++    }
++    if (p && *p && strlen(p) < sizeof s_mp_pack - 40u) {
++        strcpy(s_mp_pack, p);
++        char pat[260]; snprintf(pat, sizeof pat, "%s/*.cfm", p);
++        WIN32_FIND_DATAA fd; u32 n = 0;
++        HANDLE h = FindFirstFileA(pat, &fd);
++        if (h != INVALID_HANDLE_VALUE) { do n++; while (FindNextFileA(h, &fd)); FindClose(h); }
++        for (s_mp_cap = 64u; s_mp_cap < n * 2u + 2u; s_mp_cap *= 2u) {}
++        s_mp = (MpEnt*)calloc(s_mp_cap, sizeof *s_mp);
++        h = s_mp ? FindFirstFileA(pat, &fd) : INVALID_HANDLE_VALUE; n = 0;
++        if (h != INVALID_HANDLE_VALUE) {
++            do {
++                const u64 k = strtoull(fd.cFileName, NULL, 16);
++                if (k) {
++                    u32 i = (u32)(k >> 20) & (s_mp_cap - 1u);
++                    while (s_mp[i].state && s_mp[i].key != k) i = (i + 1u) & (s_mp_cap - 1u);
++                    if (!s_mp[i].state) n++;
++                    s_mp[i].key = k; s_mp[i].state = 1;
++                }
++            } while (FindNextFileA(h, &fd));
++            FindClose(h);
++        }
++        if (n) s_mp_mode |= 2;
++        fprintf(stderr, "[MESHPACK] %u replacement meshes in %s%c", n, p, 10);
++    }
++    return s_mp_mode;
++}
++/* The replacement for `key`, loaded on first use, or NULL. */
++static MpEnt* mp_find(u64 key)
++{
++    u32 i = (u32)(key >> 20) & (s_mp_cap - 1u);
++    while (s_mp[i].state && s_mp[i].key != key) i = (i + 1u) & (s_mp_cap - 1u);
++    MpEnt* m = &s_mp[i];
++    if (!m->state || m->state == 3) return NULL;
++    if (m->state == 2) return m;
++    m->state = 3;
++    char fn[260]; snprintf(fn, sizeof fn, "%s/%016llX.cfm", s_mp_pack, (unsigned long long)key);
++    FILE* f = fopen(fn, "rb");
++    if (f) {
++        fseek(f, 0, SEEK_END); const long sz = ftell(f); fseek(f, 0, SEEK_SET);
++        if (sz >= (long)sizeof(MpHead) && sz < (120l << 20) && (m->data = (u8*)malloc((size_t)sz + 64u)) != NULL) {
++            const MpHead* hd = (const MpHead*)m->data;
++            if (fread(m->data, 1, (size_t)sz, f) == (size_t)sz && !memcmp(hd->magic, "CFBM", 4) && hd->version == 1u &&
++                hd->nidx && hd->nidx % 3u == 0 && hd->nverts && !(hd->vbytes & 3u) &&
++                (u64)sizeof(MpHead) + hd->vbytes + (u64)hd->nidx * 4u == (u64)sz) { m->size = (u32)sz; m->state = 2; }
++            else { free(m->data); m->data = NULL; }
++        }
++        fclose(f);
++    }
++    if (m->state != 2) { s_mp_st.failed++; fprintf(stderr, "[MESHPACK] %s is not usable%c", fn, 10); return NULL; }
++    return m;
++}
++static u64 mp_key(const MeshEnt* e, u32 (*fa)[4], u32 used, const u32* rel, u32 nidx, u32 span)
++{
++    u64 w[40]; u32 n = 0;
++    w[n++] = e->vhash; w[n++] = e->ihash;
++    for (u32 m = used; m; m &= m - 1) {
++        const u32 k = (u32)__builtin_ctz(m);
++        w[n++] = (u64)k << 56 | (u64)fa[k][1] << 32 | fa[k][2]; w[n++] = (u64)fa[k][3] << 32 | rel[k];
++    }
++    w[n++] = (u64)nidx << 32 | span;
++    return rsx_bytes_hash((const u8*)w, (u64)n * 8u, 0x4346425232303236ull) | 1u;
++}
++static void mp_dump(const MpHead* hd, const u8* blob, const u32* idx)
++{
++    u32 i = (u32)(hd->key >> 20) & (s_mp_seen_cap - 1u), n = 0;
++    while (s_mp_seen[i] && s_mp_seen[i] != hd->key && ++n < 256u) i = (i + 1u) & (s_mp_seen_cap - 1u);
++    if (s_mp_seen[i] == hd->key || n >= 256u) return;
++    s_mp_seen[i] = hd->key;
++    char fn[260]; snprintf(fn, sizeof fn, "%s/%016llX.cfm", s_mp_dump, (unsigned long long)hd->key);
++    FILE* f = fopen(fn, "rb");
++    if (f) { fclose(f); return; }                                   /* from an earlier run */
++    f = fopen(fn, "wb");
++    if (!f) return;
++    fwrite(hd, sizeof *hd, 1, f); fwrite(blob, 1, hd->vbytes, f); fwrite(idx, 4, hd->nidx, f); fclose(f);
++    s_mp_st.dumped++;
++}
++/* `keep` takes the replacement: one copy from the ring (its lines, vertex bytes and triangles) into the mesh buffer.
++ * 1 done, 0 it can never fit (the game's own mesh is kept), -1 no room in this batch (nothing is kept; the next draw asks again). */
++static int mp_swap(MeshEnt* keep, MpEnt* m, u32 tris_game)
++{
++    const MpHead* h = (const MpHead*)m->data;
++    const u32 vb = (h->vbytes + 255u) & ~255u, ibz = (h->nidx * 4u + 255u) & ~255u, size = 768u + vb + ibz;
++    u8* raw = s_gf_raw_mapped + (u64)s_d3d.vp_parity * GF_RAW_SIZE;
++    const u32 src = (s_gf_raw_off + 255u) & ~255u;
++    if ((u64)768u + h->vbytes + (u64)h->nidx * 4u + 512u > MC_BATCH_BYTES || size > s_mc_size / 4u || (u64)size + 16u > GF_RAW_SIZE) {
++        m->state = 3; s_mp_st.failed++;
++        fprintf(stderr, "[MESHPACK] %016llX is too large (%u MB)%c", (unsigned long long)m->key, size >> 20, 10);
++        return 0;
++    }
++    if (s_mc_ncopy + 1u > MC_COPIES || s_mc_bytes + size > MC_BATCH_BYTES || (u64)src + size + 16u > GF_RAW_SIZE) return -1;
++    const u32 at = mesh_place(size);
++    if (at == 0xFFFFFFFFu) return -1;
++    u32 rfa[16][4]; memcpy(rfa, h->fa, sizeof rfa);
++    for (int k = 0; k < 16; k++) rfa[k][0] += at + 768u;
++    const u32 lim[4] = { s_mc_size - 24u, 0, 0, 0 };
++    memcpy(raw + src, rfa, 256); memcpy(raw + src + 256u, h->fd, 256); memcpy(raw + src + 512u, lim, 16);
++    memcpy(raw + src + 768u, m->data + sizeof(MpHead), h->vbytes);
++    memcpy(raw + src + 768u + vb, m->data + sizeof(MpHead) + h->vbytes, (size_t)h->nidx * 4u);
++    s_gf_raw_off = src + size;
++    if (!++s_mc_gen) s_mc_gen = 1;
++    keep->vb = at; keep->ib = at + 768u + vb; keep->nverts = h->nverts; keep->nidx = h->nidx; keep->gen = s_mc_gen; keep->state = 2;
++    keep->raw = 1; keep->seq = s_mc_rh + s_mc_rn;
++    const u32 ent = (u32)(keep - s_mc), rq = (s_mc_rh + s_mc_rn++) % MC_RING_N;
++    s_mc_ring[rq].off = at; s_mc_ring[rq].size = size; s_mc_ring[rq].ent = ent; s_mc_ring[rq].gen = s_mc_gen; s_mc_ring[rq].used = s_mc_batch;
++    s_mc_copy[s_mc_ncopy].vsrc = (u64)s_d3d.vp_parity * GF_RAW_SIZE + src; s_mc_copy[s_mc_ncopy].vdst = at;
++    s_mc_copy[s_mc_ncopy].vbytes = size; s_mc_copy[s_mc_ncopy].isrc = 0; s_mc_copy[s_mc_ncopy].idst = 0;
++    s_mc_copy[s_mc_ncopy].ibytes = 0; s_mc_copy[s_mc_ncopy].raw = 1;
++    s_mc_copy[s_mc_ncopy].ent = ent; s_mc_copy[s_mc_ncopy++].gen = s_mc_gen;
++    s_mc_bytes += size; s_mc_st.copy++; s_mc_st.bytes += size;
++    s_mp_st.swapped++; s_mp_st.tris_in += tris_game; s_mp_st.tris_out += h->nidx / 3u;
++    return 1;
++}
++
++/* MESH_RAW=0 off: a mesh that does not change is kept in video memory as the guest's own bytes and decoded there by
++ * the GPU as well; nothing converts it here, not even once. Whether it has changed is asked as before (mesh_find: its
++ * hashes, or the write watch on its pages): a mesh whose bytes were written is not a hit, in either form. */
++static int mesh_raw_on(void)
++{
++    static int on = -1; if (on < 0) { const char* e = getenv("MESH_RAW"); on = gpu_vtx_on() && !(e && *e == '0'); }
++    return on;
++}
++/* What a record made here has in common with one of the indexed path: the state of the draw. */
++static void gvf_state(D3D12DrawRecord* dr, const rsx_state* st, int vs_idx, u32 slot)
++{
++    dr->vb_byte_offset = 0;
++    dr->indexed        = 1;
++    dr->gpufetch       = 1;
++    dr->topology       = RSX_TOPOLOGY_TRIANGLES;
++    dr->textured       = s_d3d.tex_bound;
++    dr->is_vp          = 1;
++    dr->fp_addr = st->shader_program;
++    dr->fp_ctrl = rec_fp_ctrl();
++    dr->cull = rsx_cull_key(st); dr_set_zbias(&dr->zb_scale, &dr->zb_bias, st); dr->zs_key = rsx_zs_key(st); dr->stencil_ref = st->stencil_ref;
++    dr->begin_epoch = st->begin_epoch;
++    { const u32 _cm = st->color_mask;
++      dr->cmask = ((_cm & 0x00010000) ? 1u : 0u) | ((_cm & 0x00000100) ? 2u : 0u)
++                | ((_cm & 0x00000001) ? 4u : 0u) | ((_cm & 0x01000000) ? 8u : 0u); }
++    dr->alpha_ctl = ((st->alpha_test_enable ? 1u : 0u) << 16) | ((st->alpha_func & 0xFFu) << 8) | (st->alpha_ref & 0xFFu);
++    rec_textures(dr);
++    dr->tex_slot = -1;
++    dr->vs_idx = vs_idx;
++    dr->is_clear = 0;
++    dr->blend = st->blend_enable;
++    dr->blend_key = rsx_blend_key(st, dr->blend);
++    dr->rt_off = current_rt_off(&dr->rt_w, &dr->rt_h, dr->rt_mrt); rec_zeta(dr); rec_rt_pitch(dr);
++    dr->rt_fmt = st->surface_format;
++    dr->vp_x = st->viewport_x; dr->vp_y = st->viewport_y; dr->vp_w = st->viewport_w; dr->vp_h = st->viewport_h;
++    dr->cb_slot = slot;
++    dr->mesh = 0; dr->gf_desc1 = 0;
++    vp_record_cb(slot, vs_idx, dr);
++}
++/* `keep`: the mesh cache's entry for this draw, to be kept from the ring's copy. 0: not recorded, draw it the other way. */
++static int gvf_record(u32 primitive, u32 first, u32 count, int indexed, MeshEnt* keep)
++{
++    extern uint8_t* vm_base;
++    const rsx_state* st = s_d3d.current_rsx_state;
++    if (!st || !vm_base || !s_d3d.vp_root_sig || st->vp_ucode_bytes < 16 || !s_d3d.vp_ib_mapped || !st->shader_program) return 0;
++    if (s_vplan.st != st || s_vtx_pos_on || !count) return 0;
++    if (primitive != RSX_PRIMITIVE_TRIANGLES && primitive != RSX_PRIMITIVE_QUADS &&
++        primitive != RSX_PRIMITIVE_TRIANGLE_STRIP && primitive != RSX_PRIMITIVE_TRIANGLE_FAN &&
++        primitive != RSX_PRIMITIVE_POLYGON && primitive != RSX_PRIMITIVE_QUAD_STRIP) return 0;
++    if (s_d3d.draw_count >= MAX_DRAWS) return 0;
++    if (!gvf_buffers()) return 0;
++    if (s_d3d.vp_ib_offset + count * 3u + 8u > VP_MAX_INDICES) return 0;
++    for (u32 j = 0; j < s_vplan.count; j++) if (s_vplan.a[j].kind == RSX_FETCH_KIND_SLOW) { s_gvf_st.declined++; return 0; }
++
++    /* The shader first: no record without one. */
++    const int vs_idx = gvf_vs(st);
++    if (vs_idx < 0) return 0;
++
++    /* 1. vertex ids -> triangle list, straight into vp_ib. */
++    const u32 epoch = st->begin_epoch;
++    if (!s_gfs.valid || s_gfs.epoch != epoch || s_gfs.prim != primitive) {
++        memset(&s_gfs, 0, sizeof s_gfs);
++        s_gfs.valid = 1; s_gfs.epoch = epoch; s_gfs.prim = primitive;
++    }
++    const __typeof__(s_gfs) saved = s_gfs;
++    u32* const ibw = (u32*)s_d3d.vp_ib_mapped + (u64)s_d3d.vp_parity * VP_MAX_INDICES + s_d3d.vp_ib_offset;
++    u32 ibt[776]; u32* const ib = count <= 256u ? ibt : ibw;   /* a small draw is held back: the record before may take it */
++    u32 ni = 0, lo = 0xFFFFFFFFu, hi = 0;
++#define GF_EMIT(x) do { u32 _v = (x); ib[ni++] = _v; if (_v < lo) lo = _v; if (_v > hi) hi = _v; } while (0)
++    for (u32 k = 0; k < count; k++) {
++        const u32 id = indexed ? read_guest_index(st, first + k) : first + k;
++        switch (primitive) {
++        case RSX_PRIMITIVE_TRIANGLES:
++            s_gfs.p[s_gfs.np++] = id;
++            if (s_gfs.np == 3) { GF_EMIT(s_gfs.p[0]); GF_EMIT(s_gfs.p[1]); GF_EMIT(s_gfs.p[2]); s_gfs.np = 0; }
++            break;
++        case RSX_PRIMITIVE_QUADS:
++            s_gfs.p[s_gfs.np++] = id;
++            if (s_gfs.np == 4) {
++                GF_EMIT(s_gfs.p[0]); GF_EMIT(s_gfs.p[1]); GF_EMIT(s_gfs.p[2]);
++                GF_EMIT(s_gfs.p[0]); GF_EMIT(s_gfs.p[2]); GF_EMIT(s_gfs.p[3]);
++                s_gfs.np = 0; }
++            break;
++        case RSX_PRIMITIVE_TRIANGLE_STRIP:
++            if (s_gfs.n >= 2) {
++                if (((s_gfs.n - 2) & 1u) == 0) { GF_EMIT(s_gfs.a); GF_EMIT(s_gfs.b); GF_EMIT(id); }
++                else                           { GF_EMIT(s_gfs.b); GF_EMIT(s_gfs.a); GF_EMIT(id); }
++            }
++            s_gfs.a = s_gfs.b; s_gfs.b = id; s_gfs.n++;
++            break;
++        case RSX_PRIMITIVE_QUAD_STRIP:
++            /* quad k = v[2k], v[2k+1], v[2k+3], v[2k+2] */
++            if (s_gfs.n >= 2) {
++                if ((s_gfs.n & 1u) == 0) s_gfs.p[0] = id;          /* c = v[2k+2] */
++                else { GF_EMIT(s_gfs.a); GF_EMIT(s_gfs.b); GF_EMIT(id);
++                       GF_EMIT(s_gfs.a); GF_EMIT(id); GF_EMIT(s_gfs.p[0]);
++                       s_gfs.a = s_gfs.p[0]; s_gfs.b = id; }
++            } else if (s_gfs.n == 0) s_gfs.a = id; else s_gfs.b = id;
++            s_gfs.n++;
++            break;
++        default:   /* TRIANGLE_FAN, POLYGON */
++            if (s_gfs.n == 0) s_gfs.first_id = id;
++            else if (s_gfs.n >= 2) { GF_EMIT(s_gfs.first_id); GF_EMIT(s_gfs.b); GF_EMIT(id); }
++            s_gfs.b = id; s_gfs.n++;
++            break;
++        }
++    }
++#undef GF_EMIT
++    if (ni == 0) { s_gvf_epoch = epoch; s_gvf_epoch_valid = 1; return 1; }   /* a partial primitive, carried on */
++    if (hi - lo > (1u << 20)) { s_gfs = saved; s_gvf_st.declined++; return 0; }
++
++    /* 2. the bytes behind vertices lo..hi, one copy for each group of interleaved attributes (rsx_gpu_fetch.h). */
++    rsx_gvf_lines L;
++    if (!rsx_gvf_plan(&L, &s_vplan, st)) { s_gfs = saved; s_gvf_st.declined++; return 0; }
++    rsx_gvf_group* const g = L.g; const int ng = L.ng; const u32 used = L.used;
++    u32 (* const fa)[4] = L.fa; float (* const fd)[4] = L.fd; const u8* const ag = L.ag; const u32* const ab = L.ab;
++    u8* raw = s_gf_raw_mapped + (u64)s_d3d.vp_parity * GF_RAW_SIZE;
++    const u32 raw_off0 = s_gf_raw_off;
++    const u32 slot = s_d3d.draw_count;
++    static int merge_on = -1; if (merge_on < 0) { const char* e = getenv("GVF_MERGE"); merge_on = !(e && *e == '0'); }
++    int cand = 0; long long mD = 0;
++    if (merge_on && !keep && ib == ibt && ng == 1 && !g[0].div && !g[0].mod && slot && s_gvf_last.valid && s_gvf_last.slot == slot - 1u &&
++        s_gvf_last.gen == s_gf_rawgen * 2u + (u32)s_d3d.vp_parity && s_gvf_last.stride == g[0].stride && s_gvf_last.used == used &&
++        !memcmp(s_gvf_last.fd, fd, sizeof L.fd)) {
++        cand = 1;
++        for (u32 m = used; m && cand; m &= m - 1) {
++            const u32 k = (u32)__builtin_ctz(m);
++            cand = s_gvf_last.rel[k] == ab[k] - g[0].minb && s_gvf_last.fa[k][1] == fa[k][1] && s_gvf_last.fa[k][2] == fa[k][2] &&
++                   s_gvf_last.fa[k][3] == fa[k][3];
++        }
++    }
++    for (int q = 0; q < ng; q++) {
++        u32 more; const u32 ef = rsx_gvf_span(&g[q], lo, hi, &more);
++        const u64 bytes = (u64)more * g[q].stride + (g[q].maxe - g[q].minb);
++        const u32 src0 = g[q].minb + ef * g[q].stride;
++        u32 at = ((s_gf_raw_off + 3u) & ~3u) + (src0 & 3u);
++        if (cand) {          /* where the array of the record before would have this element */
++            at = rsx_gvf_continue(s_gvf_last.base, s_gf_raw_off, g[q].stride, ef, &mD);
++            if ((long long)lo + mD < 0 || (long long)hi + mD > 0x3FFFFFFF) cand = 0;
++        }
++        int ok = bytes <= (32u << 20) && (u64)at + bytes + 16u <= GF_RAW_SIZE;
++        if (ok) {
++            if (g[q].space == 2u) memcpy(raw + at, st->inline_buf + src0, (size_t)bytes);
++            else if (g[q].space == 0u) memcpy(raw + at, vm_base + src0, (size_t)bytes);
++            else ok = gvf_copy_main(raw + at, src0, (u32)bytes);
++        }
++        if (!ok) { s_gf_raw_off = raw_off0; s_gfs = saved; s_gvf_st.declined++; return 0; }
++        s_gf_raw_off = at + (u32)bytes;
++        g[q].at = at; g[q].ef = ef;
++        g[q].bytes = (u32)bytes;
++        s_gvf_st.bytes += bytes;
++    }
++    rsx_gvf_place(&L, NULL, fa);
++
++    /* 3. the attribute lines for this draw's slot. */
++    { u8* cb = s_gf_cb_mapped + ((u64)s_d3d.vp_parity * MAX_DRAWS + slot) * GF_CB_STRIDE;
++      const u32 lim[4] = { GF_RAW_SIZE - 24u, 0, 0, 0 };
++      memcpy(cb, fa, 256); memcpy(cb + 256, fd, 256); memcpy(cb + 512, lim, 16); }
++
++    /* 4. the record. */
++    D3D12DrawRecord* dr = &s_d3d.draws[slot];
++    dr->vertex_count   = hi + 1u;
++    dr->ib_first       = s_d3d.vp_ib_offset;
++    dr->index_count    = ni;
++    s_d3d.vp_ib_offset += ni;
++    gvf_state(dr, st, vs_idx, slot);
++    /* Fewer draws (GVF_MERGE=0 off): the state of the record before, and vertices that continue its array: its draw takes
++     * these triangles as well, with their vertex numbers moved by mD. */
++    int merged = 0;
++    if (cand) {
++        D3D12DrawRecord* pv = &s_d3d.draws[slot - 1u];
++        if (pv->ib_first + pv->index_count == dr->ib_first && gvf_same_state(pv, dr)) {
++            pv->index_count += ni;
++            if (hi + (u32)mD + 1u > pv->vertex_count) pv->vertex_count = hi + (u32)mD + 1u;
++            merged = 1; s_gvf_st.merged++;
++        }
++    }
++    if (!merged) s_d3d.draw_count++;
++    if (ib == ibt) { const u32 add = merged ? (u32)mD : 0u; for (u32 i = 0; i < ni; i++) ibw[i] = ibt[i] + add; }
++    s_d3d.merge_prev_draw = 0;
++    s_ix_run_valid = 0;
++    s_gvf_epoch = epoch; s_gvf_epoch_valid = 1;
++    s_gvf_st.draws++; s_gvf_st.verts += hi - lo + 1u;
++    if (gpu_vtx_on() == 2) gvf_check(raw, merged ? s_gvf_last.fa : fa, fd, lo, hi, merged ? (u32)mD : 0u);
++    const int whole = keep && !merged && saved.np == 0 && s_gfs.np == 0 && (primitive == RSX_PRIMITIVE_TRIANGLES || primitive == RSX_PRIMITIVE_QUADS);
++    int swapped = 0;
++    if (whole && mp_mode()) {              /* model files */
++        u32 rel[16];
++        for (u32 m = used; m; m &= m - 1) { const u32 k = (u32)__builtin_ctz(m); rel[k] = ab[k] - g[ag[k]].minb; }
++        const u64 mkey = mp_key(keep, fa, used, rel, ni, hi - lo);
++        if (s_mp_mode & 2) { MpEnt* rp = mp_find(mkey); if (rp) swapped = mp_swap(keep, rp, ni / 3u); }
++        if ((s_mp_mode & 1) && !swapped) {
++            u32 vbytes = 0, goff = 0, grel[16];
++            for (int q = 0; q < ng; q++) vbytes += (g[q].bytes + 31u) & ~3u;
++            u8* blob = (u8*)calloc(1, vbytes + 16u);
++            if (blob) {
++                MpHead hd; memset(&hd, 0, sizeof hd);
++                memcpy(hd.magic, "CFBM", 4); hd.version = 1; hd.key = mkey; hd.nverts = hi + 1u; hd.nidx = ni; hd.vbytes = vbytes; hd.lo = lo;
++                for (int q = 0; q < ng; q++) {
++                    grel[q] = goff + (g[q].at & 3u);
++                    memcpy(blob + grel[q], raw + g[q].at, g[q].bytes);
++                    goff += (g[q].bytes + 31u) & ~3u;
++                }
++                memcpy(hd.fa, fa, sizeof L.fa); memcpy(hd.fd, fd, sizeof L.fd); hd.used = used; hd.fp = st->shader_program;
++                rsx_gvf_place(&L, grel, hd.fa);
++                mp_dump(&hd, blob, ib == ibt ? ibt : ibw);
++                free(blob);
++            }
++        }
++    }
++    if (whole && !swapped) {               /* keep it: its lines and bytes from the ring, its indices from vp_ib */
++        u32 total = 0;
++        for (int q = 0; q < ng; q++) total += (g[q].bytes + 31u) & ~3u;         /* the shader reads whole words past an element */
++        total = 768u + ((total + 255u) & ~255u);                              /* first the attribute lines */
++        const u32 size = total + ((ni * 4u + 255u) & ~255u);
++        const u32 dsrc = (s_gf_raw_off + 3u) & ~3u;
++        u32 at = 0xFFFFFFFFu;
++        if (s_mc_ncopy + (u32)ng + 2u <= MC_COPIES && s_mc_bytes + size <= MC_BATCH_BYTES && (u64)dsrc + 768u + 16u <= GF_RAW_SIZE)
++            at = mesh_place(size);
++        if (at == 0xFFFFFFFFu) s_mc_st.full++;
++        else {
++            if (!++s_mc_gen) s_mc_gen = 1;
++            keep->vb = at; keep->ib = at + total; keep->nverts = hi + 1u; keep->nidx = ni; keep->gen = s_mc_gen; keep->state = 2;
++            keep->raw = 1; keep->seq = s_mc_rh + s_mc_rn;
++            const u32 ent = (u32)(keep - s_mc), rq = (s_mc_rh + s_mc_rn++) % MC_RING_N;
++            s_mc_ring[rq].off = at; s_mc_ring[rq].size = size; s_mc_ring[rq].ent = ent; s_mc_ring[rq].gen = s_mc_gen; s_mc_ring[rq].used = s_mc_batch;
++            u32 rfa[16][4]; memcpy(rfa, fa, sizeof L.fa);
++            u32 goff = at + 768u, gdst[16];
++            for (int q = 0; q < ng; q++) {
++                gdst[q] = goff + (g[q].at & 3u);
++                s_mc_copy[s_mc_ncopy].vsrc = (u64)s_d3d.vp_parity * GF_RAW_SIZE + g[q].at; s_mc_copy[s_mc_ncopy].vdst = gdst[q];
++                s_mc_copy[s_mc_ncopy].vbytes = g[q].bytes; s_mc_copy[s_mc_ncopy].isrc = 0; s_mc_copy[s_mc_ncopy].idst = 0;
++                s_mc_copy[s_mc_ncopy].ibytes = 0; s_mc_copy[s_mc_ncopy].raw = 1;
++                s_mc_copy[s_mc_ncopy].ent = ent; s_mc_copy[s_mc_ncopy++].gen = s_mc_gen;
++                goff += (g[q].bytes + 31u) & ~3u;
++            }
++            rsx_gvf_place(&L, gdst, rfa);
++            { const u32 lim[4] = { s_mc_size - 24u, 0, 0, 0 };       /* staged in the ring, copied with the rest */
++              memcpy(raw + dsrc, rfa, 256); memcpy(raw + dsrc + 256u, fd, 256); memcpy(raw + dsrc + 512u, lim, 16);
++              s_gf_raw_off = dsrc + 768u; }
++            s_mc_copy[s_mc_ncopy].vsrc = (u64)s_d3d.vp_parity * GF_RAW_SIZE + dsrc; s_mc_copy[s_mc_ncopy].vdst = at;
++            s_mc_copy[s_mc_ncopy].vbytes = 528u; s_mc_copy[s_mc_ncopy].isrc = 0; s_mc_copy[s_mc_ncopy].idst = 0;
++            s_mc_copy[s_mc_ncopy].ibytes = 0; s_mc_copy[s_mc_ncopy].raw = 1;
++            s_mc_copy[s_mc_ncopy].ent = ent; s_mc_copy[s_mc_ncopy++].gen = s_mc_gen;
++            s_mc_copy[s_mc_ncopy].vsrc = 0; s_mc_copy[s_mc_ncopy].vdst = 0; s_mc_copy[s_mc_ncopy].vbytes = 0; s_mc_copy[s_mc_ncopy].raw = 1;
++            s_mc_copy[s_mc_ncopy].isrc = ((u64)s_d3d.vp_parity * VP_MAX_INDICES + dr->ib_first) * 4u; s_mc_copy[s_mc_ncopy].idst = keep->ib;
++            s_mc_copy[s_mc_ncopy].ibytes = ni * 4u; s_mc_copy[s_mc_ncopy].ent = ent; s_mc_copy[s_mc_ncopy++].gen = s_mc_gen;
++            s_mc_bytes += size; s_mc_st.copy++; s_mc_st.bytes += size; s_gvf_st.kept++;
++        }
++    }
++    if (!merged) {
++        s_gvf_last.valid = ng == 1 && !g[0].div && !g[0].mod;
++        if (s_gvf_last.valid) {
++            s_gvf_last.gen = s_gf_rawgen * 2u + (u32)s_d3d.vp_parity; s_gvf_last.slot = slot; s_gvf_last.stride = g[0].stride;
++            s_gvf_last.used = used; s_gvf_last.base = (long long)g[0].at - (long long)g[0].ef * g[0].stride;
++            for (u32 m = used; m; m &= m - 1) { const u32 k = (u32)__builtin_ctz(m); s_gvf_last.rel[k] = ab[k] - g[0].minb; }
++            memcpy(s_gvf_last.fa, fa, sizeof L.fa); memcpy(s_gvf_last.fd, fd, sizeof L.fd);
++        }
++    }
++    { static int stats = -1; if (stats < 0) stats = getenv("GVF_STATS") || gpu_vtx_on() == 2;
++      if (stats && !(s_gvf_st.draws & 0xFFFFu))
++          fprintf(stderr, "[gvf] %llu draws from the ring, %llu joined to the one before, %llu vertices, %llu KB copied, %llu declined | %llu meshes kept raw, %llu draws of them | checked %llu values, %llu differ%c",
++                  s_gvf_st.draws, s_gvf_st.merged, s_gvf_st.verts, s_gvf_st.bytes >> 10, s_gvf_st.declined, s_gvf_st.kept, s_gvf_st.mesh, s_gvf_st.checked, s_gvf_st.bad, 10);
++      if (stats && s_mp_mode > 0 && !(s_gvf_st.draws & 0xFFFFu))
++          fprintf(stderr, "[MESHPACK] %llu meshes written, %llu replaced (%llu triangles became %llu), %llu files unusable | %llu triangles in %llu draws of kept meshes%c",
++                  s_mp_st.dumped, s_mp_st.swapped, s_mp_st.tris_in, s_mp_st.tris_out, s_mp_st.failed, s_gvf_st.mesh_tris, s_gvf_st.mesh, 10); }
++    return 1;
++}
++
++/* A draw of a mesh kept as the guest's bytes: its attribute lines and its indices are in the mesh buffer. 0: draw it the other way. */
++static int gvf_mesh_draw(const rsx_state* st, MeshEnt* me)
++{
++    if (!st || s_d3d.draw_count >= MAX_DRAWS || !s_gf_cb || !me->nidx || !st->shader_program) return 0;
++    const int vs_idx = gvf_vs(st);
++    if (vs_idx < 0) return 0;
++    const u32 slot = s_d3d.draw_count;
++    D3D12DrawRecord* dr = &s_d3d.draws[slot];
++    dr->vertex_count = me->nverts;
++    dr->index_count  = me->nidx;
++    gvf_state(dr, st, vs_idx, slot);
++    dr->ib_first = me->ib / 4u; dr->mesh = 1; dr->gf_desc1 = me->vb + 1u;
++    s_d3d.draw_count++;
++    s_d3d.merge_prev_draw = 0;
++    s_ix_run_valid = 0;
++    s_gvf_epoch = st->begin_epoch; s_gvf_epoch_valid = 1; s_gvf_last.valid = 0;
++    s_gvf_st.mesh++; s_gvf_st.mesh_tris += me->nidx / 3u;
++    return 1;
++}
++
+ static void d3d12_draw_arrays_impl(void* ud, u32 primitive, u32 first, u32 count)
+ {
+     /* RSX_LIVE_FEED_DBG=1: pair with the [feed] method counts so "the FIFO
+@@ -11208,7 +11514,10 @@ static void d3d12_draw_arrays_impl(void* ud, u32 primitive, u32 first, u32 count
+     if (!s_d3d.pipeline_ready || !s_d3d.vb_mapped) return;
+     if (count == 0 || count > MAX_VERTICES) return;
+     if (s_wide.on) { s_wd_req.prim = primitive; s_wd_req.first = first; s_wd_req.count = count; s_wd_req.indexed = 0; }       /* for wide_2d */
+-    if (gpu_vtx_on() && gf_record(primitive, first, count, 0)) return;
++    /* GPU_VTX. Long runs of quads first ask the mesh cache below, like indexed triangles. */
++    const int gvf_m = gvf_may(s_d3d.current_rsx_state);
++    if (gvf_m == 2 || (gvf_m == 1 && !(primitive == RSX_PRIMITIVE_QUADS && count >= 64u && s_d3d.vp_ib_mapped && ix_on())))
++        if (gvf_record(primitive, first, count, 0, NULL)) return;
+     vs_arrays(s_d3d.current_rsx_state, primitive, count);
+ 
+     /* QUADS (prim 8) have no D3D12 topology; expand to a triangle list.
+@@ -11229,6 +11538,11 @@ static void d3d12_draw_arrays_impl(void* ud, u32 primitive, u32 first, u32 count
+             u32 emitted = 0;
+             if (count >= 64u && s_d3d.vp_ib_mapped && ix_on()) {      /* text and single quads stay lists */
+                 mesh = mesh_find(s_d3d.current_rsx_state, first, count & ~3u, 0, &mesh_hit);
++                if (mesh_hit && mesh->raw) {                   /* kept as the guest's bytes: only the GPU can read that */
++                    if (gvf_m == 1 && gvf_mesh_draw(s_d3d.current_rsx_state, mesh)) return;
++                    mesh = NULL; mesh_hit = 0;                 /* converted here, this once */
++                } else if (gvf_m == 1 && (!mesh || (!mesh_hit && mesh_raw_on())) &&
++                           gvf_record(primitive, first, mesh ? count & ~3u : count, 0, mesh)) return;
+                 emitted = mesh_hit ? mesh->nidx : upload_quads_vp_ix(s_d3d.current_rsx_state, first, count & ~3u);
+                 quad_ix = emitted != 0;
+             }
+@@ -11455,7 +11769,8 @@ static void d3d12_draw_indexed_impl(void* ud, u32 primitive, u32 first, u32 coun
+     if (!s_d3d.pipeline_ready) return;
+     if (count == 0 || count > MAX_VERTICES) return;
+     if (s_wide.on) { s_wd_req.prim = primitive; s_wd_req.first = first; s_wd_req.count = count; s_wd_req.indexed = 1; }       /* for wide_2d */
+-    if (gpu_vtx_on() && gf_record(primitive, first, count, 1)) return;
++    const int gvf_m = gvf_may(s_d3d.current_rsx_state);       /* GPU_VTX */
++    if (gvf_m == 2 && gvf_record(primitive, first, count, 1, NULL)) return;
+     if (!s_d3d.vp_vb_mapped || !s_d3d.vp_root_sig) return;
+ 
+     /* Expand through the VP path (indices resolved CPU-side): QUADS -> two
+@@ -11470,6 +11785,10 @@ static void d3d12_draw_indexed_impl(void* ud, u32 primitive, u32 first, u32 coun
+     MeshEnt* mesh = NULL; int mesh_hit = 0;
+     if (primitive == RSX_PRIMITIVE_TRIANGLES && ix_on() && s_d3d.vp_ib_mapped && !ix_can_continue(first))
+         mesh = mesh_find(s_d3d.current_rsx_state, first, count, 1, &mesh_hit);
++    if (mesh_hit && mesh->raw) {                               /* kept as the guest's bytes: only the GPU can read that */
++        if (gvf_m == 1 && gvf_mesh_draw(s_d3d.current_rsx_state, mesh)) { vs_end(vs_t0, 0); return; }
++        mesh = NULL; mesh_hit = 0;                             /* converted here, this once */
++    } else if (gvf_m == 1 && (!mesh || (!mesh_hit && mesh_raw_on())) && gvf_record(primitive, first, count, 1, mesh)) { vs_end(vs_t0, 0); return; }
+     if (mesh_hit) { emitted = mesh->nidx; ix_used = 1; s_ix_run_valid = 0; }
+     else if (primitive == RSX_PRIMITIVE_TRIANGLES && ix_on()) {
+         ix_cont = ix_can_continue(first);
+diff --git a/libs/video/rsx_d3d12_enhance.h b/libs/video/rsx_d3d12_enhance.h
+index 867c5f71..e98d4d46 100644
+--- a/libs/video/rsx_d3d12_enhance.h
++++ b/libs/video/rsx_d3d12_enhance.h
+@@ -411,7 +411,7 @@ static void gx_fade(int slot, float keep, const char* what)
+ static void gx_look(const D3D12DrawRecord* dr, const OffRT* target)
+ {
+     if (s_fx.looked || !target || target->dxgi != (u32)DXGI_FORMAT_R16G16B16A16_FLOAT || !gx_shown_size(target->w, target->h) ||
+-        dr->vertex_count <= 6 || (dr->zs_key & 3u) != 3u || !s_d3d.vp_cb_mapped) return;
++        DR_NVERTS(dr) <= 6 || (dr->zs_key & 3u) != 3u || !s_d3d.vp_cb_mapped) return;
+     const float* c = (const float*)((const char*)s_d3d.vp_cb_mapped + ((u64)s_d3d.vp_parity * MAX_DRAWS + dr->cb_slot) * VP_CB_STRIDE);
+     float m[RSX_MAX_VERTEX_CONSTANTS * 4], p[4];
+     if (s_fx.has_lens) {
+@@ -713,7 +713,7 @@ static void gx_before(const D3D12DrawRecord* dr, u32 sampled)
+     int scene = -1, depth = -1, exposure = -1, flares = -1, glow = -1;
+     if (s_gfx.ao > 0) gx_look(dr, target);
+     if (dr->light) gx_light_map(dr, sampled);
+-    if (!target || dr->vertex_count != 3 || target->dxgi != (u32)DXGI_FORMAT_R8G8B8A8_UNORM || !gx_shown_size(target->w, target->h)) return;
++    if (!target || DR_NVERTS(dr) != 3 || target->dxgi != (u32)DXGI_FORMAT_R8G8B8A8_UNORM || !gx_shown_size(target->w, target->h)) return;
+     for (int u = 0; u < 16; u++) {
+         const int i = dr->tex_rt[u];
+         if (i < 0 || !((sampled >> u) & 1u)) continue;
+@@ -743,7 +743,7 @@ static void gx_before(const D3D12DrawRecord* dr, u32 sampled)
+  * mixes the picture with it at a half and at a quarter of its size. */
+ static void gx_after(const D3D12DrawRecord* dr, u32 sampled)
+ {
+-    if (dr->vertex_count != 3 || !dr->rt_off || dr->no_color || (s_gfx.bloom >= 1 && s_gfx.dof >= 1)) return;
++    if (DR_NVERTS(dr) != 3 || !dr->rt_off || dr->no_color || (s_gfx.bloom >= 1 && s_gfx.dof >= 1)) return;
+     const int t = off_rt_find(dr->rt_off);
+     const u32 W = s_d3d.width, H = s_d3d.height;
+     int same = 0, half = 0, quarter = 0, full = -1;
+@@ -866,7 +866,7 @@ static u32 gx_post_at(int* slot)
+     u32 from = MAX_DRAWS;               /* the draw after the one that finished the picture */
+     for (u32 d = 0; d < n && d < shown; d++) {
+         const D3D12DrawRecord* dr = &s_d3d.draws[d];
+-        if (!dr->is_vp || dr->is_clear || dr->no_color || dr->rt_off != s_post.surface || dr->vertex_count != 3) continue;
++        if (!dr->is_vp || dr->is_clear || dr->no_color || dr->rt_off != s_post.surface || DR_NVERTS(dr) != 3) continue;
+         for (int u = 0; u < 4; u++) if (dr->tex_rt[u] >= 0) { from = d + 1; break; }
+     }
+     if (from != MAX_DRAWS && shown == MAX_DRAWS) { s_post.waiting = 1; return MAX_DRAWS; }
+diff --git a/libs/video/rsx_d3d12_pipelines.c b/libs/video/rsx_d3d12_pipelines.c
+index 5d1a5240..7d2540dc 100644
+--- a/libs/video/rsx_d3d12_pipelines.c
++++ b/libs/video/rsx_d3d12_pipelines.c
+@@ -18,7 +18,7 @@
+ enum { NEW = 0, QUEUED, BUSY, DONE, FAILED };
+ 
+ typedef struct Shader { u64 h; size_t len; int fragment; volatile int state; ID3DBlob* blob; char* text; } Shader;
+-typedef struct Program { u32 hash, len; int fragment, from_draw, saved, keep, queued; const u8* code; Shader* vs; } Program;
++typedef struct Program { u32 hash, len; int fragment, from_draw, saved, keep, queued, form2; const u8* code; Shader* vs; } Program;     /* form2: a vertex program's second form (vs2_text) */
+ typedef struct Pipe { RsxPipeKey k; u32 h, fp_addr; int state, asked, saved, literal; ID3D12PipelineState* pso; } Pipe;
+ typedef struct Job { Pipe* pipe; Shader* shader; Program* program; } Job;      /* one of the three */
+ typedef struct Queue { Job* j; u32 head, n, cap; } Queue;      /* head..n */
+@@ -35,6 +35,7 @@ static SRWLOCK   s_file = SRWLOCK_INIT;       /* the two files */
+ static RsxPipeBuilder s_b;
+ static char      s_dir[512];
+ static int       s_threads, s_ahead, s_started, s_loaded;
++static int       s_file_form = -1;            /* the "#form" line that stands last in our own list; -1: none */
+ static HANDLE    s_thread[16];
+ static unsigned  s_waited_n, s_built, s_ahead_busy; static int s_ahead_open; static double s_waited, s_idle_at, s_t0;
+ 
+@@ -83,6 +84,17 @@ static Program* prog_add(int fragment, u32 hash, const u8* code, u32 len)
+     s_prog_n++;
+     return *at = p;
+ }
++/* The second form of a vertex program (RsxPipeBuilder.vs2_text): an entry of its own, under its own name, with the same code. */
++static Program* prog_second(Program* v)
++{
++    if (!v || v->fragment || v->form2 || !s_b.vs2_text) return NULL;
++    Program** at = prog_at(0, v->hash ^ s_b.vs2_xor);
++    if (!*at) {
++        Program* p = prog_add(0, v->hash ^ s_b.vs2_xor, v->code, v->len);
++        if (p) { p->form2 = 1; p->keep = v->keep; }
++    }
++    return *at && (*at)->form2 ? *at : NULL;
++}
+ static Shader* shader_at(int fragment, const char* text, size_t len)
+ {
+     u64 h = 1469598103934665603ull;
+@@ -167,8 +179,14 @@ static void save(Pipe* p)
+     LOCK();
+     Program* pr[2] = { *prog_at(0, p->k.vs), *prog_at(1, p->k.fs) };
+     const int ok = s_dir[0] && s_ahead && s_loaded && !p->saved && !p->literal && pr[0] && pr[1] && pr[0]->keep && pr[1]->keep && s_pipe_n < LIST_MAX;
++    if (ok && pr[0]->form2) {       /* the file holds a program once, in its first form: the second is made from it (prog_second) */
++        Program* const second = pr[0];
++        pr[0] = *prog_at(0, second->hash ^ s_b.vs2_xor);
++        if (!pr[0]) pr[0] = prog_add(0, second->hash ^ s_b.vs2_xor, second->code, second->len);
++        if (pr[0] && (pr[0]->form2 || pr[0]->fragment)) pr[0] = NULL;
++    }
+     UNLOCK();
+-    if (ok) {
++    if (ok && pr[0]) {
+         for (int i = 0; i < 2; i++) if (!pr[i]->saved) {
+             snprintf(pth, sizeof pth, "%s/programs.bin", s_dir);
+             FILE* f = fopen(pth, "ab");
+@@ -180,7 +198,12 @@ static void save(Pipe* p)
+         }
+         snprintf(pth, sizeof pth, "%s/pipelines.txt", s_dir);
+         FILE* f = pr[0]->saved && pr[1]->saved ? fopen(pth, "a") : NULL;
+-        if (f) { put_key(f, &p->k); fclose(f); p->saved = 1; }
++        if (f) {
++            /* What follows was asked for while draws used this form of the vertex programs: load_list reads it. A comment to
++             * a version that does not know it. */
++            if (s_b.vs2_text && s_file_form != (s_b.vs2_on != 0)) { s_file_form = s_b.vs2_on != 0; fprintf(f, "#form %d\n", s_file_form); }
++            put_key(f, &p->k); fclose(f); p->saved = 1;
++        }
+     }
+     ReleaseSRWLockExclusive(&s_file);
+ }
+@@ -196,27 +219,45 @@ static void load_programs(const char* path)
+     fclose(f);
+     fprintf(stderr, "[PIPES] %u programs from earlier runs\n", n);
+ }
++/* Queue what a list names. Where there are two forms of each vertex program (vs2_text), a line stands for its pipeline in the
++ * form the draws use, whichever form it names: a list made before there was a second form, or with it turned off, is as
++ * good as any. Lines after "#form 1" were asked for while draws used the second form, so a first form among them is one a
++ * draw could not do without (a draw the renderer converts itself): those are built too, after everything else. */
+ static int load_list(const char* path, int own)
+ {
+     FILE* f = fopen(path, "r"); if (!f) return 0;
+-    char line[1024]; int n = 0, no_prog = 0, lines = 0; RsxPipeKey k;
+-    while (fgets(line, sizeof line, f) && lines < LIST_MAX) {
+-        if (line[0] == '#' || !get_key(line, &k)) continue;
+-        lines++;
+-        LOCK();
+-        if (!*prog_at(0, k.vs) || !*prog_at(1, k.fs)) no_prog++;
+-        else {
+-            Pipe* p = pipe_at(&k);
+-            if (p) {
+-                if (own) p->saved = 1;
+-                if (p->state == NEW) { p->state = QUEUED; s_ahead_open = 1; push(&s_later, p, NULL, NULL); n++; }
++    char line[1024]; int n = 0, more = 0, no_prog = 0, lines = 0, form = 0; RsxPipeKey k;
++    const u32 x = s_b.vs2_text ? s_b.vs2_xor : 0u; const int second = x && s_b.vs2_on;
++    for (int pass = 0; pass < (second ? 2 : 1); pass++) {
++        int at = 0; form = 0; rewind(f);
++        while (fgets(line, sizeof line, f) && at < LIST_MAX) {
++            if (!strncmp(line, "#form ", 6)) { form = atoi(line + 6) != 0; continue; }
++            if (line[0] == '#' || !get_key(line, &k)) continue;
++            at++; lines += !pass;
++            LOCK();
++            const u32 named = k.vs;
++            Program* v = *prog_at(0, k.vs);
++            if (x && (v ? v->form2 : *prog_at(0, k.vs ^ x) != NULL)) { k.vs ^= x; v = *prog_at(0, k.vs); }      /* the program in its first form */
++            if (!v || v->form2 || !*prog_at(1, k.fs)) no_prog += !pass;
++            else {
++                int want = !pass;
++                if (second && !pass) { want = prog_second(v) != NULL; k.vs ^= x; }
++                else if (second) want = form && named == k.vs;
++                Pipe* p = want ? pipe_at(&k) : NULL;
++                if (p) {
++                    if (own && named == k.vs) p->saved = 1;
++                    if (p->state == NEW) { p->state = QUEUED; s_ahead_open = 1; push(&s_later, p, NULL, NULL); if (pass) more++; else n++; }
++                }
+             }
++            UNLOCK();
+         }
+-        UNLOCK();
+     }
++    if (own) s_file_form = ftell(f) > 0 ? form : -1;
+     fclose(f);
+-    fprintf(stderr, "[PIPES] %d of %d pipelines queued from %s (%d without their programs)\n", n, lines, own ? "earlier runs" : "the list", no_prog);
+-    return n;
++    fprintf(stderr, "[PIPES] %d of %d pipelines queued from %s (%d without their programs)%s\n", n, lines, own ? "earlier runs" : "the list", no_prog,
++            second ? ", with vertex shaders that fetch their vertices" : "");
++    if (more) fprintf(stderr, "[PIPES] %d more queued with the other vertex shaders, as earlier runs needed them\n", more);
++    return n + more;
+ }
+ 
+ /* ---- building ---- */
+@@ -247,7 +288,7 @@ static ID3DBlob* vertex_get(Program* v, const Text* t)
+ {
+     LOCK(); Shader* s = v->vs; UNLOCK();
+     if (s) return shader_get(s, NULL, t->b);
+-    if (s_b.vs_text(v->code, v->len, t->a) <= 0 || !(s = shader_at(0, t->a, strlen(t->a)))) return NULL;
++    if ((v->form2 ? s_b.vs2_text : s_b.vs_text)(v->code, v->len, t->a) <= 0 || !(s = shader_at(0, t->a, strlen(t->a)))) return NULL;
+     ID3DBlob* b = shader_get(s, t->a, t->b);
+     if (b) { LOCK(); if (!v->vs) v->vs = s; UNLOCK(); }
+     return b;
+@@ -268,7 +309,7 @@ static void run(const Job* j, const Text* t, int ahead)
+         if (ok == 2) { p->literal = 1; again = !draw; }        /* needs a draw's own constants */
+         if (ok && !again) {
+             ID3DBlob* pb = shader_get(shader_at(1, t->a, strlen(t->a)), t->a, t->b);
+-            if (pb) pso = s_b.create(&p->k, vb, pb, p->fp_addr);
++            if (pb) pso = s_b.create(&p->k, vb, pb, p->fp_addr, v->form2);
+         }
+     }
+     LOCK();
+@@ -343,9 +384,12 @@ void rsx_pipe_compile_vertex(void)
+ {
+     wait_started(1);
+     LOCK();
++    const int second = s_b.vs2_text && s_b.vs2_on;
+     for (u32 i = 0; i < PROG_N && s_ahead; i++) {
+         Program* v = s_prog[i];
+-        if (v && !v->fragment && v->keep && !v->vs && !v->queued) { v->queued = 1; s_ahead_open = 1; push(&s_later, NULL, NULL, v); }
++        if (!v || v->fragment || !v->keep) continue;
++        if (second && !v->form2 && !(v = prog_second(v))) continue;     /* the form the draws use; the entry made here may come by again */
++        if (!v->vs && !v->queued) { v->queued = 1; s_ahead_open = 1; push(&s_later, NULL, NULL, v); }
+     }
+     UNLOCK();
+ }
+@@ -367,16 +411,25 @@ void rsx_pipe_draw_program(int fragment, u32 hash, const u8* code, u32 len)
+     }
+     UNLOCK();
+ }
+-void rsx_pipe_vs(u32 hash, const u8* code, u32 len, const char* text, int keep)
++void rsx_pipe_vs(u32 hash, const u8* code, u32 len, const char* text, int keep, int form2)
+ {
+     Shader* s = shader_at(0, text, strlen(text));
+     if (!s) return;
+     LOCK();
++    if (form2 && keep) prog_add(0, hash ^ s_b.vs2_xor, code, len);      /* its first form: what the files hold (save) */
+     Program* p = prog_add(0, hash, code, len);
+-    if (p) { p->vs = s; p->keep = keep; }
++    if (p && (!p->vs || p->form2 == (form2 != 0))) { p->vs = s; p->keep = keep; p->form2 = form2 != 0; }
+     if (s->state == NEW && (s->text = _strdup(text)) != NULL) { s->state = QUEUED; if (s_threads) push(&s_urgent, NULL, s, NULL); }
+     UNLOCK();
+ }
++int rsx_pipe_vs_state(u32 hash)
++{
++    LOCK();
++    Program* const p = *prog_at(0, hash); const Shader* const s = p ? p->vs : NULL;
++    const int r = !s ? 0 : s->state == DONE ? 1 : s->state == FAILED ? -1 : 0;
++    UNLOCK();
++    return r;
++}
+ ID3D12PipelineState* rsx_pipe_get(const RsxPipeKey* k, u32 fp_addr, int wait, int* pending)
+ {
+     static Text t;                                    /* only the graphics thread waits */
+@@ -422,6 +475,6 @@ ID3D12PipelineState* rsx_pipe_now(const RsxPipeKey* k, ID3DBlob* vs, const u8* c
+     if (!t.a && !text_alloc(&t)) return NULL;
+     if (!s_b.ps_text(k, code, fp_addr, t.a, t.b)) return NULL;
+     ID3DBlob* pb = shader_get(shader_at(1, t.a, strlen(t.a)), t.a, t.b);
+-    return pb ? s_b.create(k, vs, pb, fp_addr) : NULL;
++    return pb ? s_b.create(k, vs, pb, fp_addr, 0) : NULL;
+ }
+ #endif
+diff --git a/libs/video/rsx_d3d12_pipelines.h b/libs/video/rsx_d3d12_pipelines.h
+index 06b6e651..d2503055 100644
+--- a/libs/video/rsx_d3d12_pipelines.h
++++ b/libs/video/rsx_d3d12_pipelines.h
+@@ -10,6 +10,8 @@
+  *     (<shader cache>/pipelines.txt, written as they appear) and lists the
+  *     host adds (rsx_pipe_load). A list holds numbers only. The programs come
+  *     from <shader cache>/programs.bin, or from the host (rsx_pipe_program).
++ *     A renderer with two forms of each vertex program (RsxPipeBuilder.vs2_text)
++ *     gets the form its draws use, whichever form a list names: see load_list.
+  *   - on demand: the renderer asks for everything a batch misses, then waits,
+  *     and builds along while it waits.
+  * RSX_PIPE_THREADS=<n> sets the number of workers; 0 builds in the caller.
+@@ -60,15 +62,23 @@ typedef struct RsxPipeBuilder {
+     /* 1 = ok, 2 = ok, but the text holds the program's own constants, 0 = failed */
+     int (*ps_text)(const RsxPipeKey* k, const u8* code, u32 fp_addr, char* text, char* tmp);
+     ID3DBlob* (*compile)(int fragment, const char* text, size_t len, u64 hash, char* tmp);      /* hash: FNV-1a 64 of the text */
+-    ID3D12PipelineState* (*create)(const RsxPipeKey* k, ID3DBlob* vs, ID3DBlob* ps, u32 fp_addr);
++    ID3D12PipelineState* (*create)(const RsxPipeKey* k, ID3DBlob* vs, ID3DBlob* ps, u32 fp_addr, int vs_form2);      /* vs_form2: vs is a second form, see below */
++    /* A second form of every vertex program, with a text of its own (the D3D12 renderer's GPU_VTX: the shader fetches its
++     * vertices itself). Its name in RsxPipeKey is the program's hash ^ vs2_xor. vs2_text NULL: there is none. vs2_on: draws
++     * use it, so it is the form that is built ahead of time; the first form then only where a run still asked for it. */
++    u32 vs2_xor; int vs2_on;
++    int (*vs2_text)(const u8* code, u32 len, char* text);
+ } RsxPipeBuilder;
+ 
+ /* cache_dir NULL: nothing is read or written. ahead 0: no lists (a debug switch changes the shaders). */
+ void rsx_pipe_start(const RsxPipeBuilder* b, const char* cache_dir, int ahead);
+ /* The program of a draw. Its constants replace the ones of a copy that came from a file. */
+ void rsx_pipe_draw_program(int fragment, u32 hash, const u8* code, u32 len);
+-/* A vertex program's text as the renderer made it: compiled by a worker from now on. keep 0: not for the lists. */
+-void rsx_pipe_vs(u32 hash, const u8* code, u32 len, const char* text, int keep);
++/* A vertex program's text as the renderer made it: compiled by a worker from now on. keep 0: not for the lists.
++ * form2: the text is the program's second form, and hash its name (the program's hash ^ vs2_xor). */
++void rsx_pipe_vs(u32 hash, const u8* code, u32 len, const char* text, int keep, int form2);
++/* The shader rsx_pipe_vs was given under this name: 1 compiled, -1 it does not compile, 0 not known yet. */
++int rsx_pipe_vs_state(u32 hash);
+ /* The pipeline, or NULL. If it is not built yet and wait is 0, it is queued ahead of the lists and *pending is set. */
+ ID3D12PipelineState* rsx_pipe_get(const RsxPipeKey* k, u32 fp_addr, int wait, int* pending);
+ /* Build one with the given vertex shader, in the caller. */
+diff --git a/libs/video/rsx_gpu_fetch.h b/libs/video/rsx_gpu_fetch.h
+new file mode 100644
+index 00000000..22d3f99e
+--- /dev/null
++++ b/libs/video/rsx_gpu_fetch.h
+@@ -0,0 +1,234 @@
++/*
++ * ps3recomp - RSX vertices decoded by the vertex shader
++ *
++ * A backend that converts every vertex of every draw on the CPU spends most of
++ * a frame there. Here is the other way, in the parts that do not depend on a
++ * graphics API: the guest's own vertex bytes go into a buffer as they are, and
++ * the vertex shader finds an attribute's bytes through one "line" for each of
++ * the 16 attributes and decodes them (rsx_gvf_hlsl, the model of it in
++ * rsx_gvf_emul).
++ *
++ *   line[k] = { where element 0 would lie in the buffer, stride,
++ *               type | size << 8 | mode << 16, frequency }
++ *   mode 0: element = vertex number, 1: vertex number / frequency,
++ *        2: vertex number % frequency. Type 0xFF: no array, the attribute is
++ *   the constant fd[k].
++ *
++ * The first field counts in bytes from the start of the buffer and wraps
++ * (two's complement), as a draw that begins at vertex 5000 has only the bytes
++ * of its own vertices in the buffer.
++ *
++ * It needs no more of the shader model than vs_5_0: a raw buffer
++ * (ByteAddressBuffer) and integer arithmetic. After the work of another port
++ * of NCAA Football 14 (its patches 0123 and 0124); used by
++ * rsx_d3d12_backend.c, tested by tests/test_rsx_gpu_fetch.c.
++ */
++#ifndef PS3RECOMP_RSX_GPU_FETCH_H
++#define PS3RECOMP_RSX_GPU_FETCH_H
++
++#include "rsx_vertex_fetch.h"
++#include <string.h>
++
++#define RSX_GVF_LINES_BYTES 528u    /* fa[16], fdef[16], flim: what the shader's constant buffer holds */
++
++static const char rsx_gvf_hlsl[] =
++    "struct VSInput { uint vid:SV_VertexID; };\n"
++    /* fa[k]: x = the byte in rsx_vraw where element 0 would lie (two's complement), y = stride, z = type | size<<8 |
++     * mode<<16 (mode 0 plain, 1 divide, 2 modulo; type 0xFF = no array), w = frequency. fdef[k]: the constant register
++     * an attribute without an array reads. flim.x: the last byte address a read may start at. A buffer bound as a root
++     * SRV has NO bounds checking: a stray address (a garbage index, a primitive-restart 0xFFFF) read past it
++     * page-faulted the GPU and removed the device. */
++    "cbuffer VtxFetch : register(b2) { uint4 fa[16]; float4 fdef[16]; uint4 flim; };\n"
++    "ByteAddressBuffer rsx_vraw : register(t20);\n"
++    "uint rsx_sw(uint x) { return (x >> 24) | ((x >> 8) & 0xFF00u) | ((x << 8) & 0xFF0000u) | (x << 24); }\n"
++    "float4 rsx_fetch(uint k, uint vid) {\n"
++    "  uint4 d = fa[k];\n"
++    "  uint type = d.z & 0xFFu, size = (d.z >> 8) & 0xFFu, mode = (d.z >> 16) & 3u;\n"
++    "  if (type == 0xFFu) return fdef[k];\n"
++    "  uint ei = vid; uint f = max(d.w, 1u);\n"
++    "  if (mode == 1u) ei = vid / f; else if (mode == 2u) ei = vid % f;\n"
++    "  uint a = d.x + ei * d.y;\n"
++    "  uint b = min(a & ~3u, flim.x); uint s = (a & 3u) * 8u;\n"
++    "  uint4 q = rsx_vraw.Load4(b);\n"
++    "  if (s != 0u) { uint t = rsx_vraw.Load(b + 16u); q = (q >> s) | (uint4(q.yzw, t) << (32u - s)); }\n"
++    "  float4 v;\n"
++    "  if (type == 2u) v = asfloat(uint4(rsx_sw(q.x), rsx_sw(q.y), rsx_sw(q.z), rsx_sw(q.w)));\n"
++    "  else if (type == 6u) { uint w = rsx_sw(q.x);\n"
++    "    int x = ((int)(w << 21)) >> 21; int y = ((int)((w >> 11) << 21)) >> 21; int z = ((int)((w >> 22) << 22)) >> 22;\n"
++    "    return float4(x / 1023.0, y / 1023.0, z / 511.0, 1.0); }\n"
++    "  else if (type == 4u || type == 7u) {\n"
++    "    v = float4((float)(q.x & 0xFFu), (float)((q.x >> 8) & 0xFFu), (float)((q.x >> 16) & 0xFFu), (float)(q.x >> 24));\n"
++    "    if (type == 4u) v = v / 255.0; }\n"
++    "  else { uint4 h = uint4(q.x & 0xFFFFu, q.x >> 16, q.y & 0xFFFFu, q.y >> 16); h = ((h & 0xFFu) << 8) | (h >> 8);\n"
++    "    if (type == 3u) v = f16tof32(h);\n"
++    "    else { int4 sh = ((int4)(h << 16)) >> 16; v = float4((float)sh.x, (float)sh.y, (float)sh.z, (float)sh.w); if (type == 1u) v = v / 32767.0; } }\n"
++    "  if (size < 4u) v.w = 1.0; if (size < 3u) v.z = 0.0; if (size < 2u) v.y = 0.0;\n"
++    "  return v; }\n";
++
++/* Rewrite a decompiled vertex shader (rsx_vp_decompile: 16 float4 ATTR inputs) to fetch its attributes itself.
++ * 0 when the source does not have the expected shape or `cap` is too small; the text is then not to be used.
++ * *inmask (may be NULL): the attributes the program reads. Touches nothing but its arguments. */
++static inline int rsx_gvf_rewrite(char* hlsl, size_t cap, u32* inmask)
++{
++    char* a = strstr(hlsl, "struct VSInput {");
++    char* ae = a ? strstr(a, "};\n") : NULL;
++    if (!a || !ae) return 0;
++    ae += 3;
++    const size_t gl = sizeof rsx_gvf_hlsl - 1, len = strlen(hlsl);
++    if (len - (size_t)(ae - a) + gl + 256 >= cap) return 0;
++    memmove(a + gl, ae, strlen(ae) + 1);
++    memcpy(a, rsx_gvf_hlsl, gl);
++    char* b = strstr(hlsl, "    v[0]=input.a0;");
++    char* be = b ? strstr(b, "v[15]=input.a15;\n") : NULL;
++    if (!b || !be) return 0;
++    be += strlen("v[15]=input.a15;\n");
++    if (inmask) {                /* v[k] anywhere after the lines that load them */
++        u32 m = 0;
++        for (const char* q = be; (q = strstr(q, "v[")) != NULL; q += 2) {
++            const char pc = q[-1];
++            if ((pc >= 'a' && pc <= 'z') || (pc >= 'A' && pc <= 'Z') || (pc >= '0' && pc <= '9') || pc == '_') continue;
++            int k = 0, nd = 0; const char* dg = q + 2;
++            while (*dg >= '0' && *dg <= '9' && nd < 3) { k = k * 10 + (*dg - '0'); dg++; nd++; }
++            if (nd && *dg == ']' && k < 16) m |= 1u << k;
++        }
++        *inmask = m;
++    }
++    /* 16 explicit fetches: an [unroll] loop over them is "too large to unroll"
++     * for fxc on bigger programs (X3511). */
++    static const char loop[] =
++        "    v[0] = rsx_fetch(0u, input.vid); v[1] = rsx_fetch(1u, input.vid); v[2] = rsx_fetch(2u, input.vid); v[3] = rsx_fetch(3u, input.vid);\n"
++        "    v[4] = rsx_fetch(4u, input.vid); v[5] = rsx_fetch(5u, input.vid); v[6] = rsx_fetch(6u, input.vid); v[7] = rsx_fetch(7u, input.vid);\n"
++        "    v[8] = rsx_fetch(8u, input.vid); v[9] = rsx_fetch(9u, input.vid); v[10] = rsx_fetch(10u, input.vid); v[11] = rsx_fetch(11u, input.vid);\n"
++        "    v[12] = rsx_fetch(12u, input.vid); v[13] = rsx_fetch(13u, input.vid); v[14] = rsx_fetch(14u, input.vid); v[15] = rsx_fetch(15u, input.vid);\n";
++    const size_t ll = sizeof loop - 1;
++    memmove(b + ll, be, strlen(be) + 1);
++    memcpy(b, loop, ll);
++    return strstr(hlsl, "input.a") == NULL;
++}
++
++/* Attributes that lie interleaved in one array are one group: their bytes are copied once. */
++typedef struct rsx_gvf_group {
++    u32 space;          /* where its bytes are: 0 video memory (minb is an address), 1 main memory (an RSX offset), 2 the draw's inline vertices */
++    u32 stride, div, mod;
++    u32 minb, maxe;     /* element 0 of the group: from its first attribute's first byte to its last one's end */
++    u32 at, ef, bytes;  /* for the caller: where it put the bytes of elements ef and up, and how many */
++} rsx_gvf_group;
++typedef struct rsx_gvf_lines {
++    u32 fa[16][4]; float fd[16][4];     /* as the shader reads them */
++    rsx_gvf_group g[16]; int ng;
++    u8 ag[16]; u32 ab[16];              /* of each attribute with an array: its group, and where its element 0 is */
++    u32 used;                           /* the attributes with an array, a bit each */
++} rsx_gvf_lines;
++
++/* A draw's lines from its fetch plan: everything but where the bytes will lie (fa[k][0], see rsx_gvf_place).
++ * 0: the plan has an attribute that the shader cannot read; the draw is to be converted on the CPU. */
++static inline int rsx_gvf_plan(rsx_gvf_lines* L, const rsx_fetch_plan* plan, const rsx_state* st)
++{
++    for (int k = 0; k < 16; k++) { L->fa[k][0] = 0; L->fa[k][1] = 0; L->fa[k][2] = 0xFFu; L->fa[k][3] = 0; memcpy(L->fd[k], st->vertex_data4f[k], 16); }
++    L->ng = 0; L->used = 0;
++    for (u32 j = 0; j < plan->count; j++) {
++        const rsx_fetch_plan_attr* p = &plan->a[j]; const u32 k = p->index;
++        if (p->kind == RSX_FETCH_KIND_SLOW) return 0;
++        if (p->kind == RSX_FETCH_KIND_CONST) { memcpy(L->fd[k], p->value, 16); continue; }
++        const rsx_vertex_attrib* a = &st->vertex_attribs[k];
++        const u32 n = (a->size == 0 || a->size > 4) ? 4u : a->size, ty = a->type & 0xFFu;
++        const u32 eb = ty == 2u ? 4u * n : (ty == 4u || ty == 7u) ? n : ty == 6u ? 4u : 2u * n;    /* bytes of one element */
++        const u32 space = p->inl ? 2u : p->main ? 1u : 0u;
++        if (!p->stride || ty < 1u || ty > 7u) return 0;
++        int gi = -1;
++        for (int q = 0; q < L->ng; q++) {
++            rsx_gvf_group* g = &L->g[q];
++            if (g->space != space || g->stride != p->stride || g->div != p->divide || g->mod != p->modulo) continue;
++            const u32 mn = p->base < g->minb ? p->base : g->minb, mx = p->base + eb > g->maxe ? p->base + eb : g->maxe;
++            if (mx - mn <= p->stride) { g->minb = mn; g->maxe = mx; gi = q; break; }
++        }
++        if (gi < 0) {
++            gi = L->ng++;
++            rsx_gvf_group* g = &L->g[gi];
++            g->space = space; g->stride = p->stride; g->div = p->divide; g->mod = p->modulo;
++            g->minb = p->base; g->maxe = p->base + eb; g->at = g->ef = g->bytes = 0;
++        }
++        L->ag[k] = (u8)gi; L->ab[k] = p->base; L->used |= 1u << k;
++        L->fa[k][1] = p->stride;
++        L->fa[k][2] = ty | (n << 8) | ((p->divide ? 1u : p->modulo ? 2u : 0u) << 16);
++        L->fa[k][3] = p->divide ? p->divide : p->modulo;
++    }
++    return 1;
++}
++/* The elements of a group that vertices lo..hi read: the first one, and how many follow it. Their bytes are
++ * `more` * stride + (maxe - minb), from minb + first * stride on. */
++static inline u32 rsx_gvf_span(const rsx_gvf_group* g, u32 lo, u32 hi, u32* more)
++{
++    if (g->div) { *more = hi / g->div - lo / g->div; return lo / g->div; }
++    if (g->mod) {
++        const u32 x = lo % g->mod, y = hi % g->mod;
++        if (hi - lo >= g->mod || y < x) { *more = g->mod - 1u; return 0; }
++        *more = y - x; return x;
++    }
++    *more = hi - lo; return lo;
++}
++/* Each group's bytes, from element g[q].ef on, were put at g[q].at of a buffer: where the lines of the attributes
++ * point in it. `at` may be given as other places for the same bytes (a kept copy): NULL takes g[q].at. */
++static inline void rsx_gvf_place(const rsx_gvf_lines* L, const u32* at, u32 (*fa)[4])
++{
++    for (u32 m = L->used; m; m &= m - 1) {
++        const u32 k = (u32)__builtin_ctz(m); const rsx_gvf_group* g = &L->g[L->ag[k]];
++        fa[k][0] = (at ? at[L->ag[k]] : g->at) + (L->ab[k] - g->minb) - g->ef * g->stride;
++    }
++}
++/* A draw whose one array has the layout of the record before it can be drawn by that record: its bytes then go where
++ * that record's array would have them, a whole number of strides from its element 0. `base`: where element 0 of that
++ * array lies in the buffer (may be below 0); `off`: the buffer's first free byte; `ef`: the first element the new draw
++ * reads. Returns the place for that element's bytes; *shift is what the new draw's vertex numbers move by. */
++static inline u32 rsx_gvf_continue(long long base, u32 off, u32 stride, u32 ef, long long* shift)
++{
++    long long r = (base - (long long)off) % (long long)stride;
++    if (r < 0) r += stride;
++    const u32 at = off + (u32)r;
++    *shift = ((long long)at - (long long)ef * stride - base) / (long long)stride;
++    return at;
++}
++
++/* What f16tof32 gives: a value below the smallest normal one stays what it is (rsx_rd_half_be makes it 0). */
++static inline float rsx_gvf_half(u32 h)
++{
++    const u32 sg = (h & 0x8000u) << 16, e = (h >> 10) & 31u, m = h & 0x3FFu; u32 x; float r;
++    if (e == 0) { r = (float)m * (1.0f / 16777216.0f); memcpy(&x, &r, 4); x |= sg; }
++    else if (e == 31u) x = sg | 0x7F800000u | (m << 13);
++    else x = sg | ((e + 112u) << 23) | (m << 13);
++    memcpy(&r, &x, 4); return r;
++}
++static inline u32 rsx_gvf_ld(const u8* raw, u32 size, u32 a) { u32 x = 0; if ((u64)a + 4u <= size) memcpy(&x, raw + a, 4); return x; }
++/* What rsx_fetch in the shader gives for the line d and vertex vid, from a buffer of `size` bytes. */
++static inline void rsx_gvf_emul(const u8* raw, u32 size, const u32* d, const float* def, u32 vid, float* o)
++{
++    const u32 type = d[2] & 0xFFu, n = (d[2] >> 8) & 0xFFu, mode = (d[2] >> 16) & 3u;
++    memcpy(o, def, 16);
++    if (type == 0xFFu) return;
++    u32 ei = vid; const u32 f = d[3] ? d[3] : 1u;
++    if (mode == 1u) ei = vid / f; else if (mode == 2u) ei = vid % f;
++    const u32 a = d[0] + ei * d[1];
++    if (type == 6u) {
++        const u32 w = __builtin_bswap32(rsx_gvf_ld(raw, size, a));
++        o[0] = (float)((int)(w << 21) >> 21) / 1023.0f; o[1] = (float)((int)((w >> 11) << 21) >> 21) / 1023.0f;
++        o[2] = (float)((int)((w >> 22) << 22) >> 22) / 511.0f; o[3] = 1.0f;
++        return;
++    }
++    o[0] = o[1] = o[2] = o[3] = 0.0f;       /* the shader's v starts from the bytes, not from the constant */
++    for (u32 c = 0; c < 4u && c < n; c++) {
++        const u32 w16 = rsx_gvf_ld(raw, size, a + c * 2u), be16 = ((w16 & 0xFFu) << 8) | ((w16 >> 8) & 0xFFu);
++        float r;
++        if (type == 3u) r = rsx_gvf_half(be16);
++        else if (type == 4u) r = (float)(rsx_gvf_ld(raw, size, a + c) & 0xFFu) / 255.0f;
++        else if (type == 7u) r = (float)(rsx_gvf_ld(raw, size, a + c) & 0xFFu);
++        else if (type == 1u) r = (float)(short)be16 / 32767.0f;
++        else if (type == 5u) r = (float)(short)be16;
++        else { const u32 x = __builtin_bswap32(rsx_gvf_ld(raw, size, a + c * 4u)); memcpy(&r, &x, 4); }
++        o[c] = r;
++    }
++    if (n < 4u) o[3] = 1.0f;
++    if (n < 3u) o[2] = 0.0f;
++    if (n < 2u) o[1] = 0.0f;
++}
++
++#endif /* PS3RECOMP_RSX_GPU_FETCH_H */
+diff --git a/libs/video/rsx_vertex_fetch.c b/libs/video/rsx_vertex_fetch.c
+index a333c5a9..07d0f52a 100644
+--- a/libs/video/rsx_vertex_fetch.c
++++ b/libs/video/rsx_vertex_fetch.c
+@@ -160,6 +160,7 @@ decode:;
+ enum { RSX_FP_SLOW, RSX_FP_CONST, RSX_FP_CMP,
+        RSX_FP_F = 4, RSX_FP_SF = 8, RSX_FP_UB = 12, RSX_FP_S1 = 16,
+        RSX_FP_S32K = 20, RSX_FP_UB256 = 24 };
++typedef char rsx_fetch_kinds_are_the_public_ones[(int)RSX_FP_SLOW == (int)RSX_FETCH_KIND_SLOW && (int)RSX_FP_CONST == (int)RSX_FETCH_KIND_CONST ? 1 : -1];
+ 
+ void rsx_fetch_plan_prepare(rsx_fetch_plan* plan, const rsx_state* st, u32 mask)
+ {
+@@ -424,7 +425,7 @@ void rsx_fetch_plan_prepare(rsx_fetch_plan* plan, const rsx_state* st, u32 mask)
+ {
+     plan->st = st; plan->mask = mask; plan->count = 0;
+     for (u32 i = 0; i < 16; i++)
+-        if (mask & (1u << i)) plan->a[plan->count++].index = (u8)i;
++        if (mask & (1u << i)) { plan->a[plan->count].kind = RSX_FETCH_KIND_SLOW; plan->a[plan->count++].index = (u8)i; }     /* so that nobody takes it for an array it can read */
+ }
+ void rsx_fetch_plan_vertex(rsx_fetch_plan* plan, u32 vi, float (*out)[4])
+ {
+diff --git a/libs/video/rsx_vertex_fetch.h b/libs/video/rsx_vertex_fetch.h
+index f6b89b59..1ca7ac5c 100644
+--- a/libs/video/rsx_vertex_fetch.h
++++ b/libs/video/rsx_vertex_fetch.h
+@@ -76,9 +76,11 @@ void rsx_fetch_attrib(const rsx_state* st, int idx, u32 vi, float out[4]);
+  *
+  * A plan is valid until the vertex state or the IO mapping changes; prepare
+  * it again for every draw. */
++enum { RSX_FETCH_KIND_SLOW = 0,     /* a type the plan leaves to rsx_fetch_attrib */
++       RSX_FETCH_KIND_CONST = 1 };  /* no array: `value`                          */
+ typedef struct rsx_fetch_plan_attr {
+     u8  index;          /* attribute register, 0..15                      */
+-    u8  kind;           /* RSX_FP_* in rsx_vertex_fetch.c                 */
++    u8  kind;           /* the two above, or an array's format: RSX_FP_* in rsx_vertex_fetch.c */
+     u8  inl;            /* 1 = among the draw's inline vertices: base is an offset into inline_buf */
+     u8  main;           /* 1 = MAIN: ea/page below are a one-entry cache  */
+     u32 base;           /* LOCAL: address of element 0; MAIN: its offset  */
+diff --git a/libs/video/tests/test_rsx_gpu_fetch.c b/libs/video/tests/test_rsx_gpu_fetch.c
+new file mode 100644
+index 00000000..180042a9
+--- /dev/null
++++ b/libs/video/tests/test_rsx_gpu_fetch.c
+@@ -0,0 +1,201 @@
++/* Vertices decoded by the vertex shader (rsx_gpu_fetch.h) against the converter on the CPU (rsx_fetch_plan_vertex).
++ *
++ * Random draws as in test_rsx_vertex_run.c: every type and width, arrays in local and in main memory with its 1 MB pages
++ * in any order, interleaved and apart, constant attributes, frequency dividers and remainders, inline vertices, draws that
++ * begin at any vertex. For each one the attribute lines are made, the bytes of its vertices are copied into a buffer the
++ * way the renderer does, and the model of the shader (rsx_gvf_emul) decodes every attribute of every vertex. Each value
++ * has to be the converter's bit for bit. The one exception is the known one: a half float below the smallest normal
++ * value, which the GPU keeps and the converter makes 0.
++ * Also: the same bytes kept elsewhere (a mesh that stays in video memory) decode the same; a draw added to the record
++ * before it reads its own vertices through that record's lines; and the text of a real vertex program is rewritten.
++ * With a file name, the rewritten shader is written there, for fxc /T vs_5_0.
++ *
++ *   cc -std=gnu17 -O2 -msse4.1 -I include -I libs/video libs/video/tests/test_rsx_gpu_fetch.c libs/video/rsx_vertex_fetch.c libs/video/rsx_vp_decompiler.c
++ */
++#include "rsx_gpu_fetch.h"
++#include "rsx_vp_decompiler.h"
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++
++enum { MB = 1 << 20, LOCAL = 4 * MB, PAGES = 8, MAXV = 100, RING = 2 * MB };
++uint8_t* vm_base;
++static u32 page_at[PAGES];
++u32 cellGcmResolveLocated(int local, u32 off)
++{
++    return local ? off : page_at[(off >> 20) % PAGES] + (off & (MB - 1));
++}
++static u64 rng = 0x243F6A8885A308D3ull;
++static u32 rnd(void) { rng ^= rng << 13; rng ^= rng >> 7; rng ^= rng << 17; return (u32)(rng >> 16); }
++
++static u8 inl[(400 + MAXV) * 256];
++/* A group's bytes for vertices lo..hi to `at` of buf, as gvf_record copies them. */
++static void copy_group(u8* buf, rsx_gvf_group* g, u32 lo, u32 hi, u32 at)
++{
++    u32 more; const u32 ef = rsx_gvf_span(g, lo, hi, &more), bytes = more * g->stride + (g->maxe - g->minb), src0 = g->minb + ef * g->stride;
++    if (g->space == 2u) memcpy(buf + at, inl + src0, bytes);
++    else if (g->space == 0u) memcpy(buf + at, vm_base + src0, bytes);
++    else for (u32 i = 0, off = src0; i < bytes; ) {         /* main memory, a megabyte at a time */
++        u32 run = MB - (off & (MB - 1)); if (run > bytes - i) run = bytes - i;
++        memcpy(buf + at + i, vm_base + cellGcmResolveLocated(0, off & 0xFFF00000u) + (off & (MB - 1)), run);
++        i += run; off += run;
++    }
++    g->at = at; g->ef = ef; g->bytes = bytes;
++}
++/* An element that lies across the end of a megabyte of main memory. The renderer copies each page from where it is mapped;
++ * the converter reads on in host memory, which is the next page only where the title mapped them in a row. Not compared. */
++static int across(const rsx_fetch_plan_attr* p, const rsx_vertex_attrib* a, u32 v)
++{
++    if (!p->main || p->inl) return 0;
++    const u32 n = (a->size == 0 || a->size > 4) ? 4u : a->size, eb = a->type == 2 ? 4u * n : (a->type == 4 || a->type == 7) ? n : a->type == 6 ? 4u : 2u * n;
++    const u32 e = p->divide ? v / p->divide : p->modulo ? v % p->modulo : v;
++    return ((p->base + e * p->stride) & (MB - 1)) + eb > MB;
++}
++/* A half float below the smallest normal value: the shader keeps it, the converter gives 0. */
++static int small_half(const rsx_vertex_attrib* a, float gpu, float cpu)
++{
++    return a->type == 3 && cpu == 0.0f && gpu != 0.0f && gpu > -6.2e-5f && gpu < 6.2e-5f;
++}
++
++static int rewrite_check(const char* out_path)
++{
++    static const u32 prog[][4] = {      /* from NCAA Football 14's four-bone skinning program, as in test_vp_decompiler.c */
++        { 0x00001c6c, 0x0340000d, 0x8486c083, 0x6041fffc },  /* ARL a0.xyzw, r2 */
++        { 0x00009c6c, 0x03400000, 0x0486c083, 0x60411ffc },  /* ARL a1.x, r2.x */
++        { 0x411f9c6c, 0x005cb000, 0x0186c083, 0x60403fb2 },  /* MOV o12.w, c[459+a1.x].x */
++        { 0x00021c6c, 0x0100117f, 0x8106c0c3, 0x6221ffff },  /* MAD r4, v1.w, c[1+a0.x], r4; end */
++    };
++    static char text[256 * 1024], small[64 * 1024]; u32 mask = 0xFFFFFFFFu; int bad = 0;
++    if (rsx_vp_decompile((const u8*)prog, sizeof prog, text, sizeof text) != 4) { printf("FAIL: the program was not translated\n"); return 1; }
++    if (!strstr(text, "input.a1") || !strstr(text, "ATTR15")) { printf("FAIL: the translated text has another shape than the rewrite expects\n"); bad++; }
++    if (!rsx_gvf_rewrite(text, sizeof text, &mask)) { printf("FAIL: the rewrite refused the text\n"); return bad + 1; }
++    if (strstr(text, "input.a") || strstr(text, "ATTR") || !strstr(text, "SV_VertexID") || !strstr(text, "v[15] = rsx_fetch(15u, input.vid);") ||
++        !strstr(text, "register(b2)") || !strstr(text, "register(t20)") || !strstr(text, "cbuffer VPConst")) { printf("FAIL: the rewritten text\n%s\n", text); bad++; }
++    if (mask != 2u) { printf("FAIL: the program reads attribute 1 only, the rewrite says %04X\n", mask); bad++; }
++    /* a text that is cut off, one without the inputs, a buffer that is too small: refused */
++    if (rsx_vp_decompile((const u8*)prog, sizeof prog, small, sizeof small) != 4 || rsx_gvf_rewrite(small, strlen(small) + 1024, NULL)) { printf("FAIL: rewritten in too small a buffer\n"); bad++; }
++    { char none[] = "float4 main() : SV_Position { return 0; }\n"; if (rsx_gvf_rewrite(none, sizeof none + 8192, NULL)) { printf("FAIL: a text without inputs was rewritten\n"); bad++; } }
++    if (out_path) {
++        FILE* f = fopen(out_path, "w"); if (f) { fputs(text, f); fclose(f); } else { printf("FAIL: cannot write %s\n", out_path); bad++; }
++        /* and one whose result depends on every attribute, so that no compiler drops the fetch: <name>.all.hlsl */
++        char all[600]; snprintf(all, sizeof all, "%s.all.hlsl", out_path);
++        if ((f = fopen(all, "w")) != NULL) {
++            fputs(rsx_gvf_hlsl, f); fputs("float4 main(VSInput input) : SV_Position {\n  float4 s = 0;\n", f);
++            for (int k = 0; k < 16; k++) fprintf(f, "  s += rsx_fetch(%uu, input.vid);\n", k);
++            fputs("  return s; }\n", f); fclose(f);
++        }
++    }
++    return bad;
++}
++
++int main(int argc, char** argv)
++{
++    static rsx_state st; static u8 ring[RING], kept[RING];
++    vm_base = (uint8_t*)malloc(LOCAL + PAGES * MB + 64);
++    if (!vm_base) return 2;
++    for (u32 i = 0; i < LOCAL + PAGES * MB + 64; i += 4) { const u32 v = rnd() ^ rnd() << 16; memcpy(vm_base + i, &v, 4); }
++    for (u32 i = 0; i < sizeof inl; i++) inl[i] = (u8)rnd();
++    for (u32 i = 0; i < PAGES; i++) page_at[i] = LOCAL + ((i * 5 + 3) % PAGES) * MB;
++    u64 values = 0; u32 bad = 0, done = 0, refused = 0, inlined = 0, freq = 0, halves = 0, shared = 0, joined = 0, crossed = 0, off = 0;
++    for (u32 n = 0; n < 20000; n++) {
++        memset(&st, 0, sizeof st);
++        const int in = rnd() % 4 == 0; int hard = 0; u32 at = 0;
++        const u32 mask = rnd() & 0xFFFFu | 1u, count = 1 + rnd() % MAXV, first = rnd() % 300, lo = first, hi = first + count - 1u;
++        st.inline_active = in; st.inline_buf = inl;
++        /* some draws have their attributes interleaved in one array, as models do */
++        const int packed = !in && rnd() % 3 == 0; const u32 pstride = 4 * (4 + rnd() % 12), pbase = rnd() % (LOCAL - 65536) & ~3u; u32 pat = 0;
++        for (u32 i = 0; i < 16; i++) {
++            rsx_vertex_attrib* a = &st.vertex_attribs[i];
++            for (u32 k = 0; k < 4; k++) { const u32 v = rnd(); memcpy(&st.vertex_data4f[i][k], &v, 4); }
++            a->type = rnd() % 40 == 0 ? 0 : 1 + rnd() % 7; a->size = in && rnd() % 4 == 0 ? 0 : rnd() % 5; a->enabled = rnd() % 4 != 0;
++            a->stride = rnd() % 16 == 0 ? 0 : 4 * (1 + rnd() % 12);
++            a->frequency = rnd() % 20 == 0 ? 2 + rnd() % 5 : 0;
++            if (rnd() % 30 == 0) st.frequency_divider_op |= 1u << i, a->frequency = 2 + rnd() % 40;
++            const int main_mem = rnd() % 2;
++            a->offset = main_mem ? 0x80000000u | (rnd() % 3 == 0 ? (1 + rnd() % 6) * MB - rnd() % 4096 * 4 : rnd() % (7 * MB - 65536)) : rnd() % (LOCAL - 65536);
++            if (packed && pat + 16 <= pstride && rnd() % 3) { a->offset = pbase + pat; a->stride = pstride; a->frequency = 0; st.frequency_divider_op &= ~(1u << i); pat += 4 * (1 + rnd() % 4); }
++            /* an array in main memory at the number one in video memory has, with its stride: they are not one group */
++            else if (i && rnd() % 8 == 0 && !(a[-1].offset & 0x80000000u) && a[-1].stride >= 20 && a[-1].enabled && !a[-1].frequency) {
++                a->offset = 0x80000000u | (a[-1].offset + 4u); a->stride = a[-1].stride; a->frequency = 0; a->enabled = 1; st.frequency_divider_op &= ~(1u << i);
++            }
++            st.inline_attr_off[i] = at; if (in && a->size) at += 16;
++            if (!(mask >> i & 1u)) continue;
++            const int read = in ? a->size != 0 : a->enabled && a->stride;
++            if (read && a->type == 0) hard = 1;
++        }
++        st.inline_stride = at ? at : 16;
++        rsx_fetch_plan p; rsx_fetch_plan_prepare(&p, &st, mask);
++        rsx_gvf_lines L;
++        const int did = rsx_gvf_plan(&L, &p, &st);
++        if (did == hard) { if (bad++ < 8) printf("FAIL: draw %u, %s\n", n, did ? "lines for a type the shader cannot read" : "refused without need"); continue; }
++        if (!did) { refused++; continue; }
++        if (off > RING - 512 * 1024) off = 0;
++        for (int q = 0; q < L.ng; q++) {
++            u32 more; const u32 ef = rsx_gvf_span(&L.g[q], lo, hi, &more), src0 = L.g[q].minb + ef * L.g[q].stride;
++            const u32 to = ((off + 3u) & ~3u) + (src0 & 3u);
++            copy_group(ring, &L.g[q], lo, hi, to);
++            off = to + L.g[q].bytes;
++            if (L.g[q].div || L.g[q].mod) freq++;
++        }
++        if (L.ng < __builtin_popcount(L.used)) shared++;
++        rsx_gvf_place(&L, NULL, L.fa);
++        /* the same bytes kept elsewhere, each group a whole number of words on */
++        u32 gdst[16], goff = 768u + (rnd() % 1000u) * 256u, rfa[16][4]; memcpy(rfa, L.fa, sizeof rfa);
++        for (int q = 0; q < L.ng; q++) { gdst[q] = goff + (L.g[q].at & 3u); memcpy(kept + gdst[q], ring + L.g[q].at, L.g[q].bytes); goff += (L.g[q].bytes + 31u) & ~3u; }
++        rsx_gvf_place(&L, gdst, rfa);
++        for (u32 v = lo; v <= hi; v++) {
++            float want[16][4], got[4], again[4]; memset(want, 0xCD, sizeof want);
++            rsx_fetch_plan_vertex(&p, v, want);
++            for (u32 j = 0; j < p.count; j++) {
++                const u32 k = p.a[j].index;
++                if (p.a[j].kind > RSX_FETCH_KIND_CONST && across(&p.a[j], &st.vertex_attribs[k], v)) { crossed++; continue; }
++                rsx_gvf_emul(ring, RING, L.fa[k], L.fd[k], v, got);
++                rsx_gvf_emul(kept, RING, rfa[k], L.fd[k], v, again);
++                for (int c = 0; c < 4; c++) {
++                    values++;
++                    if (memcmp(&got[c], &want[k][c], 4)) {
++                        if (small_half(&st.vertex_attribs[k], got[c], want[k][c])) halves++;
++                        else if (bad++ < 8) printf("FAIL: draw %u vertex %u attribute %u part %d: %g, the converter has %g (type %u size %u, line %08X %u %06X %u)\n", n, v, k, c,
++                                                   (double)got[c], (double)want[k][c], st.vertex_attribs[k].type, st.vertex_attribs[k].size, L.fa[k][0], L.fa[k][1], L.fa[k][2], L.fa[k][3]);
++                    }
++                    if (memcmp(&got[c], &again[c], 4) && bad++ < 8) printf("FAIL: draw %u vertex %u attribute %u: the kept copy decodes differently\n", n, v, k);
++                }
++            }
++        }
++        done++; inlined += in;
++        /* A second draw of the same array, added to this one's record: its vertices through this record's lines. */
++        if (L.ng == 1 && !L.g[0].div && !L.g[0].mod) {
++            const u32 lo2 = rnd() % 300, hi2 = lo2 + rnd() % MAXV; rsx_gvf_lines M = L; long long shift;
++            u32 more; const u32 ef = rsx_gvf_span(&M.g[0], lo2, hi2, &more);
++            const long long base = (long long)L.g[0].at - (long long)L.g[0].ef * L.g[0].stride;
++            const u32 to = rsx_gvf_continue(base, off, M.g[0].stride, ef, &shift);
++            copy_group(ring, &M.g[0], lo2, hi2, to); off = to + M.g[0].bytes;
++            if ((long long)lo2 + shift < 0) { if (bad++ < 8) printf("FAIL: draw %u: a later draw lies before its record's array\n", n); continue; }
++            for (u32 v = lo2; v <= hi2; v++) {
++                float want[16][4], got[4]; memset(want, 0xCD, sizeof want);
++                rsx_fetch_plan_vertex(&p, v, want);
++                for (u32 j = 0; j < p.count; j++) {
++                    const u32 k = p.a[j].index;
++                    if (p.a[j].kind > RSX_FETCH_KIND_CONST && across(&p.a[j], &st.vertex_attribs[k], v)) continue;
++                    rsx_gvf_emul(ring, RING, L.fa[k], L.fd[k], (u32)((long long)v + shift), got);
++                    for (int c = 0; c < 4; c++)
++                        if (memcmp(&got[c], &want[k][c], 4) && !small_half(&st.vertex_attribs[k], got[c], want[k][c]) && bad++ < 8)
++                            printf("FAIL: draw %u, joined draw, vertex %u attribute %u part %d: %g, the converter has %g\n", n, v, k, c, (double)got[c], (double)want[k][c]);
++                }
++            }
++            joined++;
++        }
++    }
++    /* the half floats one by one: all 65536 */
++    u32 hbad = 0;
++    for (u32 h = 0; h < 65536u; h++) {
++        const u8 be[2] = { (u8)(h >> 8), (u8)h }; const float c = rsx_rd_half_be(be), g = rsx_gvf_half(h);
++        const int tiny = !(h & 0x7C00u) && (h & 0x3FFu);
++        if (tiny ? !(c == 0.0f && g != 0.0f && (g < 0.0f) == (h >> 15) && g > -6.2e-5f && g < 6.2e-5f) : memcmp(&c, &g, 4) != 0) hbad++;
++    }
++    if (hbad) { printf("FAIL: %u of 65536 half floats\n", hbad); bad++; }
++    const int rw = rewrite_check(argc > 1 ? argv[1] : NULL);
++    printf("test_rsx_gpu_fetch: %llu values of %u draws (%u inline, %u groups with a frequency, %u with interleaved attributes, %u joined to the one before), "
++           "%u refused, %u small half floats, %u elements across a page left out, %u failures\n", (unsigned long long)values, done, inlined, freq, shared, joined, refused, halves, crossed, bad + (u32)rw);
++    return bad || rw || done < 10000 || inlined < 1000 || refused < 500 || freq < 1000 || shared < 1000 || joined < 300;
++}
+diff --git a/libs/video/tests/test_rsx_pipelines.c b/libs/video/tests/test_rsx_pipelines.c
+new file mode 100644
+index 00000000..b1cc9dcb
+--- /dev/null
++++ b/libs/video/tests/test_rsx_pipelines.c
+@@ -0,0 +1,156 @@
++/* rsx_d3d12_pipelines.c with a renderer that has two forms of each vertex program (RsxPipeBuilder.vs2_text, the D3D12
++ * renderer's GPU_VTX): which form is built ahead of time from a list, what is written to the files of the shader cache,
++ * and what a later run makes of them. Shaders and pipelines are made up here: no graphics device is needed.
++ * The program starts itself four times, as each run of a title starts with an empty table. Windows only.
++ *
++ *   cc -std=gnu17 -I include -I libs/video libs/video/tests/test_rsx_pipelines.c libs/video/rsx_d3d12_pipelines.c
++ */
++#include <stdio.h>
++#ifdef _WIN32
++#include <windows.h>
++#include <d3d12.h>
++#include <d3dcompiler.h>
++#include <stdlib.h>
++#include <string.h>
++#define RSX_PIPE_INTERNAL
++#include "rsx_d3d12_pipelines.h"
++
++#define X 0x6A09E667u
++static int bad;
++#define CHECK(c) do { if (!(c)) { printf("FAIL line %d: %s\n", __LINE__, #c); bad++; } } while (0)
++
++static u32 fnv(const u8* p, u32 n) { u32 h = 2166136261u; for (u32 i = 0; i < n; i++) { h ^= p[i]; h *= 16777619u; } return h ? h : 1u; }
++static u32 b_hash(int fragment, const u8* code, u32 len) { (void)fragment; return fnv(code, len); }
++static int b_vs(const u8* code, u32 len, char* text) { sprintf(text, "VS1 %08x", fnv(code, len)); return 1; }
++static int b_vs2(const u8* code, u32 len, char* text) { sprintf(text, "VS2 %08x", fnv(code, len)); return 1; }
++static int b_ps(const RsxPipeKey* k, const u8* code, u32 fp_addr, char* text, char* tmp) { (void)code; (void)fp_addr; (void)tmp; sprintf(text, "PS %08x", k->fs); return 1; }
++/* A blob is its text. A pipeline remembers its key's vertex name and which text its vertex shader had. */
++static ID3DBlob* b_compile(int fragment, const char* text, size_t len, u64 hash, char* tmp) { (void)fragment; (void)len; (void)hash; (void)tmp; return (ID3DBlob*)_strdup(text); }
++typedef struct { const ID3D12PipelineStateVtbl* lpVtbl; u32 vs, fs; int form; } Fake;
++static ULONG STDMETHODCALLTYPE f_addref(ID3D12PipelineState* p) { (void)p; return 2; }
++static ID3D12PipelineStateVtbl s_vtbl;
++static Fake s_made[256]; static volatile LONG s_made_n;
++static volatile LONG s_form_wrong;
++static ID3D12PipelineState* b_create(const RsxPipeKey* k, ID3DBlob* vs, ID3DBlob* ps, u32 fp_addr, int vs_form2)
++{
++    (void)ps; (void)fp_addr;
++    Fake* f = &s_made[InterlockedIncrement(&s_made_n) - 1];
++    f->lpVtbl = &s_vtbl; f->vs = k->vs; f->fs = k->fs; f->form = !strncmp((const char*)vs, "VS2", 3) ? 2 : 1;
++    if ((vs_form2 != 0) != (f->form == 2)) InterlockedIncrement(&s_form_wrong);     /* the renderer is told which form it links */
++    return (ID3D12PipelineState*)f;
++}
++static int made(u32 vs, u32 fs) { int n = 0; for (LONG i = 0; i < s_made_n; i++) n += s_made[i].vs == vs && s_made[i].fs == fs; return n; }
++static int forms_right(void)        /* a pipeline named as a second form has the second text, and the other way round */
++{
++    if (s_form_wrong) return 0;
++    for (LONG i = 0; i < s_made_n; i++) {
++        int second = 0; for (u32 c = 0; c < 4; c++) { u8 code[32]; memset(code, 0x10 + c, sizeof code); if (s_made[i].vs == (fnv(code, 32) ^ X)) second = 1; }
++        if (s_made[i].form != (second ? 2 : 1)) return 0;
++    }
++    return 1;
++}
++static void key(RsxPipeKey* k, u32 vs, u32 fs, u32 blend) { memset(k, 0, sizeof *k); k->vs = vs; k->fs = fs; k->blend = blend; k->rtfmt = 0x1c; k->nrt = 1; k->cmask = 0xf; }
++static void settle(void)        /* until the workers have nothing left */
++{
++    for (int i = 0; i < 2000; i++) { unsigned r, q; double t; Sleep(5); rsx_pipe_progress(&r, &q, &t); if (!q && i > 20) return; }
++    printf("FAIL: the workers did not finish\n"); bad++;
++}
++static int file_has(const char* dir, const char* what)
++{
++    char p[600], line[1024]; snprintf(p, sizeof p, "%s/pipelines.txt", dir); int n = 0;
++    FILE* f = fopen(p, "r"); if (!f) return 0;
++    while (fgets(line, sizeof line, f)) n += !strncmp(line, what, strlen(what));
++    fclose(f); return n;
++}
++
++static int phase(int ph, const char* dir)
++{
++    u8 vc[4][32], fc[2][32]; u32 v[4], f[2]; char s[64];
++    for (u32 i = 0; i < 4; i++) { memset(vc[i], 0x10 + i, 32); v[i] = fnv(vc[i], 32); }
++    for (u32 i = 0; i < 2; i++) { memset(fc[i], 0x80 + i, 32); f[i] = fnv(fc[i], 32); }
++    s_vtbl.AddRef = f_addref;
++    RsxPipeBuilder b = { 4096, b_hash, b_vs, b_ps, b_compile, b_create, X, ph != 3, ph == 4 ? NULL : b_vs2 };
++    _putenv("RSX_PIPE_THREADS=2"); _putenv("RSX_PIPE_AHEAD=1");
++    rsx_pipe_start(&b, dir, 1);
++    RsxPipeKey k; int pending = 0;
++    if (ph == 1) {
++        /* An empty cache; the host's list names first forms, as tools/pipelines.txt does. Draws use the second form. */
++        char list[600]; snprintf(list, sizeof list, "%s/host.txt", dir);
++        FILE* h = fopen(list, "w"); if (!h) return 1;
++        fprintf(h, "# a list\n%08x %08x 0 0 1c 0 0 0 0 0 1 f - - - 0\n%08x %08x 0 1 1c 0 0 0 0 0 1 f - - - 0\n%08x %08x 0 0 1c 0 0 0 0 0 1 f - - - 0\n", v[0], f[0], v[1], f[1], 0x12345678u, f[0]);
++        fclose(h);
++        for (u32 i = 0; i < 3; i++) rsx_pipe_add_program(0, vc[i], 32);
++        for (u32 i = 0; i < 2; i++) rsx_pipe_add_program(1, fc[i], 32);
++        CHECK(rsx_pipe_load(list) == 2);            /* the third line has no program */
++        rsx_pipe_compile_vertex();
++        settle();
++        CHECK(s_made_n == 2 && made(v[0] ^ X, f[0]) == 1 && made(v[1] ^ X, f[1]) == 1 && forms_right());
++        /* A draw: the renderer gives its text, the same as the builder's, and asks. Built already: nothing is made. */
++        b_vs2(vc[0], 32, s); rsx_pipe_vs(v[0] ^ X, vc[0], 32, s, 1, 1);
++        key(&k, v[0] ^ X, f[0], 0); CHECK(rsx_pipe_get(&k, 0, 1, &pending) != NULL && s_made_n == 2);
++        CHECK(rsx_pipe_vs_state(v[0] ^ X) == 1 && rsx_pipe_vs_state(0x77777777u) == 0);
++        /* One that no list had, in the second form; and one the renderer converts itself, in the first. */
++        b_vs2(vc[2], 32, s); rsx_pipe_vs(v[2] ^ X, vc[2], 32, s, 1, 1);
++        rsx_pipe_draw_program(1, f[1], fc[1], 32);
++        key(&k, v[2] ^ X, f[1], 0); CHECK(rsx_pipe_get(&k, 0, 1, &pending) != NULL && made(v[2] ^ X, f[1]) == 1);
++        b_vs(vc[1], 32, s); rsx_pipe_vs(v[1], vc[1], 32, s, 1, 0);
++        key(&k, v[1], f[0], 0); CHECK(rsx_pipe_get(&k, 0, 1, &pending) != NULL && made(v[1], f[0]) == 1);
++        /* a program that came from no file, in the second form only: its code is kept for the next run all the same */
++        b_vs2(vc[3], 32, s); rsx_pipe_vs(v[3] ^ X, vc[3], 32, s, 1, 1);
++        key(&k, v[3] ^ X, f[0], 0); CHECK(rsx_pipe_get(&k, 0, 1, &pending) != NULL && made(v[3] ^ X, f[0]) == 1);
++        CHECK(forms_right() && s_made_n == 5);
++        Sleep(50);
++        sprintf(s, "%08x %08x", v[2] ^ X, f[1]); CHECK(file_has(dir, s) == 1);
++        sprintf(s, "%08x %08x", v[1], f[0]); CHECK(file_has(dir, s) == 1);
++        sprintf(s, "%08x %08x", v[0] ^ X, f[0]); CHECK(file_has(dir, s) == 0);         /* it was there before a draw asked: the host's list has it */
++        CHECK(file_has(dir, "#form 1") == 1 && file_has(dir, "#form 0") == 0);
++    } else if (ph == 2) {
++        /* The next run, nothing from the host: what the cache names is built as that run needed it. */
++        settle();
++        CHECK(made(v[2] ^ X, f[1]) == 1 && made(v[3] ^ X, f[0]) == 1);
++        CHECK(made(v[1], f[0]) == 1 && made(v[1] ^ X, f[0]) == 1);       /* the first form that a draw needed, and its second */
++        CHECK(s_made_n == 4 && forms_right());
++        CHECK(file_has(dir, "#form") == 1);
++    } else if (ph == 3) {
++        /* A run with the second form turned off (GPU_VTX=0): every line stands for its first form. */
++        settle();
++        CHECK(made(v[2], f[1]) == 1 && made(v[3], f[0]) == 1 && made(v[1], f[0]) == 1 && s_made_n == 3 && forms_right());
++        b_vs(vc[2], 32, s); rsx_pipe_vs(v[2], vc[2], 32, s, 1, 0);
++        key(&k, v[2], f[1], 0); CHECK(rsx_pipe_get(&k, 0, 1, &pending) != NULL && s_made_n == 3);
++        rsx_pipe_draw_program(1, f[0], fc[0], 32);
++        key(&k, v[2], f[0], 5); CHECK(rsx_pipe_get(&k, 0, 1, &pending) != NULL && s_made_n == 4);       /* a new one */
++        Sleep(50);
++        sprintf(s, "%08x %08x", v[2], f[0]); CHECK(file_has(dir, s) == 1);
++        CHECK(file_has(dir, "#form 0") == 1 && file_has(dir, "#form 1") == 1);
++    } else {
++        /* A renderer that has one form only reads the same files: lines that name a second form are left out. */
++        settle();
++        CHECK(made(v[1], f[0]) == 1 && made(v[2], f[0]) == 1 && s_made_n == 2 && forms_right());
++        CHECK(file_has(dir, "#form") == 2);
++    }
++    return bad;
++}
++
++int main(int argc, char** argv)
++{
++    if (argc == 3) return phase(atoi(argv[1]), argv[2]);
++    char tmp[MAX_PATH], dir[MAX_PATH], self[MAX_PATH], cmd[1200];
++    GetTempPathA(sizeof tmp, tmp); snprintf(dir, sizeof dir, "%spipes_test_%lu", tmp, (unsigned long)GetCurrentProcessId());
++    CreateDirectoryA(dir, NULL); GetModuleFileNameA(NULL, self, sizeof self);
++    int failed = 0;
++    for (int ph = 1; ph <= 4 && !failed; ph++) {
++        STARTUPINFOA si; PROCESS_INFORMATION pi; DWORD code = 1; memset(&si, 0, sizeof si); si.cb = sizeof si;
++        snprintf(cmd, sizeof cmd, "\"%s\" %d \"%s\"", self, ph, dir);
++        if (!CreateProcessA(NULL, cmd, NULL, NULL, TRUE, 0, NULL, NULL, &si, &pi)) { printf("FAIL: cannot start phase %d\n", ph); failed = 1; break; }
++        WaitForSingleObject(pi.hProcess, 60000); GetExitCodeProcess(pi.hProcess, &code); CloseHandle(pi.hProcess); CloseHandle(pi.hThread);
++        if (code) { printf("FAIL: phase %d (%lu)\n", ph, (unsigned long)code); failed = 1; }
++    }
++    const char* const names[] = { "pipelines.txt", "programs.bin", "host.txt" };
++    for (int i = 0; i < 3; i++) { snprintf(cmd, sizeof cmd, "%s/%s", dir, names[i]); DeleteFileA(cmd); }
++    RemoveDirectoryA(dir);
++    printf("test_rsx_pipelines: %s\n", failed ? "FAILED" : "PASS");
++    return failed;
++}
++#else
++int main(void) { printf("test_rsx_pipelines: Windows only\n"); return 0; }
++#endif

@@ -51,6 +51,9 @@ A test program held the worker of a ShaderPatchSPU job for 150 ms at the moment 
 
 Holding all workers at once never froze the game: that holds up the render thread too.
 
+Repeated on December 29 with stage 3 of the speed package, whose shorter sleeps change the timing of the load: with the fix 3 holds, 2 waits, and the game played on to the end
+of the test; with `NCAA_SLOT_WAIT=0` frozen at the first hold, on the loading screen.
+
 Two boots of the final build, nothing held, reached the stadium and played about 2,200 frames of plays each: no freeze, no report.
 `tools/run_tests.py` passes, 13 of 13.
 

@@ -66,8 +66,10 @@ typedef struct {
     volatile LONG workers;         /* that ever came here */
     volatile LONG events;          /* writes to the words below */
     volatile LONG watched;         /* 1: being set up, 2: the words are watched */
+    volatile LONG idle2;           /* word[2] when a worker last found nothing to take: that value is not work */
+    volatile LONG idle_ok;         /* ... for as long as the word has not been seen with another value. Both change under the toolkit's lock */
     uint32_t word[4];              /* the guest addresses that are 0 while there is nothing to do */
-    char apart[84];                /* on cache lines of its own */
+    char apart[76];                /* on cache lines of its own */
     spu_coh_watch watch[4];
 } pool;
 static pool s_pools[16];
@@ -76,7 +78,8 @@ static __thread int t_lookout;
 static __thread unsigned t_laps;
 static __thread LONG t_seen;       /* events when this lap began */
 static __thread int t_overslept;   /* the last sleep ended by its limit */
-static volatile LONG s_jobs, s_sleeps, s_timeouts, s_laps, s_missed;
+static volatile LONG s_jobs, s_sleeps, s_timeouts, s_laps, s_missed, s_futile, s_nonzero[4];
+static __thread int t_woken;       /* woken from a sleep and no job taken since */
 
 /* The jobs taken last from each queue, for freeze reports (game/crash_report.cpp). Not in one list: the sound goes on in a
  * freeze, and its job every 5 ms would push the game's out. */
@@ -184,9 +187,10 @@ static void log_counts(void)
     if (!on) return;
     const LONG64 now = (LONG64)GetTickCount64(), d = due;
     if (now < d || InterlockedCompareExchange64(&due, now + 10000, d) != d) return;
-    fprintf(stderr, "[spu-idle] jobs %ld, lookout laps %ld, sleeps %ld, of which timed out %ld, found a job then %ld\n",
+    fprintf(stderr, "[spu-idle] jobs %ld, lookout laps %ld, sleeps %ld, of which timed out %ld, found a job then %ld | woken for nothing %ld | at a sleep not 0: lists %ld %ld, table count %ld, stop %ld\n",
             InterlockedExchange(&s_jobs, 0), InterlockedExchange(&s_laps, 0),
-            InterlockedExchange(&s_sleeps, 0), InterlockedExchange(&s_timeouts, 0), InterlockedExchange(&s_missed, 0));
+            InterlockedExchange(&s_sleeps, 0), InterlockedExchange(&s_timeouts, 0), InterlockedExchange(&s_missed, 0), InterlockedExchange(&s_futile, 0),
+            InterlockedExchange(&s_nonzero[0], 0), InterlockedExchange(&s_nonzero[1], 0), InterlockedExchange(&s_nonzero[2], 0), InterlockedExchange(&s_nonzero[3], 0));
 }
 
 /* The workers of one job queue. Out of places (the game has two queues): share one, which is only slower. */
@@ -228,16 +232,45 @@ static int nap(void)
     return 1;
 }
 
+/* NCAA_SPU_WAKE=old: every word that is not 0 counts as work, and a worker circles the table before it sleeps, as before
+ * 2026-12-30. */
+static int smart(void)
+{
+    static int on = -1;
+    if (on < 0) { const char* e = getenv("NCAA_SPU_WAKE"); on = !(e && e[0] == 'o'); }
+    return on;
+}
+/* Is there something to take? The third word counts the table's entries that can be claimed, and it stays above 0 while
+ * the entries left are ones these workers do not take. Measured in a match: 6,500 sleeps a second for 3,900 jobs, because
+ * every write to a watched line and every job taken woke a worker that found nothing. The value a worker saw when it found
+ * nothing is not work; any other value is. */
 static int work_waits(const pool* p)
 {
-    for (int i = 0; i < 4; i++) if (p->word[i] && *(const volatile uint32_t*)(vm_base + p->word[i])) return 1;
+    for (int i = 0; i < 4; i++) {
+        if (!p->word[i]) continue;
+        const uint32_t v = *(const volatile uint32_t*)(vm_base + p->word[i]);
+        if (v && !(i == 2 && p->idle_ok && (LONG)v == p->idle2 && smart())) return 1;
+    }
     return 0;
+}
+/* How long a worker watches the pool's counter before it sleeps, in counter ticks. A sleep and its wake-up cost 10 to 30 us,
+ * and jobs come in rows; with few processors the core is worth more to another thread. */
+static LONGLONG watch_ticks(void)
+{
+    static LONGLONG n = -1;
+    if (n < 0) { LARGE_INTEGER f; DWORD_PTR own = 0, all = 0; unsigned c = 0; QueryPerformanceFrequency(&f);
+                 if (GetProcessAffinityMask(GetCurrentProcess(), &own, &all)) for (; own; own &= own - 1) c++;
+                 n = f.QuadPart * (c && c <= 4 ? 3 : c && c <= 8 ? 6 : 12) / 1000000; }
+    return n;
 }
 /* One of the words was written. Called under the toolkit's lock, after the write. */
 static void word_written(void* of)
 {
     pool* p = (pool*)of;
     InterlockedIncrement(&p->events);          /* before sleepers is read: a worker counts itself, then looks at events */
+    /* The count has another value than the one a worker found nothing with: from here on any value is work again, that
+     * one too (1, then 0, then 1 is a new entry). */
+    if (p->idle_ok && p->word[2] && (LONG)*(const volatile uint32_t*)(vm_base + p->word[2]) != p->idle2) p->idle_ok = 0;
     if (p->sleepers && work_waits(p)) WakeByAddressSingle((void*)&p->events);
 }
 static int watch_words(pool* p, uint32_t list0, uint32_t list1, uint32_t changed, uint32_t stop)
@@ -269,10 +302,32 @@ void ncaa_spu_rest(uint32_t list0, uint32_t list1, uint32_t changed, uint32_t st
     t_overslept = 0;
     const LONG seen = t_seen; t_seen = p->events;        /* read before the next lap reads the words */
     if (seen != t_seen && t_laps < 64) { t_laps++; _mm_pause(); return; }      /* something changed during the lap: once more */
-    if (++t_laps <= rest_laps()) { for (int i = 0; i < LAP_PAUSES; i++) _mm_pause(); return; }
+    if (!smart()) { if (++t_laps <= rest_laps()) { for (int i = 0; i < LAP_PAUSES; i++) _mm_pause(); return; } }
+    else {
+        /* Nothing was written during the lap, so another lap would find the same. Watching the counter tells as much and
+         * costs a read; the laps before a sleep were 21 to 27% of a worker's time. */
+        LARGE_INTEGER t; QueryPerformanceCounter(&t);
+        for (const LONGLONG until = t.QuadPart + watch_ticks(); t.QuadPart < until; QueryPerformanceCounter(&t)) {
+            for (int i = 0; i < 8; i++) _mm_pause();
+            if (p->events != t_seen) { t_laps++; return; }
+        }
+        if (p->word[2]) {
+            /* The value the lap saw, and no other: under the lock no write stands between its store and its count in
+             * events, so with events unchanged this is what the lap read. (Read without the lock, a count that had just
+             * been raised was taken for the idle one, and the job behind it waited for a 5 ms sleep to end.) */
+            spu_lockline_lock();
+            const LONG e = p->events;
+            if (e == t_seen) { p->idle2 = (LONG)*(const volatile uint32_t*)(vm_base + p->word[2]); p->idle_ok = 1; }
+            spu_lockline_unlock();
+            if (e != t_seen) { t_laps++; return; }
+        }
+    }
+    for (int i = 0; i < 4; i++) if (p->word[i] && *(const volatile uint32_t*)(vm_base + p->word[i])) s_nonzero[i]++;
+    if (t_woken) { t_woken = 0; s_futile++; }
     LONG now = t_seen;
     InterlockedIncrement(&p->sleepers);
-    if (!WaitOnAddress(&p->events, &now, sizeof now, REST_MS)) { InterlockedIncrement(&s_timeouts); t_overslept = 1; }
+    if (p->events != now) { InterlockedDecrement(&p->sleepers); return; }      /* written since the lap: look first */
+    if (!WaitOnAddress(&p->events, &now, sizeof now, REST_MS)) { InterlockedIncrement(&s_timeouts); t_overslept = 1; } else t_woken = 1;
     InterlockedDecrement(&p->sleepers);
     InterlockedIncrement(&s_sleeps);
     t_seen = p->events;
@@ -310,7 +365,7 @@ void ncaa_spu_busy(int job)
 {
     note_job((uint32_t)job & ~1u);
     if (!enabled()) return;
-    t_laps = 0;
+    t_laps = 0; if (job) t_woken = 0;
     if (job) InterlockedIncrement(&s_jobs);
     if (job && t_overslept) { t_overslept = 0; InterlockedIncrement(&s_missed); }
     pool* p = t_pool;

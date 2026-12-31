@@ -376,3 +376,242 @@ freeze. Counted as for the games of December 24 and 25, but with other teams and
 - Shader memory: the most in one frame was 2,631 KB, more than in any of the short matches; no frame outgrew the 3,072 KB.
 - 2.60 cores busy on average, against 4.8 in the game of December 25. Most of that comes from commit 8f5f9e0, not from the two stages. No sound block came late.
 - A picture of the window every minute showed no fault. That is 50 pictures of 137,927.
+
+## The rest of the speed package, older PCs, 2026-12-29
+
+The build of stage 2 against the final one of December 29: stages 3 to 6, the rewritten game code (stage 7,
+[game-code-rewrites.md](game-code-rewrites.md)), six native command writers, vertices decoded on the graphics card and the second graphics thread
+(stage 8), patches 0099 to 0118 in [upstream.md](upstream.md). Same PC (Ryzen 9 9900X, RTX 4070), 720p, the original picture, computer against
+computer, 165 s from the start, old and new in turns. The middle of the pairs; in brackets the change of each pair.
+
+**Other programs kept one to six threads of this PC busy all evening**, so both sides ran at Windows' "above normal" priority, and a match was not
+thrown away for a busy PC. Read every figure with that in mind.
+
+"Slowed cores" is this PC held to three or four of its cores, each sharing its core with a second program that keeps the other half busy. One such
+core does about 0.58 of a whole one. By the work they can do, four of them are a little more than an i7 of 2013 and three of them about an i5 of 2013
+(four cores at roughly 1/2.3 to 1/2.5 of one of this PC's). They keep this PC's large cache and fast memory. **No PC of 2013 has run this build.**
+
+| | Stage 2 | Final | Each pair |
+|---|--:|--:|---|
+| Three slowed cores: plays, FPS | 33.7 | 59.2 | (+85%, +66%, +73%) |
+| Three slowed cores: plays, slowest 1% | 4.9 | 21.5 | (1.4 to 21.5, 10.2 to 29.4, 4.9 to 13.8) |
+| Three slowed cores: cutscenes, FPS | 28.6 | 29.9 | (+1%, +6%, +5%) |
+| Three slowed cores: cutscenes, slowest 1% | 9.2 | 23.2 | (+158%, +252%, +124%) |
+| Three slowed cores: cores busy | 2.48 | 1.79 | (-33%, -28%, -25%) |
+| Four slowed cores: plays, FPS | 55.6 | 60.0 | (+7%, +8%, +10%) |
+| Four slowed cores: plays, slowest 1% | 12.9 | 56.5 | (15.9 to 56.8, 12.9 to 56.5, 12.4 to 55.7) |
+| Four slowed cores: cutscenes, slowest 1% | 18.4 | 25.5 | (+73%, +49%, +18%) |
+| Four slowed cores: cores busy | 2.62 | 1.77 | (-32%, -34%, -30%) |
+| Whole PC: plays, FPS (two pairs) | 60.0 | 60.0 | (-0.1%, 0.0%) |
+| Whole PC: plays, slowest 1% | 54.9 | 53.0 | (-9%, +2%) |
+| Whole PC: cores busy | 2.12 | 1.52 | (-28%, -28%) |
+| Frame limit raised, match (one pair) | 104 FPS | 301 FPS | median frame 9.0 to 2.8 ms |
+
+- The stage 2 figures on slowed cores are worse than on December 28 (53 to 56 FPS on four): then the PC was quiet, and that day's slowed cores were not
+  held at a higher priority.
+- The second pair with the limit raised is missing: the old build did not reach the match and was closed by the test. The new build's match in that
+  pair ran at 194 FPS over a shorter stretch.
+- With the limit raised the new build's slowest 1% is 29 FPS against 41: at 300 pictures a second the hundredth part is the scene cuts, which take
+  as long as before.
+
+### Steady 30 and the other settings for older PCs
+
+One match each, 190 s, the final library, three slowed cores unless said ([older-pcs.md](older-pcs.md)):
+
+| Setting | Match | Slowest 1% | Frames over 50 ms | Worst |
+|---|--:|--:|--:|--:|
+| Plays at 60, the game's own (four matches) | 54 to 58 FPS in plays | 6 to 15 | 13 to 22 in plays | 144 to 449 ms |
+| `NCAA_PLAY_FPS=30` | 30.0 FPS | 25.6 | 1 | 79 ms |
+| `NCAA_PLAY_FPS=30`, stage 6 library | 29.4 FPS | 13.6 | 32 | 103 ms |
+| Plays at 60, stage 6 library (two matches) | 29 to 42 FPS in plays | 2 to 9 | 41 to 50 in plays | 153 to 451 ms |
+| Four slowed cores, plays at 60 | 59.9 FPS in plays | 55.1 | 0 in plays | 23 ms |
+| Four slowed cores, `NCAA_PLAY_FPS=30`, stage 6 library | 29.9 FPS, 98.7% of frames at 30 to 37 ms | 24.3 | 2 | 68 ms |
+
+- **The stops at 60 on three slowed cores are not explained.** They last 0.1 to 0.45 s and come a few times a minute. In a trace of two of them every
+  thread of the game was waiting, none working. A shorter spin for waiting threads (`PS3_USLEEP_SPIN_US=200`) gave 13 frames over 50 ms and a worst of
+  110 ms in one match, against 22 and 417 ms in the one before: too little to tell. At 30 they are gone.
+- `NCAA_PRIORITY=high` with other programs busy (5.5 to 5.9 threads): 47 frames over 50 ms and a stop of 3 s without it, 3 frames and 101 ms with it,
+  one match each on four slowed cores.
+- A first start with an empty shader cache (stages 3 to 6): the match began on time; 43 pipelines were not ready when a frame needed them, 0.37 s of
+  waiting in all, the longest frame 0.36 s.
+- All checks at once in a match (`MESH_WATCH`, `TEX_WATCH`, `VTX_PLAN`, `MESH_MEMO` on `check`): about 10 billion vertex values compared, none
+  different; no missed write in 14 reports. With the stage 8 code and `GPU_VTX=check`: two values reported, both a half float too small for a normal
+  number; no missed write in 16 reports.
+
+### Ten starts and a full game with the final build
+
+**Ten starts** to the kick-off and about 40 s of play, 1280x720, everything at its default (the rewritten library, vertices decoded on the card, the
+second graphics thread): all ten reached the field and ran on until the test closed them. No freeze, abandoned park, resync or crash report; no frame
+outgrew the shader memory (2,239 KB at most). The longest pause after the kick-off was 35 to 88 ms.
+
+**A full game**, computer against computer, Tennessee at Alabama (19 to 22 after overtime), from the opening scenes to the end menu: 50.4 minutes and
+147,286 frames, no crash, no freeze, no crash report. Counted as the full games before it.
+
+| | Frames | Average | Slowest 1% | Over 38 ms | Over 100 ms | Worst |
+|---|--:|--:|--:|--:|--:|--:|
+| 60 FPS scenes (plays) | 113,283 | 59.9 FPS | 55.8 FPS | 2 | 0 | 41 ms |
+| 30 FPS scenes (cutscenes) | 34,003 | 30.0 FPS | 26.9 FPS | 14 | 5 | 560 ms |
+
+- The stage 2 game of the same day had 49.3 FPS for the slowest 1% of the plays and a worst frame of 71 ms.
+- The 560 ms came once, 34 minutes in: a pipeline that had not been built yet (the new log line of patch 0116 names it: vertex program
+  `B677F18A`, pixel program `87DDE4EA`). It is in the shader cache from then on. The test's cache was new that evening.
+- After the whistle, on the way to the end menu, four pauses of 112 to 118 ms, as in the game before.
+- 1.79 cores busy on average, against 2.60 in the stage 2 game. Two sound gaps in the whole run. Shader memory: 2,646 KB at most, no frame outgrew it.
+- A picture of the window every minute (51 pictures) showed no fault in the three looked at: the second quarter, the last minute and the end menu.
+
+### Pictures in between, on a strong card
+
+`RSX_FPS`, final build, RTX 4070, a 165 Hz display with variable refresh, HDR on. Pictures shown a second as the renderer counts them
+(`RSX_FPS_LOG=1`), over the 5 s stretches of a match of 330 s in which the game made 60 a second (plays) or 30 (cutscenes). One match each.
+
+| Picture | Plays, shown a second | Cutscenes | One picture on the card |
+|---|--:|--:|--:|
+| 4K, SMAA, 16x, 4x shadows, 3D grass, HDR, sharpening 50, contact shadows 20, light beams 20 | 116 where pictures in between were shown; 90 over all play time (see the correction below) | 111 | 5.7 ms |
+| The same with turf only (`RSX_GRASS=turf`) | 108 | 99 | 6.0 ms |
+| The same without contact shadows (`RSX_AO=0`) | 116 | 102 | 5.1 ms |
+| The same at 1440p, enlarged with FSR | 124 (106 to 165) | 147 | 2.5 ms |
+| 720p, the original picture, `RSX_FPS=max` (165 s) | 984 | 746 | 0.6 ms |
+
+- **Correction, 2026-12-30.** The play figures of this table count only the stretches in which pictures in between were shown. In the 4K match
+  none was shown for 41% of the play time (plain 60), so the average over all play time was 90 a second, not 116. The cause was a fault of
+  ours, not the card: see [Where the time went, 2026-12-30](#where-the-time-went-and-six-fixes-2026-12-30).
+- **The card is the limit here, not the processor.** The game makes a picture every 16.7 ms. At 5.7 ms each, two fit into that (120 a second) and a
+  third does not, so 4K with everything stays at 120. A third fits from about 4.7 ms on.
+- The old build (stage 2) gave 111 to 120 in plays at the 4K settings and 954 at 720p with `max`: the same within what two runs differ. The day's
+  processor savings do not show in these numbers.
+- Turf in place of 3D blades saved nothing in the play camera. Blades cost most in close-ups ([picture-options.md](picture-options.md)).
+- At 1440p a picture is cheap enough for 165, but the renderer was on its 120 schedule half of the time (6 of 12 changes): a picture of the game's
+  and an extra one together take 5 ms, close to the 6.06 ms between two refreshes at 165 Hz.
+- Every extra picture is drawn whole, shadow maps and contact shadows included. Taking those from the game's own picture would make an extra one
+  cheaper without changing any option. Not built.
+- 8K with the original picture otherwise, without pictures in between: 47 FPS in plays; see [upstream.md](upstream.md#render-sizes-up-to-8k-patch-0112).
+
+### The score bar
+
+The CFBR score bar is drawn four extra times into the stencil mask, as recordings showed on December 28. A
+community note gives a 30-byte change to the "GameClock" movie in `qkl_patch.ast`. `tools/scorebug_fix.py` makes that change in the game's own packed
+copy and takes it back, byte for byte. **It does not remove the extra draws here:** a captured play frame has 400 of 476 score bar draws that only write the
+mask with it, and 428 of 509 without (two frames each; the difference is the scene). The picture of the score bar was the same. The change is not
+used, and the tool is kept only for whoever tries another one.
+
+## Where the time went, and six fixes, 2026-12-30
+
+A profile of a live match (a sampler of our own that reads each thread's stack; game code named from the object files), three reviews of the
+code, and one of the recorded command stream. Numbers of this section: 720p, the original picture, the game's own rate unless a line says
+otherwise, one match of 200 s each (330 s at 4K), other programs busy with about half a thread. "Cores busy" is the game's processor time in
+whole seconds that held only plays, or only cutscenes.
+
+### What the profile showed (plays, whole PC, build of December 29)
+
+| Thread | Of one core | Of which not work |
+|---|--:|---|
+| `ppu LoopRender` | 41% | 21%: spinning in `sys_timer_usleep` while it waits for the renderer's label |
+| `ppu LoopSimulation` | 29% | 9.5%: the same spin, in the game's wait for jobs |
+| `spu Sound` | 29% | none: mixer, MP3 decoder, resampler, all lifted code |
+| Five SPU job workers | 89% (18% each) | about 20%: the job kernel circling its table before a sleep, and wake-ups that find nothing |
+| `graphics` | 21% | 3%: a pause loop before each sleep |
+| `RSX recorder` | 4% | |
+
+The game's own code is flat: no lifted function is over 3% of its thread.
+
+### The fixes
+
+| Fix | Where | What it does |
+|---|---|---|
+| The score bar is drawn once | `tools/ppu_hotfix.py`, `mask_followers`, function `0082444C` | EA's Flash player (Apt), drawing a mask, goes on drawing every later item of the clip into the mask while the item lies above the mask's range. CFBR's score bar has five masks with nothing in their range, so everything after them was drawn into the mask, drawn again to clear it, and a third time to show it. The loop is left out; the mask's own set and clear stay. `NCAA_MASK_LOOP=1`: as the game does |
+| The render loop sleeps until the renderer is done | `label_wait` on `00F23B4C`, `ncaa_label_wait` in `game/frame_timer.c`, patch 0121 | The game writes a label command and polls the label word between sleeps of 50 and 250 us, which were timed by spinning. The thread now sleeps on the word and the renderer wakes it when it writes the label. `NCAA_LABEL_WAIT=0`: as before |
+| Workers are woken for work only | `game/spu_idle.c` | The third watched word counts the table's entries that can be claimed, and stays above 0 while the entries left are ones these workers do not take. Every write and every job taken woke a worker that found nothing: 6,500 sleeps a second for 3,900 jobs. The value a worker found nothing with is not work, for as long as the word keeps it. Before a sleep a worker watches the pool's counter for 3 to 12 us in place of 4 to 32 laps over the table. `NCAA_SPU_WAKE=old`: as before |
+| Pictures in between: a price that is not stale | patch 0119 | The cost of an extra picture was measured on extra pictures only. After one heavy moment none ran, the figure stood still, and the schedule went on saying "no room" for as long as the game made 60 a second. With none for half a second the game's own picture stands in. Also: a rise counts faster than a fall; no extra pictures under 25 a second; when the game is behind its rate, no more than the display shows, then none; with two processors or fewer, none (`RSX_FPS_FORCE=1`) |
+| The overlay search | patch 0120 | A DMA GET of 512 bytes or more was compared with every registered code signature. A bit for each signature skips the search for data |
+| The lock's long wait | patch 0120 | A waiter that gives up spinning after about a millisecond sleeps on the lock word and is woken, where it slept a blind millisecond |
+
+### What they bought
+
+| | Build of December 29 | With the fixes |
+|---|--:|--:|
+| Whole PC, plays: cores busy | 2.11 to 2.29 | 1.65 (two matches) |
+| Whole PC, cutscenes: cores busy | 1.24 to 1.58 | 1.04 to 1.12 |
+| Whole PC, plays: FPS, slowest 1%, slowest 0.1% | 60.0, 56.6, 54.0 | 60.0, 57.2, 56.6 |
+| Draws in a play frame (the log's average over plays) | about 1,010 to 1,040 | about 770 to 870 |
+| `ppu LoopRender`, of one core | 31% | 13% |
+| Three slowed cores, plays: FPS | 55.9 to 59.6 | 59.9 (two matches) |
+| Three slowed cores, plays: slowest 1% | 14.3 to 30.1 | 46.7 and 48.3 |
+| Three slowed cores, plays: frames over 50 ms in about 40 s | 3 to 39 | 0 |
+| Three slowed cores, plays: cores busy | 2.35 to 2.45 | 1.93 to 1.98 |
+| 4K with every option, `RSX_FPS=max`, plays: pictures shown a second | 98 (90 the day before) | 118 |
+| The same: play time with no picture in between | 25% (41% the day before) | 0% |
+| The same: cores busy in plays | 2.20 | 1.82 |
+
+- On three slowed cores each fix alone was tried off: with the old wake-up rule 55.7 FPS and 24 frames over 50 ms, without the label wait 46.7 FPS
+  and 99 frames. Both are needed there.
+- Screenshots of a match every 4.5 s (40 pictures) were looked at as a sheet: score bar, the banner above it and the coin toss menu are complete.
+  On four recorded frames the draws that the mask fix removes were cut from a copy of the recording, and every picture was identical byte for byte.
+
+### Two things that were tried and taken back
+
+- **A lock that puts its waiters to sleep at once** (the toolkit's lock for shared memory lines). On the whole PC nothing changed; on three slowed
+  cores plays fell from 59 to 48 FPS with 84 frames over 50 ms: a queue of sleepers behind a lock that is held for under a microsecond. The spin
+  stays; only the wait after a millisecond changed.
+- **A shorter spin for all short sleeps** (`PS3_USLEEP_SPIN_US=300`). 0.2 cores less, but cutscenes got a frame of 55 to 59 ms now and then
+  (two matches of two). The label wait takes the largest part of that spin away without it; the default stays 3000.
+- A first version of the wake-up rule read the idle value without the lock and could take a count that had just been raised for the idle one.
+  On three slowed cores that left jobs waiting for a 5 ms sleep to end (65 to 75 times in 10 s). The value is now read under the lock.
+
+### Not done, not checked
+
+- Ten starts in a row and a full game with these fixes. The longest run so far is 330 s.
+- The play-call screen, a replay and the pause menu with the mask fix: only a computer against computer match was looked at.
+- Four slowed cores, two cores, a real PC of 2013, a card other than the RTX 4070.
+- What is left in plays on the whole PC: sound 23% of a core (all work), the simulation loop's wait for jobs (about 10% spin), the SPU runtime
+  under job programs (DMA copies, call returns, branch lookups: about 27%), the workers' own work.
+- The baseline ladder of the same day (`build/bench/ladder.ps1`: every processor step and picture size, at the original rate and Uncapped,
+  results as CSV) was stopped after four matches on the user's word; the runner is kept.
+
+### The contributor's package of the same day, and the closing matches
+
+What the package had and we lacked was ported the same afternoon (patches 0122 to 0125, [upstream.md](upstream.md#from-the-contributors-package-of-2026-12-30-patches-0122-to-0125)):
+threads start in non-Java mode, a table of methods in the command reader, three more routines in native code, "texture off" commands that
+repeat are left out, faster pixel program scans, long lists and quads in the mesh cache. On nine recordings the graphics thread's frame took
+3.23 ms where it took 3.68 (12.3% less), pictures identical.
+
+Closing matches of the build with everything (`build/bench/final4`) against the build of December 29 (`final`), nothing else running, one
+match each unless noted:
+
+| | Build of December 29 | Everything of December 30 |
+|---|--:|--:|
+| Whole PC, plays: FPS, slowest 1% | 60.0, 56.4 | 60.1, 56.8 |
+| Whole PC, of one core: render loop | 34% | 15% |
+| Whole PC: simulation loop | 27% | 20% |
+| Whole PC: each of the five job workers | 16 to 17% | 12% |
+| Whole PC: graphics thread | 18% | 13% |
+| Whole PC: sound | 26% | 28% |
+| Three slowed cores, plays: FPS, slowest 1%, frames over 50 ms | 59.5, 28.7, 5 | 59.9, 50.4, 0 (second match: 56.4, 7.9, 1) |
+| Three slowed cores, plays: cores busy | 2.43 | 1.93 to 2.00 |
+| 4K with every option, `RSX_FPS=max`, plays: shown a second | 98 | 112 to 114 (two matches) |
+| The same: play time with no picture in between | 25% | 0% |
+
+- **A stop of 2.5 s** came once in the second match on three slowed cores (one frame of 2,566 ms; nothing in the log). The build of December 29
+  had the same kind of stop on slowed cores (2,431 ms on three, 2.5 to 3 s several times on two), so it is not new, and it is the worst thing left
+  for small processors. `NCAA_STALL_MS=400` lists what every thread does during such a stop; no match with it has caught one yet.
+- Screenshots of a match with the final build, every 4.5 s (40 pictures): main menu, team choice, coin toss, score bar with its banners all complete.
+- Not run with the final build: ten starts in a row, a full game, four slowed cores, a person playing (play-call screen, replays, pause menu).
+
+### The 2.5 s stop on few processors, found and fixed
+
+The stop named above was a priority inversion in the toolkit's locks for store-conditionals, not a lack of processor time: a thread of
+normal priority gave up its processor while it held a slot lock, and one of the title's raised threads then spun on that lock without giving
+way, until Windows raised the starved threads after 2.4 to 3.1 s. Patch 0126
+([upstream.md](upstream.md#the-store-conditionals-locks-in-one-order-and-a-slot-lock-that-gives-way-patch-0126)) takes the two locks in one
+order and lets the slot lock's waiter sleep.
+
+| | Before | With patch 0126 |
+|---|--:|--:|
+| Two slowed cores, a match: stops of 1.5 s and more | 5 | 0 (two matches) |
+| Two slowed cores: worst gap between two frames | 2,788 ms | 547 and 629 ms |
+| Two slowed cores: frames a second over the match | 17.6 | 25.5 and 21.8 |
+| Three slowed cores: matches with a stop of over 2 s | 2 of 3 | 0 of 2 |
+| Three slowed cores, plays: FPS, slowest 1%, worst frame | 56.4 to 59.9, 7.9 to 50.4, 2,566 ms | 59.9, 46.8, 77 ms |
+
+Two slowed cores are still too few for this game (22 to 26 FPS, with gaps of 0.3 to 0.7 s about once a second, where SPU workers sit in poll
+loops). Three now hold 60 in plays without stops in the matches played.
+

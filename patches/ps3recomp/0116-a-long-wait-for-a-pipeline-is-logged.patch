@@ -1,0 +1,27 @@
+diff --git a/libs/video/rsx_d3d12_pipelines.c b/libs/video/rsx_d3d12_pipelines.c
+index b8f3ccd5..5d1a5240 100644
+--- a/libs/video/rsx_d3d12_pipelines.c
++++ b/libs/video/rsx_d3d12_pipelines.c
+@@ -393,9 +393,10 @@ ID3D12PipelineState* rsx_pipe_get(const RsxPipeKey* k, u32 fp_addr, int wait, in
+         UNLOCK(); *pending = 1; return NULL;
+     }
+     if (p->state < DONE) {
+-        const double t0 = now();
++        const double t0 = now(); unsigned tries = 0;
+         for (int i = 0; i < s_threads; i++) SetThreadPriority(s_thread[i], THREAD_PRIORITY_NORMAL);
+         while (p->state < DONE) {
++            tries++;
+             Job j = { p, NULL, NULL };
+             if (p->state != BUSY) p->state = BUSY;
+             else if (!pop(&s_urgent, &j)) { SleepConditionVariableSRW(&s_done, &s_lock, INFINITE, 0); continue; }
+@@ -405,6 +406,10 @@ ID3D12PipelineState* rsx_pipe_get(const RsxPipeKey* k, u32 fp_addr, int wait, in
+         }
+         for (int i = 0; i < s_threads; i++) SetThreadPriority(s_thread[i], THREAD_PRIORITY_BELOW_NORMAL);
+         s_waited += now() - t0;
++        /* A wait a player notices is worth a line in the log: which pipeline, and how often the loop went round. */
++        if (now() - t0 > 0.5)
++            fprintf(stderr, "[PIPES] the graphics thread waited %.1f s for a pipeline (vs %08X, fs %08X, fp 0x%X, %u rounds, state %d)%c",
++                    now() - t0, (unsigned)p->k.vs, (unsigned)p->k.fs, (unsigned)fp_addr, tries, (int)p->state, 10);
+     }
+     ID3D12PipelineState* pso = p->state == DONE ? p->pso : NULL;
+     UNLOCK();

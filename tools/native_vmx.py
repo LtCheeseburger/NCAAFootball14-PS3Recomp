@@ -48,6 +48,92 @@ static inline __m128i n_vcmpgtsw(__m128i a, __m128i b) { return _mm_cmpgt_epi32(
 static inline __m128i n_vcmpgtuw(__m128i a, __m128i b) { const __m128i s = _mm_set1_epi32((int)0x80000000u); return _mm_cmpgt_epi32(_mm_xor_si128(n_w(a), s), _mm_xor_si128(n_w(b), s)); }
 """
 
+# The vertex loop of the SPU job BodyBlendsHelper (local store 0x250; the lifter's folder for it is ShaderPatchSPU) as host code, from
+# another contributor's patch 0121. One job makes the vertices of one part of a player from four body shapes: s0 to s2 packed, 17 bytes a
+# vertex (one unused, 3 u8 bone weights, 3 s16 position, 4 x 14 bits of half-float UVs), and s3 full, 40 bytes (s16x4 position, 11:11:10
+# normal and tangent, half4 UVs, 4 bytes copied, one unused and 3 u8 bone weights, 4 u8 row numbers, 4 u8 row weights). The row weights mix
+# rows of `rows` (four floats each) into the four shape weights. `off` (may be NULL): a half4 per vertex, x 32767, added to the position.
+# Out: 32 bytes a vertex. All data is big-endian. Every step in the job's order and precision, so with the SPU's rounding (toward zero,
+# denormals are zero: MXCSR bits 0xE040, set by the caller) it is the job's result to the bit.
+BODY_BLEND = r"""static inline __m128i n_body_half(__m128i h)           /* halves in the high 16 bits -> float bits, the title's way */
+{
+    const __m128i z = _mm_cmpeq_epi32(_mm_and_si128(h, _mm_set1_epi32(0x7C000000)), _mm_setzero_si128());
+    return _mm_andnot_si128(z, _mm_add_epi32(_mm_and_si128(_mm_srai_epi32(h, 3), _mm_set1_epi32((int)0x8FFFE000)), _mm_set1_epi32(0x38000000)));
+}
+static inline __m256 n_body_packed(const uint8_t* p, __m128 w3)    /* position (4th from s3) | UVs */
+{
+    const __m128i v = _mm_loadu_si128((const __m128i*)(p + 1));    /* bytes 1..16 */
+    const __m128i s = _mm_srai_epi32(_mm_shuffle_epi8(v, _mm_setr_epi8(-1,-1,4,3, -1,-1,6,5, -1,-1,8,7, -1,-1,-1,-1)), 16);
+    /* 4 x 14 bits: u0 = bits 55..42 of the 7 bytes 9..15, each taken from a 32-bit window */
+    const __m128i u = _mm_shuffle_epi8(v, _mm_setr_epi8(12,11,10,9, 13,12,11,10, 15,14,13,12, 15,14,13,12));
+    const __m128i h = _mm_and_si128(_mm_sllv_epi32(u, _mm_setr_epi32(0, 6, 4, 18)), _mm_set1_epi32((int)0xFFFC0000));
+    return _mm256_set_m128(_mm_castsi128_ps(n_body_half(h)), _mm_blend_ps(_mm_cvtepi32_ps(s), w3, 8));
+}
+static void n_body_blend(uint32_t n, const uint8_t* s0, const uint8_t* s1, const uint8_t* s2, const uint8_t* s3,
+                         const uint8_t* rows, const uint8_t* off, uint8_t* out)
+{
+    const __m128i sw32 = _mm_setr_epi8(3,2,1,0, 7,6,5,4, 11,10,9,8, 15,14,13,12);
+    const __m128i hi16 = _mm_setr_epi8(-1,-1,1,0, -1,-1,3,2, -1,-1,5,4, -1,-1,7,6);
+    const __m256 big = _mm256_set1_ps(2147483520.0f);              /* past it the job's conversion stays at the top */
+#define N_BODY_ROW(k) _mm_castsi128_ps(_mm_shuffle_epi8(_mm_loadu_si128((const __m128i*)(rows + 16u * s3[32 + (k)])), sw32))
+    for (uint32_t i = 0; i < n; i++, s0 += 17, s1 += 17, s2 += 17, s3 += 40, out += 32) {
+        int t; memcpy(&t, s3 + 36, 4);
+        const __m128 c = _mm_mul_ps(_mm_cvtepi32_ps(_mm_cvtepu8_epi32(_mm_cvtsi32_si128(t))), _mm_castsi128_ps(_mm_set1_epi32(0x3B808080)));
+        __m128 w = _mm_mul_ps(N_BODY_ROW(0), _mm_shuffle_ps(c, c, 0x00));
+        w = _mm_fmadd_ps(N_BODY_ROW(1), _mm_shuffle_ps(c, c, 0x55), w);
+        w = _mm_fmadd_ps(N_BODY_ROW(2), _mm_shuffle_ps(c, c, 0xAA), w);
+        w = _mm_fmadd_ps(N_BODY_ROW(3), _mm_shuffle_ps(c, c, 0xFF), w);
+        const __m256 w0 = _mm256_broadcastss_ps(w), w1 = _mm256_broadcastss_ps(_mm_permute_ps(w, 0x55)),
+                     w2 = _mm256_broadcastss_ps(_mm_permute_ps(w, 0xAA)), w3 = _mm256_broadcastss_ps(_mm_permute_ps(w, 0xFF));
+        /* position and UVs */
+        const __m128 p3 = _mm_cvtepi32_ps(_mm_srai_epi32(_mm_shuffle_epi8(_mm_loadl_epi64((const __m128i*)s3), hi16), 16));
+        const __m128 u3 = _mm_castsi128_ps(n_body_half(_mm_shuffle_epi8(_mm_loadl_epi64((const __m128i*)(s3 + 16)), hi16)));
+        __m256 a = _mm256_mul_ps(n_body_packed(s0, p3), w0);
+        a = _mm256_fmadd_ps(n_body_packed(s1, p3), w1, a);
+        a = _mm256_fmadd_ps(n_body_packed(s2, p3), w2, a);
+        a = _mm256_fmadd_ps(_mm256_set_m128(u3, p3), w3, a);
+        __m128 p = _mm256_castps256_ps128(a);
+        if (off) {
+            const __m128 o = _mm_castsi128_ps(n_body_half(_mm_shuffle_epi8(_mm_loadl_epi64((const __m128i*)off), hi16)));
+            p = _mm_fmadd_ps(o, _mm_set1_ps(32767.0f), p); off += 8;
+        }
+        const __m128i pi = _mm_cvttps_epi32(_mm_min_ps(p, _mm256_castps256_ps128(big)));
+        const __m128i f = _mm_castps_si128(_mm256_extractf128_ps(a, 1)), sg = _mm_set1_epi32((int)0x80000000);
+        const __m128i ok = _mm_cmpgt_epi32(_mm_andnot_si128(sg, f), _mm_set1_epi32(0x387FFFFF));
+        const __m128i m = _mm_slli_epi32(_mm_sub_epi32(f, _mm_set1_epi32(0x38000000)), 3);
+        const __m128i h = _mm_srli_epi32(_mm_and_si128(ok, _mm_or_si128(_mm_and_si128(sg, f), _mm_andnot_si128(sg, m))), 16);
+        const __m128i pu = _mm_unpacklo_epi64(_mm_packs_epi32(pi, pi), _mm_packus_epi32(h, h));
+        const __m128i be = _mm_or_si128(_mm_slli_epi16(pu, 8), _mm_srli_epi16(pu, 8));
+        _mm_storel_epi64((__m128i*)out, be);
+        _mm_storeh_pd((double*)(out + 16), _mm_castsi128_pd(be));
+        /* normal and tangent: only s3 has them; the weights apply one after the other */
+        uint32_t nv, tv; memcpy(&nv, s3 + 8, 4); memcpy(&tv, s3 + 12, 4);
+        const __m256i nt = _mm256_set_m128i(_mm_set1_epi32((int)__builtin_bswap32(tv)), _mm_set1_epi32((int)__builtin_bswap32(nv)));
+        const __m256i up = _mm256_setr_epi32(21, 10, 0, 32, 21, 10, 0, 32), dn = _mm256_setr_epi32(21, 21, 22, 31, 21, 21, 22, 31);
+        const __m256 v = _mm256_cvtepi32_ps(_mm256_srav_epi32(_mm256_sllv_epi32(nt, up), dn));
+        __m256 r = _mm256_mul_ps(v, w0);
+        r = _mm256_fmadd_ps(v, w1, r); r = _mm256_fmadd_ps(v, w2, r); r = _mm256_fmadd_ps(v, w3, r);
+        __m256i q = _mm256_cvttps_epi32(_mm256_min_ps(r, big));
+        q = _mm256_srlv_epi32(_mm256_sllv_epi32(q, _mm256_setr_epi32(21, 21, 22, 32, 21, 21, 22, 32)), _mm256_setr_epi32(21, 10, 0, 0, 21, 10, 0, 0));
+        q = _mm256_or_si256(q, _mm256_shuffle_epi32(q, 0x4E)); q = _mm256_or_si256(q, _mm256_shuffle_epi32(q, 0xB1));
+        nv = __builtin_bswap32((uint32_t)_mm256_extract_epi32(q, 0)); tv = __builtin_bswap32((uint32_t)_mm256_extract_epi32(q, 4));
+        memcpy(out + 8, &nv, 4); memcpy(out + 12, &tv, 4);
+        memcpy(out + 24, s3 + 24, 4);
+        /* bone weights: bytes 1..3 of the word at +0 (s0..s2) and at +28 (s3); byte 0 is what is left of 255 */
+#define N_BODY_BW(ptr) (memcpy(&t, (ptr), 4), _mm_cvtepi32_ps(_mm_cvtepu8_epi32(_mm_cvtsi32_si128(t))))
+        __m128 b = _mm_mul_ps(N_BODY_BW(s0), _mm256_castps256_ps128(w0));
+        b = _mm_fmadd_ps(N_BODY_BW(s1), _mm256_castps256_ps128(w1), b);
+        b = _mm_fmadd_ps(N_BODY_BW(s2), _mm256_castps256_ps128(w2), b);
+        b = _mm_fmadd_ps(N_BODY_BW(s3 + 28), _mm256_castps256_ps128(w3), b);
+        const __m128i bi = _mm_cvttps_epi32(_mm_min_ps(b, _mm256_castps256_ps128(big)));
+        const uint32_t b1 = (uint32_t)_mm_extract_epi32(bi, 1), b2 = (uint32_t)_mm_extract_epi32(bi, 2), b3 = (uint32_t)_mm_extract_epi32(bi, 3);
+        out[28] = (uint8_t)(255u - b1 - b2 - b3); out[29] = (uint8_t)b1; out[30] = (uint8_t)b2; out[31] = (uint8_t)b3;
+    }
+#undef N_BODY_ROW
+#undef N_BODY_BW
+}
+"""
+
 def body(g, n):
     i = g.index('void func_%s(ppu_context* ctx) {\n' % n); return g[i:g.index('\n}\n', i)].split('\n')[1:]
 def v(k): return 'v%s'%k
