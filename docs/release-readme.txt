@@ -1,8 +1,17 @@
-NCAA Football 14 for Windows: test release "PerfTest-Dev", December 30
+NCAA Football 14 for Windows: test release "PerfTest-Dev", December 31
 ======================================================================
 
 This package holds NO game code and NO game data. It turns YOUR OWN copy of
 NCAA Football 14 (PS3, BLUS31159) into a PC version, on your PC, once.
+
+New on December 31: fixes for the release of December 30
+  - Setup no longer stops on a disc folder without qkl_patch.ast when the
+    update folder has DLC\qkl_patch.ast.edat, as a disc copy with CFBR has.
+  - Setup says about how long is left.
+  - "Install mod" installs a mod package such as CFBR's without RPCS3.
+  If you have the release of December 30: copy everything in this ZIP's
+  folder into your December 30 folder and let Windows replace the files.
+  Your setup, settings and saves stay. No new setup is needed.
 
 You need
   - Windows 10 or 11, 64-bit, and a graphics card that supports Direct3D 12
@@ -85,7 +94,7 @@ Saved Games\NCAA Football 14 Recompiled. A new release, or a deleted one,
 keeps them. "Saves" in the launcher puts an older version back, deleted ones
 included, and brings saves in from RPCS3.
 
-If you have an older PerfTest-Dev release:
+If you have a PerfTest-Dev release from before December 30:
   Extract this ZIP to a new folder and set up again, once: the game is made
   differently now. Then delete the old folder. If you installed a mod there,
   move its "installed" folder to the new one first, or install it again.
