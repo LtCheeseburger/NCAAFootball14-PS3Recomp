@@ -12,6 +12,12 @@
  *   RSX_ANISO       anisotropic filtering of mipmapped textures: 2, 4, 8 or 16
  *   RSX_AA          edge smoothing of the 3D picture: fxaa or smaa
  *   RSX_SHARPEN     sharpening of the 3D picture: 1 to 100
+ *   RSX_ASPECT      the picture's shape, for a display wider than the title's 16:9: 21:9, 32:9,
+ *                   W:H or WxH (3440x1440: only the shape counts, the height is RSX_SCALE's),
+ *                   or auto, the shape of the display. The 3D picture shows more at both sides
+ *                   and the title's 2D keeps its shape in the middle. At most 32:9. 16:9 = off
+ *   RSX_FULLSCREEN  1: start in a borderless window that covers the display. Alt+Enter
+ *                   switches while the title runs
  *   RSX_OUTPUT      WxH: a fixed size for the finished picture. Without it the
  *                   picture follows the window
  *   RSX_UPSCALE     how a picture smaller than the window is enlarged: cubic or fsr
@@ -59,6 +65,9 @@ typedef struct {
     float    brightness, contrast, saturation;      /* 1 = unchanged */
     int      hdr;           /* RSX_HDR_* */
     float    hdr_white, hdr_peak;           /* nits; peak 0 = the display's */
+    unsigned aspect_w, aspect_h;            /* the picture's shape when it is wider than 16:9; 0 = the title's own */
+    int      aspect_auto;                   /* the shape of the display instead (rsx_enhance_display_shape) */
+    int      fullscreen;                    /* start in a borderless window over the whole display */
 } rsx_enhance;
 
 static int rsx_enhance_same(const char* a, const char* b)
@@ -84,6 +93,38 @@ static float rsx_enhance_number(rsx_enhance_get get, const char* name, long lo, 
     if (!*end && v >= lo && v <= hi) return (float)v;
     rsx_enhance_bad(bad, bad_size, name, s);
     return (float)other;
+}
+
+/* RSX_ASPECT. A shape is two whole numbers, W:H or WxH. Returns 1 with *w = *h = 0 for the title's own 16:9 (also "off"
+ * and "0"), 1 with the shape for one that is wider, up to 32:9, 2 for "auto", and 0 for anything else: text that is not a
+ * shape, a shape narrower than 16:9 (there is no rule for the 2D then), or one wider than 32:9. */
+static int rsx_enhance_aspect(const char* v, unsigned* w, unsigned* h)
+{
+    unsigned a = 0, b = 0; char x = 0, rest = 0;
+    *w = *h = 0;
+    if (rsx_enhance_same(v, "auto")) return 2;
+    if (rsx_enhance_same(v, "off") || !strcmp(v, "0")) return 1;
+    if (sscanf(v, "%u%c%u%c", &a, &x, &b, &rest) != 3 || (x != ':' && (x | 32) != 'x') || !a || !b || a > 100000 || b > 100000) return 0;
+    if (a * 9u == b * 16u) return 1;
+    if (a * 9u < b * 16u || a * 9u > b * 32u) return 0;
+    *w = a; *h = b;
+    return 1;
+}
+
+/* RSX_ASPECT=auto on a display of dw x dh: its shape, 32:9 for one that is wider still, and nothing (returns 0) for one
+ * that is not wider than 16:9. */
+static int rsx_enhance_display_shape(unsigned dw, unsigned dh, unsigned* w, unsigned* h)
+{
+    *w = *h = 0;
+    if (!dw || !dh || dw > 100000 || dh > 100000 || dw * 9u <= dh * 16u) return 0;
+    if (dw * 9u > dh * 32u) { *w = 32; *h = 9; } else { *w = dw; *h = dh; }
+    return 1;
+}
+
+/* How wide a picture of that shape is when it is `height` high: a whole, even number. */
+static unsigned rsx_enhance_wide(unsigned height, unsigned w, unsigned h)
+{
+    return (unsigned)((((unsigned long long)height * w + h / 2) / h + 1u) & ~1ull);
 }
 
 /* get(name) gives a variable's text or NULL. A value that is not understood leaves its option off and is named in `bad`. */
@@ -124,6 +165,14 @@ static void rsx_enhance_parse(rsx_enhance* s, rsx_enhance_get get, char* bad, un
         if (sscanf(v, "%u%c%u%c", &w, &x, &h, &rest) == 3 && (x | 32) == 'x' &&
             w >= 320 && h >= 180 && w <= 7680 && h <= 4320) { s->out_w = w; s->out_h = h; }
         else rsx_enhance_bad(bad, bad_size, "RSX_OUTPUT", v);
+    }
+    if ((v = get("RSX_ASPECT")) && *v) {
+        const int is = rsx_enhance_aspect(v, &s->aspect_w, &s->aspect_h);
+        if (is == 2) s->aspect_auto = 1; else if (!is) rsx_enhance_bad(bad, bad_size, "RSX_ASPECT", v);
+    }
+    if ((v = get("RSX_FULLSCREEN")) && *v) {
+        if (rsx_enhance_same(v, "on") || !strcmp(v, "1")) s->fullscreen = 1;
+        else if (!rsx_enhance_same(v, "off") && strcmp(v, "0")) rsx_enhance_bad(bad, bad_size, "RSX_FULLSCREEN", v);
     }
     if ((v = get("RSX_UPSCALE")) && *v) {
         if (rsx_enhance_same(v, "fsr")) s->fsr = 1;

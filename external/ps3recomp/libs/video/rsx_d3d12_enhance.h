@@ -13,6 +13,12 @@
  * texture is. A pass of the title's size that reads an enlarged surface reads
  * its reduced copy (rt_low), which holds what the title would have drawn.
  *
+ * Picture shape (RSX_ASPECT). The same surfaces are then wider on the host than
+ * `s4` alone makes them: their s4 carries GX_WIDE, and what was gx_len for an x
+ * or a width is gx_len_x. Their reduced copies are still the title's size, so
+ * a pass of the title's size sees the wide picture pressed into 16:9, which is
+ * what its own pixels cover.
+ *
  * Output. The display target is then a texture of its own, and the finished
  * picture is filtered into the swap chain, which follows the window.
  *
@@ -64,8 +70,15 @@ static struct {
     u32 w, h, flags;
 } s_out;
 
-static u32 gx_len(u32 v, u32 s4) { return v * s4 / 4u; }
-static u32 rt_hw(const OffRT* r) { return gx_len(r->w, r->s4); }
+static u32 gx_len(u32 v, u32 s4) { return v * (s4 & 0xFFu) / 4u; }
+static float gx_up(u32 s4) { return (float)(s4 & 0xFFu) / 4.0f; }
+/* Across a surface: as gx_len, but on a wide one (GX_WIDE in s4) to the nearest of its host pixels. An edge is rounded,
+ * not a size, so that rectangles that touch still touch. */
+static u32 gx_len_x(u32 v, u32 s4)
+{
+    return s4 & GX_WIDE ? (u32)(((u64)v * s_d3d.hw + s_d3d.width / 2u) / s_d3d.width) : gx_len(v, s4);
+}
+static u32 rt_hw(const OffRT* r) { return gx_len_x(r->w, r->s4); }
 static u32 rt_hh(const OffRT* r) { return gx_len(r->h, r->s4); }
 static int gx_shown_size(u32 w, u32 h) { return w == s_d3d.width && h == s_d3d.height; }
 /* How much larger a surface of this size is made: one of the display's size by RSX_SCALE, a shadow map by RSX_SHADOWS.
@@ -73,20 +86,20 @@ static int gx_shown_size(u32 w, u32 h) { return w == s_d3d.width && h == s_d3d.h
  * on the field into 640x640) whose side is not a power of two: those hold textures the title makes. */
 static u32 gx_scale_of(u32 w, u32 h, int depth_only)
 {
-    if ((!w || w == s_d3d.width) && (!h || h == s_d3d.height)) return s_gfx.s4;
+    if ((!w || w == s_d3d.width) && (!h || h == s_d3d.height)) return gx_shown();
     return w == h && w >= 512u && w <= 2048u && (depth_only || (w & (w - 1u))) ? s_gfx.shadow4 : 4u;
 }
-static int gx_scaled(void) { return s_gfx.s4 != 4u || s_gfx.shadow4 != 4u; }
+static int gx_scaled(void) { return s_gfx.s4 != 4u || s_gfx.shadow4 != 4u || s_wide.on; }
 static u32 dr_scale(const D3D12DrawRecord* dr)
 {
-    return !dr->rt_off && !dr->no_color ? s_gfx.s4 : gx_scale_of(dr->rt_w, dr->rt_h, dr->no_color);
+    return !dr->rt_off && !dr->no_color ? gx_shown() : gx_scale_of(dr->rt_w, dr->rt_h, dr->no_color);
 }
 /* A pass of the title's size reads reduced copies, but not of shadow maps, and not of depth: that is packed into the
  * colour bytes, cannot be averaged, and is read one texel at a time. */
 static int dr_reads_low(const D3D12DrawRecord* dr, int u)
 {
     const OffRT* r = &s_d3d.off_rt[dr->tex_rt[u]];
-    return s_gfx.s4 != 4u && dr->tex_ds[u] < 0 && dr_scale(dr) == 4u && gx_shown_size(r->w, r->h);
+    return gx_shown() != 4u && dr->tex_ds[u] < 0 && dr_scale(dr) == 4u && gx_shown_size(r->w, r->h);
 }
 
 static void gx_barrier(ID3D12GraphicsCommandList* cl, ID3D12Resource* res, D3D12_RESOURCE_STATES from, D3D12_RESOURCE_STATES to)
@@ -325,6 +338,13 @@ static D3D12_RECT gx_rect(u32 x, u32 y, u32 w, u32 h)
     const D3D12_RECT r = { (LONG)x, (LONG)y, (LONG)(x + w), (LONG)(y + h) };
     return r;
 }
+/* The host rectangle of a rectangle in the title's pixels on a surface with that s4. */
+static D3D12_RECT gx_rect_of(u32 x, u32 y, u32 w, u32 h, u32 s4)
+{
+    if (!(s4 & GX_WIDE)) return gx_rect(gx_len(x, s4), gx_len(y, s4), gx_len(w, s4), gx_len(h, s4));
+    const D3D12_RECT r = { (LONG)gx_len_x(x, s4), (LONG)gx_len(y, s4), (LONG)gx_len_x(x + w, s4), (LONG)(gx_len(y, s4) + gx_len(h, s4)) };
+    return r;
+}
 
 /* The reduced copy of an enlarged target, at the title's size: what a pass of the title's size samples, and what the
  * processor reads back. Made here, filled by rt_low_refresh once something is drawn into the target. */
@@ -419,7 +439,7 @@ static void gx_ao(int slot, int ds)
     const D3D12_RESOURCE_STATES RT = D3D12_RESOURCE_STATE_RENDER_TARGET, SRV = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
     const DXGI_FORMAT fmt = DXGI_FORMAT_R8_UNORM;
     if (!s_fx.has_lens || z->w != r->w || z->h != r->h || z->s4 != r->s4 || s_fx.done[slot] == s_rt_wseq[slot]) return;
-    const u32 w = rt_hw(r), h = rt_hh(r), part = r->s4 >= 8u ? 2u : 1u, aw = (w + part - 1) / part, ah = (h + part - 1) / part;
+    const u32 w = rt_hw(r), h = rt_hh(r), part = (r->s4 & 0xFFu) >= 8u ? 2u : 1u, aw = (w + part - 1) / part, ah = (h + part - 1) / part;
     const D3D12_RECT all = gx_rect(0, 0, aw, ah);
     const D3D12_RESOURCE_STATES was = r->st, zwas = z->st;
     gx_input in = { z->res, .more = { s_fx.lens[0], s_fx.lens[1], 1.0f / s_fx.lens[2], 1.0f / s_fx.lens[3],
@@ -562,7 +582,7 @@ static void gx_fog(int slot, int ds)
         known[0] = (float)l->lamps; memcpy(known + 1, l->lamp[l->lamps - 1], 4 * sizeof(float)); memcpy(known + 5, l->lamp[0], 3 * sizeof(float));
         { static int n = 0; if (PS3_LOG_FIRST(n, 8)) fprintf(stderr, "[ENHANCE] light in the air: %d lamps in %d banks\n", l->lamps, banks); }
     }
-    const u32 w = rt_hw(r), h = rt_hh(r), part = r->s4 / 2u, aw = (w + part - 1) / part, ah = (h + part - 1) / part;
+    const u32 w = rt_hw(r), h = rt_hh(r), part = (r->s4 & 0xFFu) / 2u, aw = (w + part - 1) / part, ah = (h + part - 1) / part;
     const float lamps = l->lamps ? l->lamp_level * GX_FOG_LAMP * GX_FOG_HAZE : 0.0f, sun = l->sun ? l->day * (1.0f - l->night) * GX_FOG_SUN * GX_FOG_HAZE : 0.0f;
     if (lamps <= 0 && sun <= 0) return;
     struct { float world[4][4], lens[4], sun[4], color[4], more[4], lamp[4]; rsx_lamp_bank bank[RSX_MAX_BANKS]; } c = {
@@ -923,7 +943,7 @@ static int gx_hdr_display(void)
 }
 
 /* The finished picture goes through a pass of ours on its way to the window. */
-static int gx_out_wanted(void) { return s_bt_on || s_gfx.s4 != 4u || s_gfx.out_w || s_gfx.fsr || s_gfx.hdr || rsx_enhance_grades(&s_gfx); }
+static int gx_out_wanted(void) { return s_bt_on || s_gfx.s4 != 4u || s_gfx.out_w || s_gfx.fsr || s_gfx.hdr || rsx_enhance_grades(&s_gfx) || s_wide.on || s_gfx.fullscreen; }
 
 static const char* gx_no_settings(const char* name) { (void)name; return NULL; }
 
@@ -937,6 +957,7 @@ static int gx_out_begin(DXGI_SWAP_CHAIN_DESC1* sc)
         const unsigned aniso = s_gfx.aniso;
         rsx_enhance_parse(&s_gfx, gx_no_settings, bad, sizeof bad); s_gfx.aniso = aniso;
         s_d3d.hw = s_d3d.width; s_d3d.hh = s_d3d.height;
+        s_wide.on = 0; s_wide.k = 1.0f;         /* the camera's hook stays, and copies the camera as it is */
     }
     s_out.on = gx_out_wanted();
     if (!s_out.on) return 0;
@@ -1009,7 +1030,8 @@ static ID3D12Resource* gx_out_draw(u32 fi, int save)
     D3D12_CPU_DESCRIPTOR_HANDLE rtv = gx_rtv(MAX_OFF_RTS + GX_TEXES + fi);
     u32 x, y, w, h;
     if (!s_out.bb[fi]) return NULL;
-    rsx_enhance_fit(s_out.w, s_out.h, s_d3d.width, s_d3d.height, &x, &y, &w, &h);
+    if (s_wide.on) rsx_enhance_fit(s_out.w, s_out.h, s_d3d.hw, s_d3d.hh, &x, &y, &w, &h);      /* the picture's own shape */
+    else rsx_enhance_fit(s_out.w, s_out.h, s_d3d.width, s_d3d.height, &x, &y, &w, &h);
     gx_input in = { s_d3d.render_targets[fi], .number = 0.87f,      /* rcas_ps: 0.2 stops below its most */
                     .more = { exp2f((1.0f - s_gfx.brightness) * 1.5f), s_gfx.contrast, s_gfx.saturation, (float)rsx_enhance_grades(&s_gfx), 0, 1 } };
     if (s_out.hdr) {                    /* its brightest is 1.0 until the last pass, which FSR's sharpening needs */
@@ -1064,6 +1086,14 @@ static void gx_show_upload(u32 fi, ID3D12Resource* up, u32 w, u32 h, u32 pitch)
     gx_tex(cl, GX_TEX_GUEST, w, h, DXGI_FORMAT_R8G8B8A8_UNORM, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
     s_d3d.rtv_heap->lpVtbl->GetCPUDescriptorHandleForHeapStart(s_d3d.rtv_heap, &rtv);
     rtv.ptr += (SIZE_T)fi * s_d3d.rtv_descriptor_size;
+    if (s_wide.on) {                    /* in its own shape, in the middle of the wider picture */
+        static const float black[4] = { 0, 0, 0, 1 };
+        u32 x, y, fw, fh;
+        rsx_enhance_fit(s_d3d.hw, s_d3d.hh, w, h, &x, &y, &fw, &fh);
+        cl->lpVtbl->ClearRenderTargetView(cl, rtv, black, 0, NULL);
+        gx_pass(cl, GX_CUBIC, rtv, DXGI_FORMAT_R8G8B8A8_UNORM, gx_rect(x, y, fw, fh), tex, NULL, NULL, 0);
+        return;
+    }
     gx_pass(cl, GX_CUBIC, rtv, DXGI_FORMAT_R8G8B8A8_UNORM, gx_rect(0, 0, s_d3d.hw, s_d3d.hh), tex, NULL, NULL, 0);
 }
 

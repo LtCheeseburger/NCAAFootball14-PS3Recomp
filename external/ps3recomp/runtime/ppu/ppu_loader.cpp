@@ -2573,6 +2573,15 @@ static void ncaa_job_busy_00558928(ppu_context* ctx)
     }
 }
 
+/* RSX_ASPECT, a picture wider than 16:9: NCAA Football 14's SetCamera, func_005A8730, which every ordinary 3D scene hands
+ * its camera to. What it does is in libs/video/rsx_d3d12_backend.c (ncaa_set_camera), and has to stay there: with the body
+ * in this file, never run, another port's build of this title was a tenth slower in 16:9 as well. */
+#ifdef _WIN32
+extern "C" int ncaa_wide_on(void);
+extern "C" void ncaa_set_camera(uint64_t* gpr, double* fpr, uint32_t lr);
+static void ncaa_set_camera_005A8730(ppu_context* ctx) { ncaa_set_camera(&ctx->gpr[0], &ctx->fpr[0], static_cast<uint32_t>(ctx->lr)); }
+#endif
+
 /* A lifted function's host code, entered through a jump to `repl` from now on: direct calls inside game.dll reach
  * it as well as indirect ones. Before any guest thread runs. Refused when two guest functions share the host code. */
 static void ncaa_native_replace(uint32_t guest, ppu_fn repl)
@@ -2613,6 +2622,9 @@ extern "C" void ppu_recomp_register(void)
       if (!(e && *e == '0')) ncaa_native_replace(0x00558928u, ncaa_job_busy_00558928); }
     { const char* e = getenv("LOAD_SLEEP"); s_load_sleep = !(e && *e == '0'); s_load_sleep_stats = getenv("LOAD_SLEEP_STATS") != nullptr;
       if (s_load_sleep || s_load_sleep_stats) ncaa_native_replace(0x0068F508u, ncaa_thread_sleep_0068F508); }
+#ifdef _WIN32
+    if (ncaa_wide_on()) ncaa_native_replace(0x005A8730u, ncaa_set_camera_005A8730);     /* only with RSX_ASPECT */
+#endif
     /* Override the mis-lifted optimized memmove with a correct native one. */
     if (getenv("YDKJ_MEMFIX")) {
         ppu_register_function(0x0036FA74u, ydkj_memmove_0036FA74);

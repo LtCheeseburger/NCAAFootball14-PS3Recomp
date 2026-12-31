@@ -1098,9 +1098,12 @@ skip_inject: ;
      *   echo 0x4000 > pad.txt    # CROSS
      *   echo 0x0040 4 > pad.txt  # DOWN for 4 reports (menus auto-repeat a
      *                            # long hold; the default is 40)
+     *   echo 0x10000 9 128 128 128 255 > pad.txt   # the sticks for 9 reports: left x y, right x y,
+     *                            # 0 to 255; 0x10000 is no button
      */
+    const int* pf_st = NULL;
     { static int s_pf = -1; static char pf_path[512];
-      static unsigned held_mask = 0; static int held_n = 0;
+      static unsigned held_mask = 0; static int held_n = 0, held_st[4], held_sn = 0;
       if (s_pf < 0) { const char* e = getenv("PAD_FILE");
                       s_pf = (e && *e) ? 1 : 0;
                       if (s_pf) { strncpy(pf_path, e, sizeof pf_path - 1); pf_path[sizeof pf_path - 1] = 0; } }
@@ -1113,6 +1116,7 @@ skip_inject: ;
                       char* rest;
                       unsigned m = (unsigned)strtoul(buf, &rest, 0);
                       int n = (int)strtol(rest, 0, 0);
+                      if (m) held_sn = sscanf(rest, "%*d %d %d %d %d", &held_st[0], &held_st[1], &held_st[2], &held_st[3]) == 4;
                       if (m) { held_mask = m; held_n = n > 0 ? n : 40;
                                printf("[cellPad] PAD_FILE press 0x%04X\n", m); fflush(stdout); }
                   }
@@ -1123,7 +1127,8 @@ skip_inject: ;
           if (held_n > 0) {
               if (data->len > 0) held_n--;
               data->button[CELL_PAD_BTN_OFFSET_DIGITAL1] |= (u16)(held_mask & 0xFF);
-              data->button[CELL_PAD_BTN_OFFSET_DIGITAL2] |= (u16)((held_mask >> 8) & 0xFF); }
+              data->button[CELL_PAD_BTN_OFFSET_DIGITAL2] |= (u16)((held_mask >> 8) & 0xFF);
+              pf_st = held_sn ? held_st : NULL; }
       } }
 
     /* Analog sticks */
@@ -1178,6 +1183,10 @@ skip_inject: ;
     data->button[CELL_PAD_BTN_OFFSET_ANALOG_RIGHT_Y] = hs->analog_ry;
     data->button[CELL_PAD_BTN_OFFSET_ANALOG_LEFT_X]  = hs->analog_lx;
     data->button[CELL_PAD_BTN_OFFSET_ANALOG_LEFT_Y]  = hs->analog_ly;
+    if (pf_st) {        /* PAD_FILE: the sticks it holds */
+        data->button[CELL_PAD_BTN_OFFSET_ANALOG_LEFT_X]  = (u16)(pf_st[0] & 0xFF); data->button[CELL_PAD_BTN_OFFSET_ANALOG_LEFT_Y]  = (u16)(pf_st[1] & 0xFF);
+        data->button[CELL_PAD_BTN_OFFSET_ANALOG_RIGHT_X] = (u16)(pf_st[2] & 0xFF); data->button[CELL_PAD_BTN_OFFSET_ANALOG_RIGHT_Y] = (u16)(pf_st[3] & 0xFF);
+    }
 
     /* Pressure-sensitive buttons (only meaningful if PRESS_ON) */
     if (setting & CELL_PAD_SETTING_PRESS_ON) {

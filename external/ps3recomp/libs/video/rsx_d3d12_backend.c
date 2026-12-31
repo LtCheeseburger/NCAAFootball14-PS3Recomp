@@ -260,7 +260,8 @@ typedef struct {
      * which the title draws into it (rt_alias_reject). */
     u32                   gsnap, gbytes, snap_flip, chk_flip;
     int                   gsnap_ok, chk_alias;
-    /* RSX_SCALE (rsx_d3d12_enhance.h): the host texture is s4 / 4 times w x h, and low is its reduced copy. */
+    /* RSX_SCALE (rsx_d3d12_enhance.h): the host texture is s4 / 4 times w x h, and low is its reduced copy. With GX_WIDE
+     * in s4 (RSX_ASPECT) it is wider than that: rt_hw. */
     u32                   s4;
     ID3D12Resource*       low;
     D3D12_RESOURCE_STATES low_st;
@@ -284,11 +285,11 @@ typedef struct {
     u32                   gen;         /* bumped by every draw or clear that writes it */
     u32                   conv_gen;    /* gen its colour copy was made from */
     u64                   last_frame;  /* frame_count of the last pass that bound it */
-    u32                   s4;          /* RSX_SCALE: the host texture is s4 / 4 times w x h */
+    u32                   s4;          /* RSX_SCALE: the host texture is s4 / 4 times w x h; wider with GX_WIDE in it */
 } OffDS;
 #define MAX_OFF_DS   12
 #define MIPCHAIN_MAX 32
-#define OFF_DS_USED  (s_gfx.s4 == 4u && s_gfx.shadow4 == 4u ? 6 : MAX_OFF_DS)   /* enlarged and other passes on one offset have a surface each */
+#define OFF_DS_USED  (s_gfx.s4 == 4u && s_gfx.shadow4 == 4u && !s_wide.on ? 6 : MAX_OFF_DS)   /* enlarged and other passes on one offset have a surface each */
 #define RT_SRV_BASE  5   /* SRV heap slots 5..164 hold offscreen-RT SRVs */
 #define DS_SRV_BASE  (RT_SRV_BASE + MAX_OFF_RTS + 1)  /* then depth + stencil SRVs (2 per OffDS) */
 /* Per-draw SRV windows: each VP draw gets 16 consecutive descriptors (t0-t15)
@@ -542,6 +543,17 @@ typedef struct {
 static D3D12State s_d3d;
 /* Picture options (rsx_enhance.h; the passes are in rsx_d3d12_enhance.h). */
 static rsx_enhance s_gfx = { .s4 = 4, .shadow4 = 4, .bloom = 1, .glare = 1, .dof = 1, .brightness = 1, .contrast = 1, .saturation = 1 };
+/* RSX_ASPECT: a picture wider than the title's own. The title goes on drawing its 1280x720; the surfaces of that size are
+ * made hw x hh on the host, hw being hh times the shape, so one of the title's pixels is hw / width host pixels across and
+ * RSX_SCALE's s4 / 4 down. Such a surface carries GX_WIDE in its s4 (gx_len_x). The 3D camera is widened by the same
+ * amount (ncaa_set_camera), which makes the picture a wider view and not a stretched one, and the title's 2D is pressed
+ * back to its shape (wide_2d). With `on` 0 none of this runs.
+ *   w, h  the shape asked for, 0 = the title's own (wide_shape)
+ *   k     the title's shape divided by the picture's: 1 = off, 0.762 = 21:9
+ * In a cache line of its own: read for every draw. */
+#define GX_WIDE 0x100u
+static _Alignas(64) struct { int on; u32 w, h; float k; u32 pad[12]; } s_wide = { 0, 0, 0, 1.0f, { 0 } };
+static u32 gx_shown(void) { return s_wide.on ? s_gfx.s4 | GX_WIDE : s_gfx.s4; }      /* the display target's s4 */
 static volatile LONG s_window_size;     /* the window's inside, width << 16 | height: set by its messages */
 static void gx_window_size(u32* w, u32* h);
 static int  gx_out_begin(DXGI_SWAP_CHAIN_DESC1* sc);
@@ -598,7 +610,7 @@ static void subvp_capture(u32 fi)
 {
     static int en = -1;
     if (en < 0) { const char* e = getenv("SUBVP_RTT"); en = e ? atoi(e) : 0; }
-    if (!en || !s_d3d.device || !s_subvp_n || s_gfx.s4 != 4u) return;
+    if (!en || !s_d3d.device || !s_subvp_n || gx_shown() != 4u) return;
     for (int i = 0; i < s_subvp_n; i++) {
         if (!s_subvp[i].res) {
             D3D12_HEAP_PROPERTIES hp = {0}; hp.Type = D3D12_HEAP_TYPE_DEFAULT;
@@ -1003,9 +1015,44 @@ static u32    s_lock_n  = 0;
  * Win32 window
  * -----------------------------------------------------------------------*/
 
+/* A borderless window over the whole of the display the window is on, and back: on = 1, 0, or -1 for the other one. The
+ * window's messages tell the output pass its new size (s_window_size, gx_out_resize), which fits the picture into it.
+ * Without an output pass (no picture option set) the swap chain keeps the title's size and Windows stretches it. */
+static int s_full;
+static void window_fullscreen(HWND hwnd, int on)
+{
+    static WINDOWPLACEMENT was; static LONG style;
+    if (on < 0) on = !s_full;
+    if (on == s_full) return;
+    if (on) {
+        MONITORINFO mi; memset(&mi, 0, sizeof mi); mi.cbSize = sizeof mi;
+        was.length = sizeof was;
+        if (!GetWindowPlacement(hwnd, &was) || !GetMonitorInfoA(MonitorFromWindow(hwnd, MONITOR_DEFAULTTOPRIMARY), &mi)) return;
+        style = GetWindowLongA(hwnd, GWL_STYLE);
+        s_full = 1;
+        SetWindowLongA(hwnd, GWL_STYLE, (style & ~(LONG)WS_OVERLAPPEDWINDOW) | (LONG)WS_POPUP);
+        SetWindowPos(hwnd, HWND_TOP, mi.rcMonitor.left, mi.rcMonitor.top, mi.rcMonitor.right - mi.rcMonitor.left,
+                     mi.rcMonitor.bottom - mi.rcMonitor.top, SWP_NOOWNERZORDER | SWP_FRAMECHANGED);
+    } else {
+        s_full = 0;
+        SetWindowLongA(hwnd, GWL_STYLE, style);
+        SetWindowPlacement(hwnd, &was);
+        SetWindowPos(hwnd, NULL, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_FRAMECHANGED);
+    }
+}
+
 static LRESULT CALLBACK d3d12_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 {
     switch (msg) {
+    case WM_SYSKEYDOWN:      /* Alt+Enter: between a window and the whole display */
+        if (wp == VK_RETURN && (lp & (1 << 29)) && !(lp & (1 << 30))) { window_fullscreen(hwnd, -1); return 0; }
+        break;
+    case WM_SYSCHAR:         /* and no beep for it */
+        if (wp == VK_RETURN) return 0;
+        break;
+    case WM_SETCURSOR:
+        if (s_full && LOWORD(lp) == HTCLIENT) { SetCursor(NULL); return TRUE; }
+        break;
     case WM_CLOSE:
         s_d3d.window_closed = 1;
         DestroyWindow(hwnd);
@@ -1043,13 +1090,15 @@ static HWND create_window(u32 width, u32 height, const char* title)
 
     /* Keep the display awake (see rsx_null_backend.c). */
     SetThreadExecutionState(ES_CONTINUOUS | ES_DISPLAY_REQUIRED | ES_SYSTEM_REQUIRED);
-    return CreateWindowExA(
+    HWND hw = CreateWindowExA(
         0, "ps3recomp_d3d12",
         title ? title : "ps3recomp (D3D12)",
         WS_OVERLAPPEDWINDOW | WS_VISIBLE,
         CW_USEDEFAULT, CW_USEDEFAULT,
         wr.right - wr.left, wr.bottom - wr.top,
         NULL, NULL, GetModuleHandle(NULL), NULL);
+    if (hw && s_gfx.fullscreen) window_fullscreen(hw, 1);       /* RSX_FULLSCREEN */
+    return hw;
 }
 
 /* ---------------------------------------------------------------------------
@@ -2765,6 +2814,33 @@ static u64 vp_hash_fast(const u8* p, u32 n)
     return h;
 }
 
+/* RSX_ASPECT. NCAA Football 14's vertex programs for flat pictures, by the hash of their microcode (vp_hash_ucode); the
+ * second form is the same program with GPU_VTX. */
+#define WIDE_VS_MAIN  0xA37A83F1u   /* menus, HUD, text: the one that gets the two lines below */
+#define WIDE_VS_OTHER 0x3DD59DF9u   /* a second one for flat pictures */
+#define WIDE_VS_WALL  0x592CCBBAu   /* the dark wall behind the menus, a model */
+#define WIDE_VS_PASTE 0x47677DCDu   /* a 3D picture laid over a menu: the player in Edit Player */
+static int wide_vs_is(u32 hash, u32 which) { return hash == which || hash == (which ^ 0x6A09E667u); }
+/* Two more lines for the main 2D program, steered by vp_posoffset.w, which nothing else uses (wide_2d sets it for a draw).
+ * Above 0: a corner at the left or right edge of the title's screen goes to the edge of the picture. Below 0: nothing is
+ * drawn beyond the title's screen. Only in a wide picture, so that a program's text is otherwise what it always was. */
+static void wide_vs_lines(char* hlsl, size_t cap, u32 hash)
+{
+    static const char anchor[] = "Out.pos = float4(_p.xyz * vp_posscale.xyz + _p.w * vp_posoffset.xyz, _p.w);";
+    static const char add[] = " if (vp_posoffset.w > 0.0 && abs(_p.x) >= vp_posoffset.w * _p.w)"
+                              " Out.pos.x = sign(_p.x) * (_p.w + max(abs(_p.x) - _p.w, 0.0) * vp_posscale.x);"
+                              " if (vp_posoffset.w < 0.0) Out.pos.x = clamp(Out.pos.x, vp_posoffset.w * _p.w, -vp_posoffset.w * _p.w);";
+    if (!s_wide.on || !wide_vs_is(hash, WIDE_VS_MAIN)) return;
+    char* const at = strstr(hlsl, anchor);
+    const size_t n = sizeof anchor - 1, m = sizeof add - 1;
+    if (!at || strlen(hlsl) + m + 1 > cap) {
+        static int told; if (!told++) fprintf(stderr, "[WIDE] the 2D program %08X has another shape than expected: strips and the score bar are not handled%c", hash, 10);
+        return;
+    }
+    memmove(at + n + m, at + n, strlen(at + n) + 1);
+    memcpy(at + n, add, m);
+}
+
 static int vp_get_vs(const rsx_state* st)
 {
     if (!st || st->vp_ucode_bytes < 16) return -1;
@@ -2871,6 +2947,7 @@ static int vp_get_vs(const rsx_state* st)
             at += n;
         }
     }
+    wide_vs_lines(hlsl, sizeof hlsl, hash);      /* RSX_ASPECT; pipe_vs_text does the same */
     /* VP_CBTEST=1: vp_posscale.x is always 1 in a correctly bound per-draw
      * constant buffer. Where the GPU reads 0 there instead, emit the bypass
      * position -- geometry appearing means the shader saw an empty cbuffer. */
@@ -3427,15 +3504,19 @@ static u32 dr_sampled_units(const D3D12DrawRecord* dr)
 /* ---- A pipeline from its key, in three steps that run on any thread (rsx_d3d12_pipelines.c) ---- */
 #define FP_TEXT_MAX RSX_FP_HLSL_BUFFER_SIZE
 static u32 vp_hash_ucode(const u8* p, u32 n);
-/* RSX_SCALE: a program that reads the pixel's position gets it in the title's pixels. Others are not touched. */
+/* RSX_SCALE: a program that reads the pixel's position gets it in the title's pixels. Others are not touched. With
+ * RSX_ASPECT a pixel of the title's is not as wide as it is high on the host, and x has a factor of its own
+ * (vp_record_cb fills both in). */
 static int fp_wpos_to_guest(char* hlsl, u32 cap)
 {
     static const char* const entries[] = { "main(PSInput input) : SV_TARGET {\n", "main(PSInput input) {\n" };
-    static const char line[] = "    input.position.xy *= _rsx_b1_head[4].w;\n";
+    static const char same[] = "    input.position.xy *= _rsx_b1_head[4].w;\n";
+    static const char each[] = "    input.position.xy *= float2(_rsx_b1_head[0].z, _rsx_b1_head[4].w);\n";
     if (!gx_scaled() || !strstr(hlsl, "_rsx_wpos(input.position)")) return 0;
+    const char* const line = s_wide.on ? each : same;
     char* body = NULL;
     for (int i = 0; i < 2 && !body; i++) { char* at = strstr(hlsl, entries[i]); if (at) body = at + strlen(entries[i]); }
-    const size_t len = strlen(hlsl), n = sizeof line - 1;
+    const size_t len = strlen(hlsl), n = strlen(line);
     if (!body || !strstr(hlsl, "_rsx_b1_head[5]") || len + n + 1 > cap) return -1;
     memmove(body + n, body, len - (size_t)(body - hlsl) + 1);
     memcpy(body, line, n);
@@ -3445,7 +3526,12 @@ static u32 pipe_program_hash(int fragment, const u8* code, u32 len)
 {
     return fragment ? rsx_fp_code_hash(code, len) : vp_hash_ucode(code, len);
 }
-static int pipe_vs_text(const u8* code, u32 len, char* text) { return vp_decompile(code, len, text, FP_TEXT_MAX); }
+static int pipe_vs_text(const u8* code, u32 len, char* text)
+{
+    const int n = vp_decompile(code, len, text, FP_TEXT_MAX);
+    if (n > 0 && s_wide.on) wide_vs_lines(text, FP_TEXT_MAX, vp_hash_ucode(code, len));     /* as vp_get_vs gives it */
+    return n;
+}
 /* 1. The fragment program's HLSL. fp_addr is 0 when no draw asked yet; only messages and debug switches use it. */
 static int pipe_ps_text(const RsxPipeKey* k, const u8* fpu, u32 fp_addr, char* hlsl, char* tmp)
 {
@@ -5171,6 +5257,214 @@ static void vc_store(u32 slot, int vs, const rsx_state* st, const float vpx[8], 
     s_d3d.draws[slot].vc_from = 0;
 }
 
+/* ---- RSX_ASPECT: a picture wider than the title's (NCAA Football 14) ---------
+ * After the ultrawide work of another port of this title (recomp-ultrawide-handoff-b36), on this renderer's own render
+ * size. Three parts: the camera, the 2D, and three pictures that follow neither rule.
+ *   RSX_ASPECT_DBG=1  each camera once, and the scenes with a camera of their own
+ *   RSX_ASPECT_DBG=2  also the wide 2D draws, each with the rule it got; 3: all 2D draws */
+static void wide_shape(void)        /* what RSX_ASPECT asks for: once, from the environment alone (ncaa_wide_on) */
+{
+    static int done;
+    if (done) return;
+    done = 1;
+    const char* const v = getenv("RSX_ASPECT"); unsigned w = 0, h = 0;
+    if (!v || !*v) return;
+    if (rsx_enhance_aspect(v, &w, &h) == 2) {       /* auto: the main display, in real pixels whatever Windows scales */
+        DEVMODEA dm; memset(&dm, 0, sizeof dm); dm.dmSize = sizeof dm;
+        if (EnumDisplaySettingsA(NULL, ENUM_CURRENT_SETTINGS, &dm)) rsx_enhance_display_shape(dm.dmPelsWidth, dm.dmPelsHeight, &w, &h);
+    }
+    s_wide.w = w; s_wide.h = h;
+}
+static int wide_dbg(void) { static int v = -1; if (v < 0) { const char* e = getenv("RSX_ASPECT_DBG"); v = e ? atoi(e) : 0; } return v; }
+
+/* The camera. Every ordinary 3D scene hands its camera to the title's renderer through SetCamera, guest function 005A8730
+ * (the virtual entry 005A87F0 and two callers inside the renderer), right before the scene is culled and drawn:
+ *   r3 this, r4 view number, r5 a flag byte, r6 view matrix, r7 projection, r8 a vector, f1 horizontal angle, f2 height / width,
+ *   f3 near, f4 far, and flags on the stack at +0x84
+ * It copies them into one of its views, 0xC0 bytes each. This is that copy, and for a 16:9 perspective camera in a wide
+ * picture the copy's projection is k times as large in x, with the angle and height / width the culling uses to match. The
+ * vertical view stays the camera's, so the picture shows more at the sides. Shadow maps and other views are left alone,
+ * and the title's own matrix is put back: it also places labels over players with it, and those belong to the 2D, which is
+ * laid out for 16:9. ppu_loader.cpp puts this in the function's place; the body is here because a build with it there ran
+ * slower in 16:9 too, where it is never called. */
+extern uint8_t* vm_base;
+static inline u32 wide_rd32(u32 a) { u32 v; memcpy(&v, vm_base + a, 4); return __builtin_bswap32(v); }
+static inline void wide_wr32(u32 a, u32 v) { v = __builtin_bswap32(v); memcpy(vm_base + a, &v, 4); }
+static inline float wide_rdf(u32 a) { const u32 v = wide_rd32(a); float x; memcpy(&x, &v, 4); return x; }
+static inline void wide_wrf(u32 a, float x) { u32 v; memcpy(&v, &x, 4); wide_wr32(a, v); }
+int ncaa_wide_on(void);                                             /* both for ppu_loader.cpp */
+void ncaa_set_camera(uint64_t* gpr, double* fpr, uint32_t lr);
+int ncaa_wide_on(void) { wide_shape(); return s_wide.w != 0; }      /* asked before the renderer starts: is the camera to be hooked? */
+void ncaa_set_camera(uint64_t* gpr, double* fpr, uint32_t lr)
+{
+    const u32 m = (u32)gpr[7], v4 = (u32)gpr[8];
+    const float k = s_wide.k; float x0[4]; int restore = 0;
+    if (m && k < 1.0f) {
+        const float x = wide_rdf(m), y = wide_rdf(m + 20u), w = wide_rdf(m + 44u);
+        const int full = w == -1.0f && x > 0.0f && y > 0.0f && y / x > 1.70f && y / x < 1.86f;     /* a 16:9 view, not widened yet */
+        if (wide_dbg()) {
+            static struct { u32 lr, id; int r; float s; } seen[128]; static int n; int q = 0;
+            const u32 id = (u32)gpr[4]; const int r = x > 0.0f ? (int)(y / x * 100.0f) : -1;
+            while (q < n && !(seen[q].lr == lr && seen[q].id == id && seen[q].r == r && seen[q].s == wide_rdf(v4))) q++;
+            if (q == n && n < 128) {
+                seen[n].lr = lr; seen[n].id = id; seen[n].r = r; seen[n].s = wide_rdf(v4); n++;
+                fprintf(stderr, "[WIDE] camera from %08X, view %u, matrix %08X: x %.4f y %.4f w %.1f, vector %.4f %.4f %.4f %.4f, angle %.4f, h/w %.4f: %s%c",
+                        lr, id, m, (double)x, (double)y, (double)w, (double)wide_rdf(v4), (double)wide_rdf(v4 + 4u), (double)wide_rdf(v4 + 8u),
+                        (double)wide_rdf(v4 + 12u), fpr[1], fpr[2], full ? "widened" : "as it is", 10);
+            }
+        }
+        if (full) {     /* all of x: the player previews in the menus are off centre (row 2) */
+            restore = 1;
+            for (u32 i = 0; i < 4u; i++) { x0[i] = wide_rdf(m + 16u * i); wide_wrf(m + 16u * i, x0[i] * k); }
+        }
+        const double a = fpr[1], s = fpr[2];
+        if (a > 0.01 && a < 3.1 && s > 0.55 && s < 0.575) {
+            fpr[1] = (double)(float)(2.0 * atan(tan(a * 0.5) / (double)k)); fpr[2] = (double)(float)(s * (double)k);
+        }
+    }
+    {
+        const u32 v = (u32)gpr[3] + (u32)gpr[4] * 0xC0u;
+        vm_base[v + 0xE0u] = (uint8_t)gpr[5];
+        memmove(vm_base + ((v + 0xF0u) & ~15u), vm_base + ((u32)gpr[6] & ~15u), 64);
+        memmove(vm_base + ((v + 0x130u) & ~15u), vm_base + (m & ~15u), 64);
+        memmove(vm_base + ((v + 0x170u) & ~15u), vm_base + (v4 & ~15u), 16);
+        wide_wr32(v + 0x190u, wide_rd32((u32)gpr[1] + 0x84u));
+        for (u32 i = 0; i < 4u; i++) wide_wrf(v + 0x180u + 4u * i, (float)fpr[1 + i]);
+    }
+    if (restore) for (u32 i = 0; i < 4u; i++) wide_wrf(m + 16u * i, x0[i]);
+}
+
+/* The 2D. The title's menus, HUD and wipes are laid out for a 16:9 screen and drawn with a few vertex programs of their
+ * own into the display's surfaces, which are wider now. Each such draw gets one rule when it is recorded:
+ *   KEEP     x pressed by k around the middle of the screen: text, logos, panels keep their shape. Everything else
+ *   STRETCH  left alone: a plain bar or fade that covers both edges still does
+ *   FILL     a full-screen photo fills the width and keeps its shape, and loses some at the top and at the bottom
+ *   PIN      a strip or band that reaches a screen edge: its corners there go to the edge of the picture
+ *   CUT      a piece of the score bar parked just outside the screen: pressed, and nothing drawn outside the 16:9 part
+ * KEEP, STRETCH and FILL only change vp_posscale and vp_posoffset; PIN and CUT need wide_vs_lines. */
+static _Alignas(64) struct { u32 prim, first, count; int indexed; u32 pad[12]; } s_wd_req;      /* the draw being recorded, as the title asked for it */
+/* b: the draw's bounds on the title's screen, -1 to 1. *out: one of its triangles or quads lies wholly left or right of it.
+ * Returns 0 when they are not known: more than 96 vertices (a long run of quads is text) or one behind the eye. */
+static __attribute__((noinline)) int wide_bounds(const rsx_state* st, float b[4], int* out)
+{
+    extern u32 cellGcmResolveLocated(int local, u32 offset);
+    const u32 n = s_wd_req.count;
+    if (!n || n > 96u) return 0;
+    const float (*c)[4] = (const float (*)[4])st->vertex_constants;
+    const int wide = ((st->index_array_dma >> 4) & 0xF) != 1;       /* 32-bit indices */
+    const u8* ip = NULL;
+    if (s_wd_req.indexed) {
+        const u32 ea = cellGcmResolveLocated((st->index_array_dma & 0xF) == 0, st->index_array_offset);
+        if (ea == 0xFFFFFFFFu || !vm_base) return 0;
+        ip = vm_base + ea + (size_t)s_wd_req.first * (wide ? 4u : 2u);
+    }
+    b[0] = b[1] = 1e9f; b[2] = b[3] = -1e9f; *out = 0;
+    const u32 group = s_wd_req.prim == RSX_PRIMITIVE_TRIANGLES ? 3u : s_wd_req.prim == RSX_PRIMITIVE_QUADS ? 4u : n;
+    float g0 = 1e9f, g1 = -1e9f;
+    for (u32 i = 0; i < n; i++) {
+        u32 vi = s_wd_req.first + i;
+        if (ip) vi = wide ? ((u32)ip[i * 4] << 24 | (u32)ip[i * 4 + 1] << 16 | (u32)ip[i * 4 + 2] << 8 | ip[i * 4 + 3])
+                          : ((u32)ip[i * 2] << 8 | ip[i * 2 + 1]);
+        float v[4] = { 0, 0, 0, 1 }, r[4], q[4], o[4];
+        rsx_fetch_attrib(st, 0, vi, v);
+        for (int k = 0; k < 4; k++) r[k] = v[0] * c[256][k] + v[1] * c[257][k] + v[2] * c[258][k] + c[259][k];
+        for (int k = 0; k < 4; k++) q[k] = r[0] * c[260][k] + r[1] * c[261][k] + r[2] * c[262][k] + c[263][k];
+        for (int k = 0; k < 4; k++) o[k] = q[0] * c[264][k] + q[1] * c[265][k] + q[2] * c[266][k] + q[3] * c[267][k];
+        if (!(o[3] > 1e-6f)) return 0;
+        const float x = o[0] / o[3], y = o[1] / o[3];
+        if (x < b[0]) b[0] = x;
+        if (y < b[1]) b[1] = y;
+        if (x > b[2]) b[2] = x;
+        if (y > b[3]) b[3] = y;
+        if (x < g0) g0 = x;
+        if (x > g1) g1 = x;
+        if (i % group == group - 1u) { if (g0 >= 0.999f || g1 <= -0.999f) *out = 1; g0 = 1e9f; g1 = -1e9f; }
+    }
+    return 1;
+}
+/* vpx: vp_posscale and vp_posoffset of the draw being recorded, four numbers each. */
+static __attribute__((noinline)) void wide_2d(const rsx_state* st, int vs_idx, const D3D12DrawRecord* dr, float* vpx)
+{
+    if (!dr || vs_idx < 0 || vs_idx >= s_d3d.vp_vs_n) return;
+    const VPVSEntry* const vs = &s_d3d.vp_vs[vs_idx];
+    const u32 h = vs->hash;
+    const int wall = wide_vs_is(h, WIDE_VS_WALL), paste = wide_vs_is(h, WIDE_VS_PASTE), lines = wide_vs_is(h, WIDE_VS_MAIN);
+    const int on_wide = (dr_scale(dr) & GX_WIDE) != 0;       /* drawn into a surface of the picture's shape, not into a texture */
+    const float k = s_wide.k;
+    if (!wall && !paste && !lines && !wide_vs_is(h, WIDE_VS_OTHER)) {
+        /* A 3D scene. Its camera is wide already (ncaa_set_camera), except the one of the conference logo between a play and
+         * its replay, which never goes through SetCamera: a 16:9 projection that got here as it was is widened here, in
+         * clip space. A scene that is wide already fails the test, so nothing is widened twice. */
+        const float (*c)[4] = (const float (*)[4])st->vertex_constants;
+        const int cam = (vs->c_used[156 >> 5] >> (156 & 31) & 1u) || (vs->c_used[160 >> 5] >> (160 & 31) & 1u);    /* reads vp_c[156] or [160] */
+        if (cam && on_wide && c[162][3] == -1.0f && c[163][3] == 0.0f && c[160][0] > 0.0f && c[160][1] == 0.0f &&
+            c[161][1] > c[160][0] * 1.70f && c[161][1] < c[160][0] * 1.86f) {
+            vpx[0] *= k;
+            static u64 last;
+            if (wide_dbg()) { if (s_d3d.frame_count > last + 100u) fprintf(stderr, "[WIDE] frame %u: a scene with a camera of its own, x %.4f y %.4f, program %08X%c", (unsigned)s_d3d.frame_count, (double)c[160][0], (double)c[161][1], h, 10); last = s_d3d.frame_count; }
+        }
+        return;
+    }
+    if (!on_wide) return;
+    /* The dark wall behind the menus is a model that ends at the edges of a 16:9 view: undo the wider camera for it. */
+    static u64 menu_at;                                               /* the last frame with that wall */
+    if (wall) { vpx[0] /= k; menu_at = s_d3d.frame_count; return; }
+    enum { KEEP, STRETCH, FILL, PIN, CUT }; int how = KEEP, out = 0;
+    float b[4] = { 0, 0, 0, 0 }, fill = 1.0f;
+    const int ok = wide_bounds(st, b, &out), dbg = wide_dbg();
+    const u32 tw = TEX_ON(dr, 0) ? dr->tex[0].w : 0u, th = TEX_ON(dr, 0) ? dr->tex[0].h : 0u;
+    /* A 3D scene drawn into a picture of its own and laid over the menu (the player in Edit Player, 160 pixels to the right):
+     * that picture is wide already, so it keeps its size and only its distance from the middle follows the menu. */
+    if (paste && ok && tw == s_d3d.width && th == s_d3d.height) {
+        if (dbg) { static int n; if (n < 40) { n++; fprintf(stderr, "[WIDE2D] frame %u: pasted picture, x %.3f..%.3f y %.3f..%.3f%c", (unsigned)s_d3d.frame_count, (double)b[0], (double)b[2], (double)b[1], (double)b[3], 10); } }
+        vpx[4] += (k - 1.0f) * (b[0] + b[2]) * 0.5f; return;
+    }
+#define NEAR_(v, t) ((v) > (t) - 0.012f && (v) < (t) + 0.012f)
+    if (ok) {
+        const float hh = b[3] - b[1];
+        const int l = b[0] <= -0.985f, r = b[2] >= 0.985f;
+        const int le = l && b[0] >= -1.03f, re = r && b[2] <= 1.03f;       /* ends at that edge */
+        if (tw >= 1024u && th >= 512u && b[2] - b[0] > 1.6f && hh > 1.2f && tw * 9u == th * 16u) {
+            /* A photo behind a menu or a loading screen keeps its shape and fills the width: it grows, and its top and
+             * bottom go. One that shrinks into a card ends up at the size of the elements around it. */
+            how = FILL; fill = ((b[2] - b[0]) * 0.5f - 0.82f) / 0.16f; fill = fill < 0.0f ? 0.0f : fill > 1.0f ? 1.0f : fill;
+        } else if (((NEAR_(b[0], -1.0f) && NEAR_(b[2], 0.6f)) || (NEAR_(b[0], 0.6f) && NEAR_(b[2], 1.0f))) &&
+                   ((NEAR_(b[1], -0.422f) && NEAR_(b[3], 1.0f)) || NEAR_(b[3], -0.422f)) && s_wd_req.count == 6u && tw >= 256u) {
+            how = FILL;                                    /* the same, cut into 1024 + 256 by 512 + 208 pixels */
+        } else if (((le || re) && hh < 0.2f && (tw <= 64u || th <= 8u) && s_wd_req.count <= 12u) ||
+                   (le && re && s_wd_req.count <= 12u)) {        /* (or a band, or a piece left and a piece right of a panel) */
+            how = PIN;      /* pieces of a strip that reach an edge: their ends there stay there, the rest goes with the strip */
+        } else if (l && r) how = STRETCH;
+        /* The score bar parks pieces just off the title's screen; a wider picture would show them. The rows of tiles of a
+         * menu that run off the screen go on to the edge of the picture instead. Only below y -0.65: used more widely, CUT
+         * took the last letter of QUIT GAME in the pause menu. */
+        else if (out && b[3] < -0.65f && s_d3d.frame_count > menu_at + 2u) how = CUT;
+        if (!lines) how = how == PIN ? (l && r ? STRETCH : KEEP) : how == CUT ? KEEP : how;      /* its shader has no such lines */
+    }
+#undef NEAR_
+    if (dbg >= 2) {
+        static struct { u32 raw; int x0, y0, x1, y1; } seen[2048]; static u32 ns;
+        const u32 raw = TEX_ON(dr, 0) ? dr->tex[0].raw : 0u;
+        const int x0 = (int)(b[0] * 50), y0 = (int)(b[1] * 50), x1 = (int)(b[2] * 50), y1 = (int)(b[3] * 50); u32 i = 0;
+        for (; i < ns; i++) if (seen[i].raw == raw && seen[i].x0 == x0 && seen[i].y0 == y0 && seen[i].x1 == x1 && seen[i].y1 == y1) break;
+        if (i == ns && ns < 2048u && (dbg >= 3 || (ok && (out || b[2] - b[0] > 1.0f)))) {
+            seen[ns].raw = raw; seen[ns].x0 = x0; seen[ns].y0 = y0; seen[ns].x1 = x1; seen[ns].y1 = y1; ns++;
+            fprintf(stderr, "[WIDE2D] frame %u: %u vertices%s, bounds %s x %.3f..%.3f y %.3f..%.3f, texture 0x%X %ux%u, viewport %u,%u %ux%u, fp 0x%X: %s%c",
+                    (unsigned)s_d3d.frame_count, s_wd_req.count, s_wd_req.indexed ? " by index" : "", ok ? "known" : "not known", (double)b[0], (double)b[2],
+                    (double)b[1], (double)b[3], raw, tw, th, dr->vp_x, dr->vp_y, dr->vp_w, dr->vp_h, dr->fp_addr,
+                    how == STRETCH ? "STRETCH" : how == FILL ? "FILL" : how == PIN ? "PIN" : how == CUT ? "CUT" : "KEEP", 10);
+        }
+    }
+    if (how == STRETCH) return;
+    if (how == FILL) { const float f = k + (1.0f - k) * fill; vpx[0] *= f; vpx[1] *= f / k; return; }
+    if (how == PIN) { vpx[0] *= k; vpx[7] = 0.97f; return; }       /* read by the lines wide_vs_lines adds */
+    if (how == CUT) { vpx[0] *= k; vpx[7] = -k; return; }
+    /* KEEP, around the middle of the screen, which is not the middle of a viewport that is only part of it. */
+    const float vw = dr->vp_w >= 2u ? (float)dr->vp_w : (float)s_d3d.width;
+    vpx[0] *= k;
+    vpx[4] = vpx[4] * k + (1.0f - k) * ((float)s_d3d.width - 2.0f * (float)(dr->vp_w >= 2u ? dr->vp_x : 0u) - vw) / vw;
+}
+
 /* Snapshot the VP constant bank + viewport epilogue for one draw into its
  * vp_cb slot. Runs at record time so every draw keeps the constants that
  * were live when the guest issued it. */
@@ -5209,7 +5503,11 @@ static void vp_record_cb(u32 slot, int vs_idx, const D3D12DrawRecord* dr)
         } else {
             ts[16] = 0.0f; ts[17] = 0.0f; ts[18] = 7.0f; ts[19] = 0.0f;
         }
-        if (dr && gx_scaled()) ts[19] = 4.0f / (float)dr_scale(dr);     /* fp_wpos_to_guest */
+        if (dr && gx_scaled()) {                                        /* fp_wpos_to_guest */
+            const u32 s4 = dr_scale(dr);
+            ts[19] = 4.0f / (float)(s4 & 0xFFu);
+            if (s_wide.on) ts[2] = s4 & GX_WIDE ? (float)s_d3d.width / (float)s_d3d.hw : ts[19];
+        }
         if (s_gfx.grass) {                                              /* rsx_grass.h: the camera's height, the sun */
             const float (*c)[4] = st->vertex_constants;
             const int sun = fabsf(rsx_dot3(c[204], c[204]) - 1.0f) < 1e-3f && c[204][1] > 0.02f;
@@ -5392,6 +5690,7 @@ static void vp_record_cb(u32 slot, int vs_idx, const D3D12DrawRecord* dr)
                if (lock < 0) { const char* le = getenv("DBG_LOCK"); lock = le ? atoi(le) : 0; }
                if (lock && s_lock_valid) { ux = s_lock_x; uy = s_lock_y; }
                vpx[0] = k; vpx[1] = k; vpx[4] = -ux * k; vpx[5] = -uy * k; } }
+    if (s_wide.on) wide_2d(st, vs_idx, dr, vpx);      /* RSX_ASPECT */
 
     /* Garbage-projection fallback (vkcube; see the original comment). */
     int uses_c03 = (vs_idx >= 0 && vs_idx < s_d3d.vp_vs_n)
@@ -5755,7 +6054,7 @@ static int off_rt_get(u32 off, u32 w, u32 h, u32 rsx_fmt)
     D3D12_RESOURCE_DESC td = {0};
     td.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
     r->s4 = gx_scale_of(w, h, 0);
-    td.Width = gx_len(w, r->s4); td.Height = gx_len(h, r->s4); td.DepthOrArraySize = 1; td.MipLevels = 1;
+    td.Width = gx_len_x(w, r->s4); td.Height = gx_len(h, r->s4); td.DepthOrArraySize = 1; td.MipLevels = 1;
     td.Format = want_fmt; td.SampleDesc.Count = 1;
     td.Layout = D3D12_TEXTURE_LAYOUT_UNKNOWN;
     td.Flags = D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
@@ -6314,7 +6613,7 @@ static int off_ds_get(u32 off, u32 w, u32 h, u32 s4)
     D3D12_HEAP_PROPERTIES hp = {0}; hp.Type = D3D12_HEAP_TYPE_DEFAULT;
     D3D12_RESOURCE_DESC td = {0};
     td.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
-    td.Width = gx_len(w, s4); td.Height = gx_len(h, s4); td.DepthOrArraySize = 1; td.MipLevels = 1;
+    td.Width = gx_len_x(w, s4); td.Height = gx_len(h, s4); td.DepthOrArraySize = 1; td.MipLevels = 1;
     td.Format = DXGI_FORMAT_R24G8_TYPELESS; td.SampleDesc.Count = 1;
     td.Flags = D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL;
     D3D12_CLEAR_VALUE cv = {0};
@@ -6605,15 +6904,15 @@ static void composite_present(u32 fi)
     u32 cw = r->w < s_d3d.width  ? r->w : s_d3d.width;
     u32 ch = r->h < s_d3d.height ? r->h : s_d3d.height;
     if (!cw || !ch) return;
-    if (s_gfx.s4 != 4u) {               /* two scales, or fractions of a texel: draw it */
+    if (gx_shown() != 4u) {             /* two scales, or fractions of a texel: draw it */
         D3D12_CPU_DESCRIPTOR_HANDLE rv;
         const D3D12_RESOURCE_STATES was = r->st;
-        const D3D12_RECT from = gx_rect(0, 0, gx_len(cw, r->s4), gx_len(ch, r->s4));
+        const D3D12_RECT from = gx_rect(0, 0, gx_len_x(cw, r->s4), gx_len(ch, r->s4));
         s_d3d.rtv_heap->lpVtbl->GetCPUDescriptorHandleForHeapStart(s_d3d.rtv_heap, &rv);
         rv.ptr += (SIZE_T)fi * s_d3d.rtv_descriptor_size;
         off_rt_transition(i, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
-        gx_pass(s_d3d.cmd_list, r->s4 == s_gfx.s4 ? GX_POINT : GX_LINEAR, rv, DXGI_FORMAT_R8G8B8A8_UNORM,
-                gx_rect(0, 0, gx_len(cw, s_gfx.s4), gx_len(ch, s_gfx.s4)), r->res, &from, NULL, 0);
+        gx_pass(s_d3d.cmd_list, r->s4 == gx_shown() ? GX_POINT : GX_LINEAR, rv, DXGI_FORMAT_R8G8B8A8_UNORM,
+                gx_rect(0, 0, gx_len_x(cw, gx_shown()), gx_len(ch, gx_shown())), r->res, &from, NULL, 0);
         off_rt_transition(i, was);
         return;
     }
@@ -6697,7 +6996,7 @@ static void guest_fb_present(u32 fi)
       D3D12_RANGE wr = {0, (SIZE_T)up_pitch * gh};
       up->lpVtbl->Unmap(up, 0, &wr); }
 
-    if (s_gfx.s4 != 4u) { gx_show_upload(fi, up, gw, gh, up_pitch); return; }
+    if (gx_shown() != 4u) { gx_show_upload(fi, up, gw, gh, up_pitch); return; }
     D3D12_RESOURCE_BARRIER gb = {0};
     gb.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
     gb.Transition.pResource   = s_d3d.render_targets[fi];
@@ -6800,7 +7099,7 @@ static void scanout_auto_present(u32 fi)
       D3D12_RANGE wr = {0, (SIZE_T)up_pitch * gh};
       up->lpVtbl->Unmap(up, 0, &wr); }
 
-    if (s_gfx.s4 != 4u) { gx_show_upload(fi, up, gw, gh, up_pitch); return; }
+    if (gx_shown() != 4u) { gx_show_upload(fi, up, gw, gh, up_pitch); return; }
     D3D12_RESOURCE_BARRIER gb = {0};
     gb.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
     gb.Transition.pResource   = s_d3d.render_targets[fi];
@@ -6886,12 +7185,13 @@ static void record_blit(const PendingBlit* copy)
     const int via_low = s4 != 4u && d4 == 4u;       /* an enlarged surface into one that is not: its reduced copy */
     if (via_low) rt_low_refresh(s_d3d.cmd_list, s);
     const D3D12_RESOURCE_STATES ss = s_d3d.off_rt[s].st, ds = s_d3d.off_rt[d].st;
-    if (d4 != 4u && ((sx | sy | dx | dy | w | h) * d4 % 4u || s4 != d4)) {      /* the other way, or between host pixels */
-        const D3D12_RECT from = gx_rect(gx_len(sx, s4), gx_len(sy, s4), gx_len(w, s4), gx_len(h, s4));
+    /* (a wide surface: always, as its host pixels do not fall on the title's) */
+    if (d4 != 4u && ((sx | sy | dx | dy | w | h) * d4 % 4u || s4 != d4 || (d4 & GX_WIDE))) {      /* the other way, or between host pixels */
+        const D3D12_RECT from = gx_rect_of(sx, sy, w, h, s4);
         off_rt_transition(s, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
         off_rt_transition(d, D3D12_RESOURCE_STATE_RENDER_TARGET);
         gx_pass(s_d3d.cmd_list, s4 == d4 ? GX_POINT : GX_LINEAR, off_rt_rtv(d), (DXGI_FORMAT)s_d3d.off_rt[d].dxgi,
-                gx_rect(gx_len(dx, d4), gx_len(dy, d4), gx_len(w, d4), gx_len(h, d4)), s_d3d.off_rt[s].res, &from, NULL, 0);
+                gx_rect_of(dx, dy, w, h, d4), s_d3d.off_rt[s].res, &from, NULL, 0);
     } else {
     off_rt_transition(s, D3D12_RESOURCE_STATE_COPY_SOURCE);
     off_rt_transition(d, D3D12_RESOURCE_STATE_COPY_DEST);
@@ -7797,7 +8097,7 @@ static void render_frame(void)
             float dvp_x = 0, dvp_y = 0, dvp_w = 0, dvp_h = 0;  /* per-draw, for DRAWARGS */
             int cur_m[3] = {-1, -1, -1};           /* MRT B/C/D: -1 = unbound   */
             int cur_z = -1, cur_nc = 0, force_rebind = 0;   /* OffDS bound (-1 = shared buffer) */
-            u32 cur_s4 = s_gfx.s4;                 /* the bound target's scale (OffRT.s4) */
+            u32 cur_s4 = gx_shown();               /* the bound target's scale (OffRT.s4) */
             D3D12_CPU_DESCRIPTOR_HANDLE cur_dsv = dsv_handle;
             double _rec0 = perf_on() ? perf_now() : 0.0;
             int seen_small_vp = 0, captured = 0;
@@ -7812,7 +8112,7 @@ static void render_frame(void)
                 if (d == post_at) { gp_pass_begin(0xAAu, s_d3d.hw, s_d3d.hh, 0); gx_post(post_slot); }
                 if (!dr->is_vp) continue;
                 const u32 sampled = dr->is_clear ? 0 : dr_sampled_units(dr);
-                if (s_gfx.s4 != 4u && !dr->is_clear)
+                if (gx_shown() != 4u && !dr->is_clear)
                     FOR_TEX(dr, _u)
                         if (dr->tex_rt[_u] >= 0 && (sampled & (1u << _u)) && dr_reads_low(dr, _u)) rt_low_refresh(s_d3d.cmd_list, dr->tex_rt[_u]);
                 FOR_TEX(dr, _u) {
@@ -7907,8 +8207,10 @@ static void render_frame(void)
                     vp_last_w = vp.Width; vp_last_h = vp.Height;
                     gp_pass_begin(dr->no_color ? dr->zeta_off : dr->rt_off, (u32)vp.Width, (u32)vp.Height, dr->no_color);
                     /* Sizes above are the title's; from here on they are the host surface's. */
-                    cur_s4 = want >= 0 ? s_d3d.off_rt[want].s4 : dr->no_color && wantz >= 0 ? s_d3d.off_ds[wantz].s4 : s_gfx.s4;
-                    vp.Width *= (float)cur_s4 / 4.0f; vp.Height *= (float)cur_s4 / 4.0f;
+                    cur_s4 = want >= 0 ? s_d3d.off_rt[want].s4 : dr->no_color && wantz >= 0 ? s_d3d.off_ds[wantz].s4 : gx_shown();
+                    if (cur_s4 & GX_WIDE) { const u32 across = gx_len_x((u32)vp.Width, cur_s4); vp.Width = (float)across; }
+                    else vp.Width *= (float)cur_s4 / 4.0f;
+                    vp.Height *= gx_up(cur_s4);
                     D3D12_RECT sc = {0, 0, (LONG)vp.Width, (LONG)vp.Height};
                     s_d3d.cmd_list->lpVtbl->OMSetRenderTargets(s_d3d.cmd_list, dr->no_color ? 0 : nrt,
                                                                dr->no_color ? NULL : rh, FALSE, &cur_dsv);
@@ -8002,8 +8304,8 @@ static void render_frame(void)
                           if (x1 > (LONG)tw) x1 = (LONG)tw;
                           if (y1 > (LONG)th) y1 = (LONG)th;
                           if (x1 > x0 && y1 > y0 && (x0 > 0 || y0 > 0 || x1 < (LONG)tw || y1 < (LONG)th)) {
-                              clr_rc.left = (LONG)gx_len((u32)x0, cur_s4); clr_rc.top = (LONG)gx_len((u32)y0, cur_s4);
-                              clr_rc.right = (LONG)gx_len((u32)x1, cur_s4); clr_rc.bottom = (LONG)gx_len((u32)y1, cur_s4);
+                              clr_rc.left = (LONG)gx_len_x((u32)x0, cur_s4); clr_rc.top = (LONG)gx_len((u32)y0, cur_s4);
+                              clr_rc.right = (LONG)gx_len_x((u32)x1, cur_s4); clr_rc.bottom = (LONG)gx_len((u32)y1, cur_s4);
                               clr_n = 1; clr_p = &clr_rc;
                               static int cdb = -1, cn = 0; if (cdb < 0) cdb = getenv("RT_CLEAR_RECT_DBG") ? 1 : 0;
                               if (cdb && cn < 200) { cn++; fprintf(stderr, "[CLEARRECT] rt=0x%X %ux%u rect=%ld,%ld-%ld,%ld mask=0x%X\n",
@@ -8080,8 +8382,11 @@ static void render_frame(void)
                     }
                     dvp_x = dvp.TopLeftX; dvp_y = dvp.TopLeftY;
                     dvp_w = dvp.Width;    dvp_h = dvp.Height;
-                    const float up = (float)cur_s4 / 4.0f;
-                    dvp.TopLeftX *= up; dvp.TopLeftY *= up; dvp.Width *= up; dvp.Height *= up;
+                    const float up = gx_up(cur_s4);
+                    if (cur_s4 & GX_WIDE) {     /* its edges, each to the nearest host pixel: viewports that touch still do */
+                        const u32 x0 = gx_len_x((u32)dvp.TopLeftX, cur_s4), x1 = gx_len_x((u32)(dvp.TopLeftX + dvp.Width), cur_s4);
+                        dvp.TopLeftX = (float)x0; dvp.Width = (float)(x1 - x0); dvp.TopLeftY *= up; dvp.Height *= up;
+                    } else { dvp.TopLeftX *= up; dvp.TopLeftY *= up; dvp.Width *= up; dvp.Height *= up; }
                     D3D12_RECT dsc = {(LONG)dvp.TopLeftX, (LONG)dvp.TopLeftY,
                                       (LONG)(dvp.TopLeftX + dvp.Width),
                                       (LONG)(dvp.TopLeftY + dvp.Height)};
@@ -10902,6 +11207,7 @@ static void d3d12_draw_arrays_impl(void* ud, u32 primitive, u32 first, u32 count
 
     if (!s_d3d.pipeline_ready || !s_d3d.vb_mapped) return;
     if (count == 0 || count > MAX_VERTICES) return;
+    if (s_wide.on) { s_wd_req.prim = primitive; s_wd_req.first = first; s_wd_req.count = count; s_wd_req.indexed = 0; }       /* for wide_2d */
     if (gpu_vtx_on() && gf_record(primitive, first, count, 0)) return;
     vs_arrays(s_d3d.current_rsx_state, primitive, count);
 
@@ -11148,6 +11454,7 @@ static void d3d12_draw_indexed_impl(void* ud, u32 primitive, u32 first, u32 coun
     }
     if (!s_d3d.pipeline_ready) return;
     if (count == 0 || count > MAX_VERTICES) return;
+    if (s_wide.on) { s_wd_req.prim = primitive; s_wd_req.first = first; s_wd_req.count = count; s_wd_req.indexed = 1; }       /* for wide_2d */
     if (gpu_vtx_on() && gf_record(primitive, first, count, 1)) return;
     if (!s_d3d.vp_vb_mapped || !s_d3d.vp_root_sig) return;
 
@@ -11933,6 +12240,17 @@ int rsx_d3d12_backend_init(u32 width, u32 height, const char* title)
       rsx_enhance_parse(&s_gfx, gx_setting, bad, sizeof bad);
       if (bad[0]) fprintf(stderr, "[ENHANCE] not understood, left off:%s\n", bad); }
     s_d3d.hw = width * s_gfx.s4 / 4u; s_d3d.hh = height * s_gfx.s4 / 4u;
+    wide_shape();
+    if (s_wide.w) {         /* RSX_ASPECT: as high as RSX_SCALE makes it, and as wide as the shape says */
+        u32 hw = rsx_enhance_wide(s_d3d.hh, s_wide.w, s_wide.h);
+        if (hw > 16384u) hw = 16384u;       /* the widest texture there is */
+        if (hw > s_d3d.hw) {
+            s_wide.on = 1; s_wide.k = (float)(((double)width * s_d3d.hh) / ((double)height * hw));
+            fprintf(stderr, "[ENHANCE] RSX_ASPECT: a picture of %ux%u where it was %ux%u; the camera and the 2D by %.4f\n",
+                    hw, s_d3d.hh, s_d3d.hw, s_d3d.hh, (double)s_wide.k);
+            s_d3d.hw = hw;
+        }
+    }
     s_d3d.clear_color[0] = 0.0f;
     s_d3d.clear_color[1] = 0.0f;
     s_d3d.clear_color[2] = 0.1f;

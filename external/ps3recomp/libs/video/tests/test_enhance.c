@@ -26,10 +26,16 @@ static void set(const char* scale, const char* aniso, const char* aa, const char
     const char* v[] = { "RSX_SCALE", scale, "RSX_ANISO", aniso, "RSX_AA", aa, "RSX_SHARPEN", sharpen, "RSX_OUTPUT", output, NULL };
     vars = v; rsx_enhance_parse(&s, get, bad, sizeof bad); vars = NULL;
 }
+static void set1(const char* name, const char* value)       /* one variable, not known until the test runs */
+{
+    const char* v[] = { name, value, NULL };
+    vars = v; rsx_enhance_parse(&s, get, bad, sizeof bad); vars = NULL;
+}
 static int off(void)
 {
     return s.s4 == 4 && !s.aniso && !s.aa && s.sharpen == 0 && !s.out_w && !s.out_h && !s.fsr && s.shadow4 == 4 && s.bloom == 1 &&
-           s.glare == 1 && s.dof == 1 && s.ao == 0 && s.fog == 0 && !s.grass && !rsx_enhance_grades(&s) && !s.hdr;
+           s.glare == 1 && s.dof == 1 && s.ao == 0 && s.fog == 0 && !s.grass && !rsx_enhance_grades(&s) && !s.hdr &&
+           !s.aspect_w && !s.aspect_h && !s.aspect_auto && !s.fullscreen;
 }
 static int near_to(float a, float b) { return fabsf(a - b) <= 1e-4f * fabsf(b); }
 
@@ -144,6 +150,59 @@ int main(void)
     SET("RSX_GRASS", "ON"); CHECK(s.grass == RSX_GRASS_ON && !*bad);
     SET("RSX_GRASS", "2"); CHECK(off() && strstr(bad, "RSX_GRASS=2"));
     SET("RSX_HDR", "force"); CHECK(s.hdr == RSX_HDR_FORCE && s.hdr_peak == 0 && !*bad);
+
+    /* The picture's shape. Only one wider than 16:9 is a setting; 16:9 in any spelling is "off". */
+    static const struct { const char* v; unsigned w, h; } shapes[] = {
+        { "21:9", 21, 9 }, { "32:9", 32, 9 }, { "3440x1440", 3440, 1440 }, { "3440X1440", 3440, 1440 }, { "2560:1080", 2560, 1080 },
+        { "5120x1440", 5120, 1440 }, { "3840x1080", 3840, 1080 }, { "64:27", 64, 27 }, { "43:18", 43, 18 }, { "17:9", 17, 9 } };
+    for (size_t i = 0; i < sizeof shapes / sizeof shapes[0]; i++) {
+        set1("RSX_ASPECT", shapes[i].v);
+        CHECK(s.aspect_w == shapes[i].w && s.aspect_h == shapes[i].h && !s.aspect_auto && !*bad);
+        CHECK(s.s4 == 4 && !s.out_w && !s.fullscreen);
+    }
+    static const char* const plain[] = { "16:9", "1280x720", "1920:1080", "3840x2160", "off", "OFF", "0", "" };
+    for (size_t i = 0; i < sizeof plain / sizeof plain[0]; i++) { set1("RSX_ASPECT", plain[i]); CHECK(off() && !*bad); }
+    SET("RSX_ASPECT", "auto"); CHECK(s.aspect_auto && !s.aspect_w && !s.aspect_h && !*bad);
+    SET("RSX_ASPECT", "AUTO"); CHECK(s.aspect_auto && !*bad);
+    static const char* const unfit[] = { "16:10", "4:3", "1:1", "33:9", "48:9", "5760x1080", "21", "21:", ":9", "21:9:1", "21-9", "wide", "2.33", "21:0", "0:9",
+                                         "-21:9", "21:-9", "21:9 ", "99999999999:9", "1e3:9" };
+    for (size_t i = 0; i < sizeof unfit / sizeof unfit[0]; i++) {
+        set1("RSX_ASPECT", unfit[i]);
+        CHECK(off() && strstr(bad, "RSX_ASPECT="));
+    }
+    SET("RSX_ASPECT", "21:9", "RSX_SCALE", "1440p", "RSX_FULLSCREEN", "1");
+    CHECK(s.aspect_w == 21 && s.aspect_h == 9 && s.s4 == 8 && s.fullscreen == 1 && !*bad);
+    SET("RSX_FULLSCREEN", "on"); CHECK(s.fullscreen == 1 && !*bad);
+    SET("RSX_FULLSCREEN", "0"); CHECK(off() && !*bad);
+    SET("RSX_FULLSCREEN", "off"); CHECK(off() && !*bad);
+    SET("RSX_FULLSCREEN", "2"); CHECK(off() && strstr(bad, "RSX_FULLSCREEN=2"));
+    { unsigned w, h;
+      CHECK(rsx_enhance_aspect("auto", &w, &h) == 2 && !w && !h);
+      CHECK(rsx_enhance_aspect("21:9", &w, &h) == 1 && w == 21 && h == 9);
+      CHECK(rsx_enhance_aspect("16:9", &w, &h) == 1 && !w && !h);
+      CHECK(rsx_enhance_aspect("4:3", &w, &h) == 0 && !w && !h);
+      /* auto: the display's own shape, at most 32:9, and nothing on one that is not wider than 16:9 */
+      CHECK(rsx_enhance_display_shape(3440, 1440, &w, &h) == 1 && w == 3440 && h == 1440);
+      CHECK(rsx_enhance_display_shape(2560, 1080, &w, &h) == 1 && w == 2560 && h == 1080);
+      CHECK(rsx_enhance_display_shape(5120, 1440, &w, &h) == 1 && w == 5120 && h == 1440);
+      CHECK(rsx_enhance_display_shape(5760, 1080, &w, &h) == 1 && w == 32 && h == 9);
+      CHECK(rsx_enhance_display_shape(1920, 1080, &w, &h) == 0 && !w && !h);
+      CHECK(rsx_enhance_display_shape(2560, 1440, &w, &h) == 0 && rsx_enhance_display_shape(1920, 1200, &w, &h) == 0);
+      CHECK(rsx_enhance_display_shape(1080, 1920, &w, &h) == 0 && rsx_enhance_display_shape(0, 0, &w, &h) == 0);
+      /* the width that goes with a height: whole and even (so within a pixel and a half), and exact where the shape allows it */
+      CHECK(rsx_enhance_wide(720, 21, 9) == 1680 && rsx_enhance_wide(1440, 21, 9) == 3360 && rsx_enhance_wide(720, 32, 9) == 2560);
+      CHECK(rsx_enhance_wide(1440, 3440, 1440) == 3440 && rsx_enhance_wide(720, 3440, 1440) == 1720 && rsx_enhance_wide(1080, 2560, 1080) == 2560);
+      CHECK(rsx_enhance_wide(2160, 32, 9) == 7680 && rsx_enhance_wide(4320, 32, 9) == 15360 && rsx_enhance_wide(900, 43, 18) == 2150);
+      for (unsigned q = 4; q <= 24; q++) for (size_t i = 0; i < sizeof shapes / sizeof shapes[0]; i++) {
+          const unsigned hh = 720 * q / 4, hw = rsx_enhance_wide(hh, shapes[i].w, shapes[i].h);
+          const double shape = (double)shapes[i].w / shapes[i].h;
+          CHECK(!(hw & 1u) && hw > hh * 16 / 9 && hw <= 15360 && fabs((double)hw - hh * shape) <= 1.5 + 1e-9);
+      }
+      /* a wide picture into a window: bars above and below in one that is less wide, at the sides in one that is wider */
+      unsigned x, y;
+      rsx_enhance_fit(3440, 1440, 1720, 720, &x, &y, &w, &h); CHECK(x == 0 && y == 0 && w == 3440 && h == 1440);
+      rsx_enhance_fit(1920, 1080, 1680, 720, &x, &y, &w, &h); CHECK(x == 0 && y == 128 && w == 1920 && h == 823);
+      rsx_enhance_fit(5120, 1440, 1680, 720, &x, &y, &w, &h); CHECK(x == 880 && y == 0 && w == 3360 && h == 1440); }
 
     /* The projection and view-projection of a recorded frame, by columns. */
     float p[4];
