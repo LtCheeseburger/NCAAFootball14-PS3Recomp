@@ -61,7 +61,8 @@ setup, your own disc dump (BLUS31159), the official v1.02 update, and RPCS3 to d
 2. Download the ZIP from the [release page](https://github.com/LtCheeseburger/NCAAFootball14-PS3Recomp/releases/tag/PerfTest-Dev-2026-12-30)
    and extract all of it to a folder of your own.
 3. Start `NCAA14-Launcher.exe`, choose the disc folder, the update folder and the decrypted `EBOOT.ELF`, and press **SET UP**.
-   It runs once. You can use the PC meanwhile, and it continues where it was if you stop it.
+   It runs once and shows about how long is left: 7 minutes on a Ryzen 9 9900X, longer on smaller PCs.
+   You can use the PC meanwhile, and it continues where it was if you stop it.
 4. Press **PLAY**. Then please [send the performance log](docs/perf-test.md).
 
 Never pass on `game.dll` or `EBOOT.ELF`: they contain the game.

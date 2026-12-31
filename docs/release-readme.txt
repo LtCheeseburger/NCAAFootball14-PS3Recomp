@@ -24,8 +24,9 @@ Set up and play
   2. Start NCAA14-Launcher.exe. It is not signed, so Windows may warn you:
      "More info", then "Run anyway".
   3. Choose the disc folder, the update folder and EBOOT.ELF.
-  4. Press SET UP. It takes 10 to 60 minutes, once. You can use the PC
-     meanwhile. If you stop it, it continues later where it was.
+  4. Press SET UP. It takes 7 to 60 minutes, once, and the window says
+     about how long is left. You can use the PC meanwhile. If you stop it,
+     it continues later where it was.
   5. Press PLAY. The keyboard works, and so do Xbox, PlayStation and Switch
      controllers. The first start takes a minute or two longer: the window
      stays empty and its title shows how far it is. Leave it open. If you

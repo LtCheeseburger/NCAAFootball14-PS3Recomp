@@ -58,6 +58,31 @@ def main():
     # The two lists name what they should: every import of the library is an export of the program.
     names = [l.strip() for l in open(os.path.join(b.DLL, 'host.def')) if l.startswith('    ')]
     assert 'spu_indirect_branch' in names and 'ps3_indirect_call' in names and len(names) == len(set(names))
+    # The time left that setup shows, on a PC like the reference one and on one with a processor three times as slow
+    # (the update folder waits for the drive): the bar never goes back, and from a fifth of the way on the estimate is
+    # within a fifth of the whole setup.
+    for slow in (1, 3):
+        now, said = [0.], []
+        e = s.Estimate(lambda: now[0], said.append)
+        plan = [('lift', s.REF_LIFT), ('compile', [s.REF_COMPILE[0]]), ('view', [s.REF_VIEW])]
+        lift, comp = slow * sum(s.REF_LIFT), slow * s.REF_COMPILE[0]
+        whole = lift + comp + s.REF_VIEW
+        ends = [slow * sum(s.REF_LIFT[:i + 1]) for i in range(len(s.REF_LIFT) - 1)]
+        e.start('lift', plan); at = 'lift'
+        while now[0] < whole:
+            t = now[0]
+            while t < lift and ends and ends[0] <= t: e.mark(); del ends[0]
+            if t >= lift:
+                step, f = ('compile', (t - lift) / comp) if t < lift + comp else ('view', (t - lift - comp) / s.REF_VIEW)
+                if step != at: e.start(step); at = step
+                # The compilers have nothing to show for the first tenth of their time, as in a real setup.
+                e.report(max(0., f - .1) / .9 if step == 'compile' else f)
+            e.tell()
+            assert t < whole / 5 or abs(e.left - (whole - t)) < whole / 5, (slow, t, e.left, whole - t)
+            now[0] += 1
+        bars = [int(l.split()[1]) for l in said if l.startswith('@progress ')]
+        assert len(bars) == len(said) and bars == sorted(bars) and bars[0] <= 20 and bars[-1] >= 980, said[-3:]
+    assert s.cores(8, 24) == 8 and abs(s.cores(4, 4) - 2.6) < 1e-9 and s.cores(24, 24) > s.cores(14, 24) > 12
     r = subprocess.run([sys.executable, '-I', os.path.join(HERE, 'setup_game.py'), '--elf', 'none.elf'], capture_output=True, text=True,
                        env={k: v for k, v in os.environ.items() if not k.startswith('NCAA')})
     assert r.returncode == 1 and '@failed ' in r.stdout and 'Fix: ' in r.stdout, r.stdout + r.stderr

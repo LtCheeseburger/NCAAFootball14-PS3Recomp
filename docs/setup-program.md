@@ -28,9 +28,27 @@ functions from `ucrtbase.dll`, which is part of Windows.
 
 `tools/setup_game.py` runs them all: check the files, translate (`lift_all.py`), hotfixes, compile and
 link (`build_game_dll.py`), prepare the update folder, delete the working files. A stopped setup keeps
-what is compiled. On a Ryzen 9 9900X (16 jobs, 32 GB) the whole setup takes 10 minutes: 3 to translate, 5 to compile,
-under 2 for the update folder. Two runs give the same `game.dll` apart from its time stamp. `game.dll.txt` records what the
+what is compiled. On a Ryzen 9 9900X (32 GB, 14 compilers at a time) the whole setup of the December 30 release took
+6 minutes 41 seconds: 2.5 minutes to translate, 12 seconds for the rewritten copy, 2.4 minutes to compile, 1.5 for the
+update folder. Two runs give the same `game.dll` apart from its time stamp. `game.dll.txt` records what the
 library was made with; when a later release changes that (`recipe.txt`), the launcher asks for a new setup.
+
+## The time left
+
+The launcher shows "about N minutes left" for the whole setup from the start of the translation on, and the bar
+follows the time, not the number of steps. `setup_game.py` plans each step from the times above and the cores of the
+PC (`Estimate`). A short loop at the start says how fast one core is against the reference PC; after that, what the PC
+needed for the work behind it scales the work ahead. The translation's parts say only when they end, so the clock moves
+the bar between them. The later steps say how many processes they run, which corrects their plan (the free memory
+decides that number, and it changes), and count by the pace of their own progress once a quarter is done. A setup
+that continues plans only what is left.
+
+Two whole setups on the reference PC, with another game running beside them, took 7 min 17 s and 6 min 5 s. The
+first figure shown was right within a minute both times, and with the plan of a quiet PC the figure stays within about
+a minute of the truth to the end (the first run, replayed). Two things move it further off. When the free memory
+changes much between the start and the compile step, the figure is wrong until that step begins: up to 3.5 minutes too
+high in the first run, where 7 compilers were planned and 16 ran. And the update folder took 90 seconds on a folder's first setup
+but 15 on a repeat; the plan counts 88, as a time of the drive, not of the processor.
 
 ## Made for the player's processor
 
