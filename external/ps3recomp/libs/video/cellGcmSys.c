@@ -3376,6 +3376,13 @@ static void gcm_rsx_process_fifo_unlocked(void)
                         s_fifo_getoff += 4 + count * 4;
                         continue;
                     }
+                    /* INLINE_RUN=0: inline vertex words one by one, as before. */
+                    { static int ir = -1; if (ir < 0) { const char* e = getenv("INLINE_RUN"); ir = !(e && *e == '0') && !s_rsx_trace; }
+                      if (ir && legacy_state_live && method == 0x1818u && (type != 0 || count == 1) &&
+                          rsx_inline_array_run(&s_state, vm_base + dea, count)) {
+                          s_fifo_getoff += 4 + count * 4;
+                          continue;
+                      } }
                     for (u32 i = 0; i < count; i++)
                         gcm_3d_method(&s_state, type == 0 ? method + i * 4 : method,
                                       vm_read32(dea + i * 4), legacy_state_live);

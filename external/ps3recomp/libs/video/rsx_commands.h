@@ -431,6 +431,8 @@ int rsx_process_method(rsx_state* state, u32 method, u32 data);
  * runs in one call and returns 1; returns 0, doing nothing, for anything else
  * (the caller then hands the words to rsx_process_method one by one). */
 int rsx_process_vp_run(rsx_state* state, u32 method, const u8* src, u32 count);
+/* `count` NV4097_INLINE_ARRAY words at once. */
+int rsx_inline_array_run(rsx_state* state, const u8* src, u32 count);
 
 /* Process a command buffer segment.
  * buf:  pointer to command buffer data (host memory)

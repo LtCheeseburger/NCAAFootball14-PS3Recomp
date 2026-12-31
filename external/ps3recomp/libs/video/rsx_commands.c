@@ -506,9 +506,31 @@ int rsx_process_vp_run(rsx_state* state, u32 method, const u8* src, u32 count)
     return 0;
 }
 
+/* NV4097_INLINE_ARRAY words that a command hands over together. The handler in rsx_process_method stores each word most
+ * significant byte first, which is how guest memory holds it: one copy. The same effect as `count` calls of
+ * rsx_process_method(state, NV4097_INLINE_ARRAY, word). */
+int rsx_inline_array_run(rsx_state* state, const u8* src, u32 count)
+{
+    if (s_run_count && NV4097_INLINE_ARRAY != s_run_method) index_run_end(state);
+    const u32 room = (u32)(sizeof s_inline - s_inline_n) & ~3u;
+    const u32 n = count * 4u < room ? count * 4u : room;
+    memcpy(s_inline + s_inline_n, src, n);
+    s_inline_n += n;
+    return 1;
+}
+
 int rsx_process_method(rsx_state* state, u32 method, u32 data)
 {
     if (s_run_count && method != s_run_method) index_run_end(state);
+    /* Methods without a handler that this title sends hundreds of thousands of times a second: they went through every
+     * test below to the final return -1. */
+    switch (method) {
+    case 0x1714: case 0x1EF8:
+    case 0x0B40: case 0x0B44: case 0x0B48: case 0x0B4C: case 0x0B50: case 0x0B54: case 0x0B58: case 0x0B5C:
+        { static int tr = -1; if (tr < 0) tr = getenv("RSX_TRACE") ? 1 : 0; if (!tr) return -1; }
+        break;
+    default: break;
+    }
     /* RSX_TRACE=<N>: trace the first N methods (bare "1" keeps the old 250).
      * The fixed 250 was spent entirely on boot-time setup, so the methods around
      * the first real draw -- exactly the ones worth seeing -- were never traced. */
