@@ -2420,7 +2420,7 @@ extern "C" void ydkj_memmove_0036FA74(ppu_context* ctx)
  * it, and a program stays at its address for later draws of the frame. The ring has two segments of 256 KB, meant for one
  * frame each. A frame that needs more goes round it, and draws still to come read what was written over their program:
  * shaders the game never had, each of them compiled. The ring moves to the RSX's window above the video memory the title
- * knows of (localSize), which nothing uses. The last megabyte of the window, from 0xCFF00000, stays free.
+ * knows of (localSize), which nothing uses. The last megabyte of the window, from 0xCFF00000, is PART_RING_EA below.
  * func_00F0D524 is the release at a segment's end; its three callers read the ring's base and segment size after it.
  * FP_RING_STATS=1: every 5 s the most one frame took and the frames that did not fit; with FP_RING=0, of the game's ring. */
 #define FP_RING_EA  0xCF900000u
@@ -2538,6 +2538,41 @@ static void ncaa_thread_sleep_0068F508(ppu_context* ctx)
 #endif
 }
 
+/* func_005E7330 rebuilds one part of a player: this thread blends its shape into a work buffer (func_005C1C70, r5 = r16) and
+ * a job reads it. All parts of a player share one 4 KB buffer, so before each blended part the game waits for every job so
+ * far; when many players appear at once that keeps the job threads on one or two jobs. Here a part gets its own piece of a
+ * ring when a job is still out, and the game waits only when the ring starts over. func_00558928 is "is the job handle
+ * busy?"; from this one call it hands out the piece in r16 and says no.
+ * With the native faces of tools/ppu_hotfix.py there are no such jobs, the handle is never busy and nothing changes here:
+ * this is for processors without AVX2, and NCAA_FACES=0.
+ * PART_RING=0: the game's way. PART_RING_STATS=1: every 5 s the parts that got a piece and the restarts, which wait. */
+#define PART_RING_EA   0xCFF00000u
+#define PART_RING_SIZE 0x00100000u
+static void ncaa_job_busy_00558928(ppu_context* ctx)
+{
+    const uint32_t busy = nv_rd32((uint32_t)ctx->gpr[3] + 4u) != 0u;
+    ctx->gpr[3] = busy;
+    if ((uint32_t)ctx->lr != 0x005E7548u || !busy || !(uint32_t)ctx->gpr[16]) return;
+    static std::atomic<uint64_t> owner{0};              /* the ring belongs to the first thread that comes */
+    uint64_t none = 0; const uint64_t me = (uint64_t)ctx->thread_id + 1;
+    if (!owner.compare_exchange_strong(none, me) && none != me) return;
+    static uint32_t at = PART_RING_SIZE, parts, restarts; static uint64_t t0;
+    static const bool stats = getenv("PART_RING_STATS") != nullptr;
+    const uint32_t count = nv_rd32((uint32_t)ctx->gpr[29] + 8u);                        /* 8 bytes a vertex */
+    if (count > (PART_RING_SIZE - 0x100u) / 8u) return;
+    const uint32_t size = count <= 512u ? 0x1000u : ((count * 8u + 0x7Fu) & ~0x7Fu) + 0x80u;
+    if (at + size > PART_RING_SIZE) { at = 0; restarts++; }                    /* the oldest pieces may still be read */
+    else ctx->gpr[3] = 0;
+    ctx->gpr[16] = PART_RING_EA + at; at += size; parts++;
+    if (stats) {
+        const uint64_t now = GetTickCount64(); if (!t0) t0 = now;
+        if (now - t0 >= 5000) {
+            fprintf(stderr, "[PARTRING] %u parts, %u restarts\n", parts, restarts);
+            t0 = now; parts = restarts = 0;
+        }
+    }
+}
+
 /* A lifted function's host code, entered through a jump to `repl` from now on: direct calls inside game.dll reach
  * it as well as indirect ones. Before any guest thread runs. Refused when two guest functions share the host code. */
 static void ncaa_native_replace(uint32_t guest, ppu_fn repl)
@@ -2574,6 +2609,8 @@ extern "C" void ppu_recomp_register(void)
         ppu_register_function(function_table[i].addr, function_table[i].func);
     { const char* e = getenv("FP_RING"); s_fp_ring_move = !(e && *e == '0'); s_fp_ring_stats = getenv("FP_RING_STATS") != nullptr;
       if (s_fp_ring_move || s_fp_ring_stats) ncaa_native_replace(0x00F0D524u, ncaa_fp_ring_release_00F0D524); }
+    { const char* e = getenv("PART_RING");
+      if (!(e && *e == '0')) ncaa_native_replace(0x00558928u, ncaa_job_busy_00558928); }
     { const char* e = getenv("LOAD_SLEEP"); s_load_sleep = !(e && *e == '0'); s_load_sleep_stats = getenv("LOAD_SLEEP_STATS") != nullptr;
       if (s_load_sleep || s_load_sleep_stats) ncaa_native_replace(0x0068F508u, ncaa_thread_sleep_0068F508); }
     /* Override the mis-lifted optimized memmove with a correct native one. */
