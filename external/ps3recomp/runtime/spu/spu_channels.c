@@ -2112,6 +2112,21 @@ static int spu_ovl_ea_known(uint32_t ea)
     return 1;   /* full (cannot happen): never filter */
 }
 
+/* The same for the sources known by their first 16 bytes: a GET of 512 bytes or more was compared with every one of
+ * them (up to SPU_OVL_SRC_MAX compares, 3 to 5% of a job worker's time), and nearly all such GETs are a job's data.
+ * A bit for each signature, set before the count that publishes its entry: no bit, no entry can match. */
+static _Atomic uint64_t s_ovl_sig_bits[64];
+static unsigned spu_ovl_sig_slot(const uint8_t* first)
+{
+    uint32_t v; memcpy(&v, first, 4);
+    return (v * 0x9E3779B1u) >> 20;
+}
+static int spu_ovl_sig_may(const uint8_t* first)
+{
+    const unsigned h = spu_ovl_sig_slot(first);
+    return (int)((atomic_load_explicit(&s_ovl_sig_bits[h >> 6], memory_order_acquire) >> (h & 63u)) & 1u);
+}
+
 void spu_overlay_register_source(uint32_t content_ea, int image_id)
 {
     if (s_ovl_src_count < SPU_OVL_SRC_MAX) {
@@ -2313,6 +2328,7 @@ void spu_overlay_register_sig(const uint8_t sig[16], int image_id)
         s_ovl_src[s_ovl_src_count].image_id = image_id;
         memcpy(s_ovl_src[s_ovl_src_count].sig, sig, 16);
         s_ovl_src[s_ovl_src_count].has_sig = 1;
+        { const unsigned h = spu_ovl_sig_slot(sig); atomic_fetch_or_explicit(&s_ovl_sig_bits[h >> 6], 1ull << (h & 63u), memory_order_release); }
         atomic_store_explicit(&s_ovl_has_sig, 1, memory_order_release);
         __atomic_store_n(&s_ovl_src_count, s_ovl_src_count + 1, __ATOMIC_RELEASE);
     }
@@ -2433,7 +2449,7 @@ void spu_overlay_note_get(spu_context* ctx, uint32_t ea, const uint8_t* ls, uint
      * Acquire count before the signature flag: if this snapshot contains a
      * signature, its earlier flag publication is visible. A racing future
      * signature can only force an unnecessary scan of the older snapshot. */
-    if ((size < 512 || !atomic_load_explicit(&s_ovl_has_sig, memory_order_acquire)) &&
+    if ((size < 512 || !atomic_load_explicit(&s_ovl_has_sig, memory_order_acquire) || !spu_ovl_sig_may(ls)) &&
         !spu_ovl_ea_known(ea)) return;
     for (int i = 0; i < nsrc; i++) {
         const spu_ovl_src* o = &s_ovl_src[i];

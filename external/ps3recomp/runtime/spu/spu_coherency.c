@@ -47,22 +47,32 @@ static volatile long g_lockline = 0;
  * above the holder's priority could keep it off the CPU for tens of milliseconds.
  * A normal wait is far under a microsecond and never gets here.
  * SPU_LOCKLINE_SLEEP=0 keeps the plain spin. */
+/* 2026-12-30: the waiter that gives up spinning after ~1 ms sleeps on the lock word and is woken when the lock is given
+ * up (0 free, 1 held, 2 held and somebody may be asleep for it), where it slept a blind millisecond before. The spin
+ * itself stays: a lock that put every waiter to sleep after a few pauses was tried the same day, and on three slow
+ * processors it took plays from 59 to 48 frames a second (a queue of sleepers behind a lock that is held for under a
+ * microsecond, each handed on by a wake-up that costs twenty). A waiter that spins past a sleeper can take the lock
+ * without the 2, and then nobody wakes the sleeper: it wakes itself after a millisecond, as before.
+ * SPU_LOCKLINE_SLEEP=0 keeps the plain spin; SPU_LOCKLINE_SLEEP=1 is the Sleep(1) of before. */
+#pragma comment(lib, "synchronization.lib")
 void spu_lockline_lock(void)
 {
-    static int s_sleep = -1;
+    static int s_mode = -1;        /* 0 spin, 1 spin and Sleep(1), 2 spin and sleep on the word */
     unsigned spins = 0, rounds = 0;
     while (_InterlockedExchange(&g_lockline, 1)) {
-        if (s_sleep < 0) { const char* e = getenv("SPU_LOCKLINE_SLEEP"); s_sleep = !(e && e[0] == '0'); }
+        if (s_mode < 0) { const char* e = getenv("SPU_LOCKLINE_SLEEP"); s_mode = e && e[0] == '0' ? 0 : e && e[0] == '1' ? 1 : 2; }
         do {
             _mm_pause();
             if (++spins >= 4096) {
                 spins = 0;
-                if (rounds++ < 6 || !s_sleep) SwitchToThread(); else Sleep(1);
+                if (rounds++ < 6 || !s_mode) SwitchToThread();
+                else if (s_mode == 1) Sleep(1);
+                else { long held = 2; if (_InterlockedExchange(&g_lockline, 2) == 0) return; WaitOnAddress((volatile VOID*)&g_lockline, &held, sizeof held, 1); }
             }
         } while (g_lockline);
     }
 }
-void spu_lockline_unlock(void) { _InterlockedExchange(&g_lockline, 0); }
+void spu_lockline_unlock(void) { if (_InterlockedExchange(&g_lockline, 0) == 2) WakeByAddressSingle((PVOID)&g_lockline); }
 #elif defined(_WIN32)
 /* Non-MSVC Windows keeps the plain spin, without a pthread dependency. */
 #include <stdatomic.h>
