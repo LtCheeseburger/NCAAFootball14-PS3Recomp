@@ -24,6 +24,7 @@
 #include "rsx_present_policy.h"
 #include "rsx_primitives.h"
 #include "rsx_vertex_fetch.h"
+#include "../../runtime/memory/vm_watch.h"
 #include "rsx_texture_layout.h"
 #include "rsx_enhance.h"
 #include "rsx_light.h"
@@ -325,6 +326,8 @@ typedef struct {
     u32 mips_arg;       /* the level count asked for, before the format's own limit */
     u64 uid;            /* of res: never the same for two resources (srv_write_key) */
     TexMem mem;         /* where in a block res lies (rsx_d3d12_texmem.h) */
+    vm_watch_mark mark; /* its pages' write counts when the checksum last matched, while watched */
+    u16 stable; u8 watched;     /* matches in a row; its source pages are read-only (tex_unwritten) */
 } VPTexSlot;
 /* Distinct textures uploadable per frame. */
 #define VP_TEX_SLOTS 1024   /* NCAA 14 in-game: 256 thrashed, ~95 evict+re-decode per frame */
@@ -4323,6 +4326,45 @@ static u32 vp_tex_chain_csum(const u8* base, u32 fmt, const rsx_tex_level* level
 
 /* The checks of the textures the last batch used, by the helpers (rsx_d3d12_jobs.h) from the start of render_frame. A piece
  * works on a copy of what it needs; the graphics thread takes the answer when a draw binds the texture. */
+/* ---- Meshes and textures whose guest pages are watched (runtime/memory/vm_watch.h) ----
+ * One that stayed the same for a while has its pages made read-only, is compared once more under that protection, and is from
+ * then on used without reading its bytes until one of its pages is written. A write takes it back to comparing.
+ * MESH_WATCH=0 and TEX_WATCH=0 turn it off; =check goes on comparing as well and reports every change the watch missed.
+ * WATCH_STATS=1 prints every 600 batches what it does. */
+#define WATCH_MESH_AFTER 60u             /* unchanged batches in a row */
+#define WATCH_TEX_AFTER  30u
+static int s_watch_mesh = -1, s_watch_tex;                   /* 0 off, 1 on, 2 check */
+static u32 s_watch_mesh_left, s_watch_tex_left;              /* how many may start in this batch */
+static struct { unsigned long long skip[2], start[2], stop[2], late[2], missed[2], checked[2]; } s_watch_n;      /* 0 meshes, 1 textures */
+static int watch_mode(const char* name) { const char* e = getenv(name); return !e ? 1 : !strcmp(e, "check") ? 2 : atoi(e) != 0; }
+static void watch_batch(void)
+{
+    if (s_watch_mesh < 0) {
+        s_watch_mesh = watch_mode("MESH_WATCH"); s_watch_tex = watch_mode("TEX_WATCH");
+        if ((s_watch_mesh || s_watch_tex) && !vm_watch_start()) s_watch_mesh = s_watch_tex = 0;
+        fprintf(stderr, "[WATCH] meshes %d, textures %d%c", s_watch_mesh, s_watch_tex, 10);
+    }
+    if (!s_watch_mesh && !s_watch_tex) return;
+    vm_watch_tick(); s_watch_mesh_left = 32u; s_watch_tex_left = 8u;
+    static int on = -1; if (on < 0) on = getenv("WATCH_STATS") || s_watch_mesh == 2 || s_watch_tex == 2;
+    static u32 n; if (!on || ++n % 600u) return;
+    vm_watch_counts c; vm_watch_take_counts(&c);
+    fprintf(stderr, "[WATCH] 600 batches: meshes %llu used unread, %llu started, %llu stopped, %llu changed meanwhile; textures %llu, %llu, %llu, %llu; "
+            "%llu pages closed, %llu refusals, %llu faults, %llu announced writes met them, %llu commits; checked %llu and %llu, MISSED %llu and %llu%c",
+            s_watch_n.skip[0], s_watch_n.start[0], s_watch_n.stop[0], s_watch_n.late[0], s_watch_n.skip[1], s_watch_n.start[1], s_watch_n.stop[1],
+            s_watch_n.late[1], c.pages, c.refused, c.faults, c.announced, c.commits, s_watch_n.checked[0], s_watch_n.checked[1],
+            s_watch_n.missed[0], s_watch_n.missed[1], 10);
+    const unsigned long long m0 = s_watch_n.missed[0], m1 = s_watch_n.missed[1]; memset(&s_watch_n, 0, sizeof s_watch_n);
+    s_watch_n.missed[0] = m0; s_watch_n.missed[1] = m1;
+}
+static vm_watch_span watch_span(u32 ea, u64 bytes)           /* first > last when it does not fit in guest memory */
+{
+    vm_watch_span s = { 1u, 0u };
+    const u64 last = (u64)ea + bytes - 1u;
+    if (bytes && last < (1ull << 32)) { s.first = ea >> 12; s.last = (u32)(last >> 12); }
+    return s;
+}
+
 typedef struct { u32 off, w, h, fmt, pitch, mips; int cube, vol; u32 turn, part, rest; volatile LONG ready; } TexCheck;
 static TexCheck s_tck[VP_TEX_SLOTS]; static short s_tck_of[VP_TEX_SLOTS];     /* the slot's check + 1, 0 = none */
 static void tex_check_piece(u32 i)
@@ -4345,6 +4387,7 @@ static void tex_checks_start(void)
     for (int i = 0; i < VP_TEX_SLOTS; i++) {
         const VPTexSlot* c = &s_d3d.vp_tex[i];
         if (!c->res || (u64)c->last_frame + 1u < (u64)s_d3d.frame_count) continue;      /* `used` still says the last batch */
+        if (c->watched && s_watch_tex == 1) continue;       /* not read unless one of its pages is written */
         TexCheck* t = &s_tck[n]; t->off = c->off; t->w = c->w; t->h = c->h; t->fmt = c->fmt; t->pitch = c->pitch; t->mips = c->mips_arg;
         t->cube = c->cube; t->vol = c->vol; t->turn = c->csum_turn & 3u; t->ready = 0;
         s_tck_of[i] = (short)++n;
@@ -4455,9 +4498,37 @@ static int vp_upload_tex_slot(u32 off, u32 w, u32 h, u32 fmt, int cube, u32 mips
             /* Held from an earlier frame: re-upload only if the guest bytes
              * changed. Most of this scene's textures are static, and converting
              * every one of them every frame was ~70% of the frame's CPU time. */
+            const vm_watch_span span = watch_span(c->off, (u64)(checksum_faces - 1u) * face_stride + chain_bytes);
+            if (c->watched) {
+                if (vm_watch_unwritten(&span, 1, &c->mark)) {
+                    if (s_watch_tex == 2) {
+                        int same = TEX_CSUM(vm_base + c->off, -1) == c->csum;
+                        for (int k = 0; k < 4; k++) same &= TEX_CSUM(vm_base + c->off, k) == c->csum_part[k];
+                        s_watch_n.checked[1]++;
+                        /* A write between the two looks is the watch's to report at the next one, not a miss. */
+                        if (!same && vm_watch_unwritten(&span, 1, &c->mark) && s_watch_n.missed[1]++ < 16)
+                            fprintf(stderr, "[WATCH] MISSED: texture 0x%08X %ux%u fmt 0x%X changed unseen%c", c->off, w, h, fmt, 10);
+                    }
+                    c->used = 1; c->csum_epoch = s_tex_epoch; s_tex_ctr[3]++; s_watch_n.skip[1]++; return i;
+                }
+                c->watched = 0; c->stable = 0; s_watch_n.stop[1]++;
+            }
             const u32 turn = c->csum_turn++ & 3u;
             const int ahead = tex_checked(i, turn, c);
-            if (ahead >= 0 ? ahead : TEX_CSUM(vm_base + c->off, (int)turn) == c->csum_part[turn] && TEX_CSUM(vm_base + c->off, -1) == c->csum) { c->used = 1; c->csum_epoch = s_tex_epoch; s_tex_ctr[3]++; return i; }
+            if (ahead >= 0 ? ahead : TEX_CSUM(vm_base + c->off, (int)turn) == c->csum_part[turn] && TEX_CSUM(vm_base + c->off, -1) == c->csum) {
+                c->used = 1; c->csum_epoch = s_tex_epoch; s_tex_ctr[3]++;
+                if (s_watch_tex && ++c->stable >= WATCH_TEX_AFTER && s_watch_tex_left) {
+                    c->stable = 0;
+                    if (vm_watch_protect(&span, 1)) {
+                        s_watch_tex_left--;
+                        int same = TEX_CSUM(vm_base + c->off, -1) == c->csum;
+                        for (int k = 0; k < 4 && same; k++) same = TEX_CSUM(vm_base + c->off, k) == c->csum_part[k];
+                        if (same && vm_watch_mark_now(&span, 1, &c->mark)) { c->watched = 1; s_watch_n.start[1]++; }
+                        else s_watch_n.late[1]++;       /* the next check finds the change */
+                    }
+                }
+                return i;
+            }
             s_tex_ctr[4]++;
             slot = i; break;                      /* stale: fall through and redo */
         }
@@ -5006,6 +5077,7 @@ static int vp_upload_tex_slot(u32 off, u32 w, u32 h, u32 fmt, int cube, u32 mips
         s_d3d.cmd_list->lpVtbl->ResourceBarrier(s_d3d.cmd_list, 1, &b);
     }
 
+    t->watched = 0; t->stable = 0;
     t->off = off; t->key = key_off; t->w = w; t->h = h; t->fmt = fmt;
     t->cube = cube; t->vol = vol; t->used = 1; t->mips = mips; t->mips_arg = mips_arg; t->pitch = pitch_arg;
     { t->csum = TEX_CSUM(vm_base + off, -1); t->csum_epoch = s_tex_epoch;
@@ -6910,7 +6982,7 @@ static void render_frame(void)
     s_batch_part = (u32)s_d3d.vp_parity;
     gpu_time_read(); gp_read();
     { extern unsigned cellGcm_flip_request_count(void); s_tex_epoch = cellGcm_flip_request_count() + 1u; }
-    tm_report(); tex_checks_start();
+    tm_report(); watch_batch(); tex_checks_start();
     rdoc_frame_begin(s_d3d.draw_count);
     if (s_bt_on) bt_keys();
 
@@ -10534,6 +10606,8 @@ typedef struct {
     u32 lo, hi, nverts, nidx, vb, ib;    /* vb, ib: byte offsets in the buffer */
     u32 used, skip_until, gen, seq;      /* seq: its place in s_mc_ring */
     u8  state, changes;                  /* 0 empty, 1 seen, 2 in the buffer */
+    u8  watched, stable;                 /* its guest pages are read-only (vm_watch.h); reuses in a row */
+    vm_watch_mark mark;
 } MeshEnt;
 static MeshEnt* s_mc;
 static struct { u32 off, size, ent, gen, used; } *s_mc_ring; /* what lies in the buffer, oldest first; used: last batch that draws it */
@@ -10597,6 +10671,33 @@ static u64 mesh_conv_hash(const rsx_state* st, u32 first, u32 count, int indexed
     return h;
 }
 
+/* The guest bytes a mesh is read from: vertices lo..hi of each array, and its indices. */
+static int mesh_spans(const rsx_fetch_range* rg, int nr, u32 lo, u32 hi, u32 iea, u32 ibytes, vm_watch_span out[17])
+{
+    int n = 0;
+    for (int r = 0; r < nr; r++) {
+        u32 more; const u32 at = rsx_fetch_range_first(&rg[r], lo, hi, &more);
+        const u64 first = (u64)rg[r].ea + (u64)at * rg[r].stride;
+        out[n] = first >> 32 ? watch_span(0, 0) : watch_span((u32)first, (u64)more * rg[r].stride + rg[r].bytes);
+        if (out[n].first > out[n].last) return 0;
+        n++;
+    }
+    if (ibytes) { out[n] = watch_span(iea, ibytes); if (out[n].first > out[n].last) return 0; n++; }
+    return n;
+}
+static u64 mesh_vhash(const rsx_fetch_range* rg, int nr, u32 lo, u32 hi)
+{
+    extern uint8_t* vm_base;
+    u64 vh = 13;
+    for (int r = 0; r < nr; r++) {
+        u32 more; const u32 at = rsx_fetch_range_first(&rg[r], lo, hi, &more);
+        const u64 n = (u64)more * rg[r].stride + rg[r].bytes;
+        vh = rsx_bytes_hash(vm_base + rg[r].ea + (u64)at * rg[r].stride, n, vh);
+        s_mc_st.hashed += n;
+    }
+    return vh;
+}
+
 /* The cache's entry for this draw, or NULL when it is to be drawn the normal way and forgotten. *hit: use the copy. */
 static MeshEnt* mesh_find(const rsx_state* st, u32 first, u32 count, int indexed, int* hit)
 {
@@ -10627,6 +10728,25 @@ static MeshEnt* mesh_find(const rsx_state* st, u32 first, u32 count, int indexed
     static int memo = -1; if (memo < 0) { const char* q = getenv("MESH_MEMO"); memo = !q ? 1 : !strcmp(q, "check") ? 2 : atoi(q) != 0; }
     const int again = memo == 1 && e && e->used == s_mc_batch;
     s_mesh_again += again;
+    vm_watch_span sp[17]; int nsp = 0; const u32 isp = iea + first * isz, bsp = indexed ? count * isz : 0u;
+    if (e && e->watched && !again) {
+        int same = e->state == 2 && vm_watch_epoch_same(&e->mark);
+        if (!same && e->state == 2) { nsp = mesh_spans(rg, nr, e->lo, e->hi, isp, bsp, sp); same = nsp && vm_watch_unwritten(sp, nsp, &e->mark); }
+        if (same && s_watch_mesh == 2) {
+            const int differ = (indexed && rsx_bytes_hash(ip, (u64)count * isz, 11) != e->ihash) || mesh_vhash(rg, nr, e->lo, e->hi) != e->vhash;
+            if (!nsp) nsp = mesh_spans(rg, nr, e->lo, e->hi, isp, bsp, sp);
+            s_watch_n.checked[0]++;
+            if (differ && vm_watch_unwritten(sp, nsp, &e->mark) && s_watch_n.missed[0]++ < 16)
+                fprintf(stderr, "[WATCH] MISSED: mesh fp=0x%X first=%u count=%u changed unseen%c", st->shader_program, first, count, 10);
+        }
+        if (same) {
+            e->used = s_mc_batch; e->changes = 0; s_mc_st.hit++; s_watch_n.skip[0]++;
+            s_mc_ring[e->seq % MC_RING_N].used = s_mc_batch;
+            *hit = 1;
+            return e;
+        }
+        e->watched = 0; e->stable = 0; s_watch_n.stop[0]++;
+    }
     const u64 ih = again ? e->ihash : indexed ? rsx_bytes_hash(ip, (u64)count * isz, 11) : 1u;
     u32 lo, hi;
     if (!indexed) { lo = first; hi = first + count - 1u; }
@@ -10642,12 +10762,7 @@ static MeshEnt* mesh_find(const rsx_state* st, u32 first, u32 count, int indexed
     const int dense = hi < (1u << 20) && hi - lo <= count * 2u + 64u;       /* else the hash reads too much */
     u64 vh = 13;
     if (again) vh = e->vhash;
-    else if (dense) for (int r = 0; r < nr; r++) {
-        u32 more; const u32 at = rsx_fetch_range_first(&rg[r], lo, hi, &more);
-        const u64 n = (u64)more * rg[r].stride + rg[r].bytes;
-        vh = rsx_bytes_hash(vm_base + rg[r].ea + (u64)at * rg[r].stride, n, vh);
-        s_mc_st.hashed += n;
-    }
+    else if (dense) vh = mesh_vhash(rg, nr, lo, hi);
     if (memo == 2 && e && e->used == s_mc_batch) {
         static unsigned long long n, bad; n++;
         if ((e->ihash != ih || e->vhash != vh) && bad++ < 16) fprintf(stderr, "[MESH] changed within a batch: fp=0x%X first=%u count=%u%c", st->shader_program, first, count, 10);
@@ -10663,13 +10778,24 @@ static MeshEnt* mesh_find(const rsx_state* st, u32 first, u32 count, int indexed
     }
     e->used = s_mc_batch;
     if (e->ihash != ih || e->vhash != vh || !dense) {
-        e->ihash = ih; e->vhash = vh; e->lo = lo; e->hi = hi; e->state = 1; e->gen = 0;
+        e->ihash = ih; e->vhash = vh; e->lo = lo; e->hi = hi; e->state = 1; e->gen = 0; e->watched = 0; e->stable = 0;
         if (!dense || ++e->changes >= 3) { e->skip_until = s_mc_batch + (dense ? 120u : 100000u); e->changes = 2; }
         s_mc_st.changed++;
         return NULL;
     }
     if (e->state != 2) return e;
     e->changes = 0;
+    if (s_watch_mesh > 0 && !again && !e->watched && ++e->stable >= WATCH_MESH_AFTER && s_watch_mesh_left) {
+        e->stable = 0;
+        nsp = mesh_spans(rg, nr, lo, hi, isp, bsp, sp);
+        if (nsp && vm_watch_protect(sp, nsp)) {
+            s_watch_mesh_left--;
+            /* Once more, now that nobody can write them unseen. */
+            if ((!indexed || rsx_bytes_hash(ip, (u64)count * isz, 11) == e->ihash) && mesh_vhash(rg, nr, lo, hi) == e->vhash &&
+                vm_watch_mark_now(sp, nsp, &e->mark)) { e->watched = 1; s_watch_n.start[0]++; }
+            else s_watch_n.late[0]++;           /* the next draw of it finds the change */
+        }
+    }
     if (s_mc_mode == 2 && mesh_conv_hash(st, first, count, indexed) != e->conv && s_mc_st.bad++ < 16)
         fprintf(stderr, "[MESH] CHECK: a reused mesh differs (fp=0x%X first=%u count=%u)%c", st->shader_program, first, count, 10);
     s_mc_st.hit++;
