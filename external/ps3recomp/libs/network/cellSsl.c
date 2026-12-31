@@ -7,6 +7,7 @@
 
 #include "cellSsl.h"
 #include "../../runtime/ppu/ppu_memory.h"   /* vm_write32 -- out-params are guest EAs */
+#include "../../runtime/memory/vm_watch.h"
 #include <stdio.h>
 #include <string.h>
 
@@ -116,8 +117,10 @@ s32 cellSslGetRandomNumber(u8* buf, u32 size)
         return (s32)CELL_SSL_ERROR_INVALID_ARG;
 
 #ifdef _WIN32
+    vm_host_write_begin(buf, size);
     NTSTATUS status = BCryptGenRandom(NULL, buf, size,
                                        BCRYPT_USE_SYSTEM_PREFERRED_RNG);
+    vm_host_write_end(buf, size);
     if (status != 0) {
         /* Fallback: fill with pseudo-random */
         for (u32 i = 0; i < size; i++)

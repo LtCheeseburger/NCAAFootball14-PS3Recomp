@@ -7,6 +7,7 @@
 
 #include "cellFsUtility.h"
 #include "../../runtime/ppu/ppu_memory.h"   /* GUEST_PTR, vm_write*: guest EA -> host pointer */
+#include "../../runtime/memory/vm_watch.h"
 #include <stdio.h>
 #include <string.h>
 #include <sys/stat.h>
@@ -64,7 +65,9 @@ s32 cellFsUtilReadFile(const char* path, void* buf, u64 bufSize, u64* bytesRead)
     FILE* f = fopen(path, "rb");
     if (!f) return (s32)CELL_FS_UTIL_ERROR_NOT_FOUND;
 
+    vm_host_write_begin(buf, (size_t)bufSize);
     size_t n = fread(buf, 1, (size_t)bufSize, f);
+    vm_host_write_end(buf, (size_t)bufSize);
     fclose(f);
 
     if (bytesRead) vm_write64((u32)(uintptr_t)bytesRead, (u64)n);

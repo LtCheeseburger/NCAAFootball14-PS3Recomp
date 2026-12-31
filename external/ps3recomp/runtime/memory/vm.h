@@ -140,6 +140,8 @@ static inline uint32_t vm_host_page_size(void)
  * -----------------------------------------------------------------------*/
 extern uint8_t* vm_base;
 
+#include "vm_watch.h"   /* vm_host_write_begin/_end: around every change of a page's protection */
+
 #ifndef _WIN32
 /* mprotect over the host pages covering [addr, addr+size). */
 static inline int vm__mprotect_pages(uint32_t addr, uint32_t size, int prot)
@@ -304,8 +306,10 @@ static inline int32_t vm_commit(uint32_t addr, uint32_t size)
     size = VM_ALIGN_UP(size, VM_PAGE_SIZE);
 
 #ifdef _WIN32
-    if (!VirtualAlloc(vm_base + addr, size, MEM_COMMIT, PAGE_READWRITE))
-        return CELL_ENOMEM;
+    vm_host_write_begin(vm_base + addr, size);      /* pages that are there already become writable */
+    void* const got = VirtualAlloc(vm_base + addr, size, MEM_COMMIT, PAGE_READWRITE);
+    vm_host_write_end(vm_base + addr, size);
+    if (!got) return CELL_ENOMEM;
 #else
     if (vm__mprotect_pages(addr, size, PROT_READ | PROT_WRITE) != 0)
         return CELL_ENOMEM;
@@ -328,8 +332,10 @@ static inline int32_t vm_protect(uint32_t addr, uint32_t size, int read, int wri
     else if (exec)             prot = PAGE_EXECUTE;
 
     DWORD old;
-    if (!VirtualProtect(vm_base + addr, size, prot, &old))
-        return CELL_EFAULT;
+    vm_host_write_begin(vm_base + addr, size);
+    const BOOL ok = VirtualProtect(vm_base + addr, size, prot, &old);
+    vm_host_write_end(vm_base + addr, size);
+    if (!ok) return CELL_EFAULT;
 #else
     int prot = PROT_NONE;
     if (read)  prot |= PROT_READ;

@@ -1111,8 +1111,10 @@ s32 sys_get_random_number(void* buf, u64 size)
 #ifdef _WIN32
     /* Use BCryptGenRandom on Windows */
     #include <bcrypt.h>
+    vm_host_write_begin(buf, (size_t)size);
     NTSTATUS status = BCryptGenRandom(NULL, (PUCHAR)buf, (ULONG)size,
                                        BCRYPT_USE_SYSTEM_PREFERRED_RNG);
+    vm_host_write_end(buf, (size_t)size);
     if (status != 0) {
         /* Fallback: fill with simple pseudo-random */
         u8* p = (u8*)buf;

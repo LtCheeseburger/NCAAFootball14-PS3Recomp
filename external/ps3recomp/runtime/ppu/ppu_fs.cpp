@@ -83,6 +83,7 @@ extern "C" void     vm_write64(uint64_t a, uint64_t v);
 #include "../platform/win32_backtrace.h"   /* RtlCaptureStackBackTrace / GetModuleHandleA on POSIX */
 #include "ps3emu/log_first.h"
 #include "ps3emu/ps3_env_once.h"   /* ps3_env_once: each switch looked up once */
+#include "../memory/vm_watch.h"    /* vm_host_write_begin/_end around reads into guest memory */
 
 /* Host root that the PS3 mount points map into (dir containing PS3_GAME). */
 extern "C" const char* ppu_vfs_root = ".";
@@ -515,9 +516,11 @@ static void cellFsRead(ppu_context* ctx)
     uint64_t raw_nbytes = ctx->gpr[5];
     long fpos_before = ftell(f);
     if (ppu_vm_size && (uint64_t)buf + nbytes > ppu_vm_size) nbytes = ppu_vm_size - buf;
+    vm_host_write_begin(vm_base + buf, (size_t)nbytes);
     fs_prefault(buf, nbytes);
     fs_set_dir(fd, f, 1);
     size_t n = fs_timed_read(vm_base + buf, (size_t)nbytes, f, fd);   /* raw bytes, no swap */
+    vm_host_write_end(vm_base + buf, (size_t)nbytes);
     /* PS3_FSLOG_EOF=<fd>,<bytes>: report end-of-file past <bytes> on one descriptor.
      * The intro cinematic is 28 seconds and this port renders it at a few frames
      * a second, so it cannot be watched to its end -- truncating the stream makes
@@ -1032,6 +1035,7 @@ static void cellFsAioRead(ppu_context* ctx)
     int32_t err = CELL_FS_ENOENT;
     if (FILE* f = fd_file(fd)) {
         if (ppu_vm_size && (uint64_t)buf + size > ppu_vm_size) size = ppu_vm_size - buf;
+        vm_host_write_begin(vm_base + buf, (size_t)size);
         fs_prefault(buf, size);
         /* AIO reads are absolute: they must not move the fd's own position,
          * and the guest issues them from several threads at once (FIOS media
@@ -1046,6 +1050,7 @@ static void cellFsAioRead(ppu_context* ctx)
             n = fs_timed_read(vm_base + buf, (size_t)size, f, fd);
         if (pos >= 0) HOST_FSEEK64(f, pos);
         HOST_UNLOCKFILE(f);
+        vm_host_write_end(vm_base + buf, (size_t)size);
         err = CELL_OK;
     }
     if (ps3_env_once("PS3_FSLOG"))

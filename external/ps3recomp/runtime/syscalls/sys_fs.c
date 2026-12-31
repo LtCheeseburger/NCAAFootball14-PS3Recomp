@@ -547,8 +547,10 @@ int64_t sys_fs_read(ppu_context* ctx)
      * fails instead, and fread comes back short. GH3's Bink reader saw that
      * as a read error on every movie and never decoded a frame -- solid green
      * video. ppu_fs.cpp fs_prefault is the same fix for cellFs. */
+    vm_host_write_begin(buf, (size_t)size);
     if (size) vm_commit(buf_addr, (uint32_t)size);
     size_t nread = fread(buf, 1, (size_t)size, f->fp);
+    vm_host_write_end(buf, (size_t)size);
 
     /* PS3_FSTRACE=<n>: every nth read, the fd and the file offset it came from.
      *
