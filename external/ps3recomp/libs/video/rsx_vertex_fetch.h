@@ -71,14 +71,15 @@ void rsx_fetch_attrib(const rsx_state* st, int idx, u32 vi, float out[4]);
 /* rsx_fetch_attrib for many vertices of one draw. _prepare reads each
  * attribute's array setup once: where it lives, its stride and its format.
  * _vertex then only computes addresses and converts, and gives exactly the
- * bytes rsx_fetch_attrib would. Inline arrays and unknown types still go
- * through rsx_fetch_attrib.
+ * bytes rsx_fetch_attrib would. Unknown types still go through
+ * rsx_fetch_attrib, and with INLINE_PLAN=0 inline arrays too.
  *
  * A plan is valid until the vertex state or the IO mapping changes; prepare
  * it again for every draw. */
 typedef struct rsx_fetch_plan_attr {
     u8  index;          /* attribute register, 0..15                      */
     u8  kind;           /* RSX_FP_* in rsx_vertex_fetch.c                 */
+    u8  inl;            /* 1 = among the draw's inline vertices: base is an offset into inline_buf */
     u8  main;           /* 1 = MAIN: ea/page below are a one-entry cache  */
     u32 base;           /* LOCAL: address of element 0; MAIN: its offset  */
     u32 stride;
@@ -98,6 +99,8 @@ void rsx_fetch_plan_prepare(rsx_fetch_plan* plan, const rsx_state* st, u32 mask)
 /* Writes the plan's attributes of vertex `vi` to out[attribute]; the other
  * slots are left alone. Never reads `out`, which may be write-combined. */
 void rsx_fetch_plan_vertex(rsx_fetch_plan* plan, u32 vi, float (*out)[4]);
+/* `count` vertices in a row, out[v * 16 + attribute], the same bytes as _vertex. 0 = nothing written, this plan needs _vertex. */
+int rsx_fetch_plan_run(rsx_fetch_plan* plan, u32 first, u32 count, float (*out)[4]);
 
 /* The guest bytes behind a plan: vertex v reads `bytes` bytes at ea + e * stride of every range, where the element
  * e is v, v / divide or v % modulo. Interleaved attributes share one range. key[] identifies the layout, its

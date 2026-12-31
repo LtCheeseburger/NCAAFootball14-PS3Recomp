@@ -170,15 +170,17 @@ void rsx_fetch_plan_prepare(rsx_fetch_plan* plan, const rsx_state* st, u32 mask)
         const rsx_vertex_attrib* a = &st->vertex_attribs[i];
         p->index = (u8)i;
         p->kind = RSX_FP_SLOW;
-        p->main = 0;
-        if (st->inline_active) continue;
-        if (!a->enabled || a->stride == 0 || !vm_base) {
+        p->main = p->inl = 0;
+        static int inl = -1;
+        if (inl < 0) { const char* e = getenv("INLINE_PLAN"); inl = !(e && *e == '0'); }
+        if (st->inline_active && !inl) continue;
+        if (st->inline_active ? !a->size || !st->inline_buf : !a->enabled || a->stride == 0 || !vm_base) {
             p->kind = RSX_FP_CONST;
             memcpy(p->value, st->vertex_data4f[i], sizeof p->value);
             continue;
         }
         p->divide = p->modulo = 0;
-        if (!rsx_vertex_freq_plain(a->frequency, (st->frequency_divider_op >> i) & 1u)) {
+        if (!st->inline_active && !rsx_vertex_freq_plain(a->frequency, (st->frequency_divider_op >> i) & 1u)) {
             static int nofreq = -1;
             if (nofreq < 0) nofreq = getenv("VP_NOFREQ") ? 1 : 0;
             if (nofreq) { /* every array per vertex */ }
@@ -196,6 +198,7 @@ void rsx_fetch_plan_prepare(rsx_fetch_plan* plan, const rsx_state* st, u32 mask)
         case 7: p->kind = (u8)(RSX_FP_UB256 + n - 1); break;
         default: continue;
         }
+        if (st->inline_active) { p->inl = 1; p->stride = st->inline_stride; p->base = st->inline_attr_off[i]; continue; }
         p->stride = a->stride;
         p->main = (a->offset & 0x80000000u) != 0;
         p->base = a->offset & 0x7FFFFFFFu;
@@ -316,7 +319,7 @@ void rsx_fetch_plan_vertex(rsx_fetch_plan* plan, u32 vi, float (*out)[4])
             }
             ea = a->page_ea + (off & 0xFFFFFu);
         }
-        const u8* p = vm_base + ea;
+        const u8* p = (a->inl ? plan->st->inline_buf : vm_base) + ea;
 #define UNPACK_WIDTHS(fmt) \
         case fmt:     fp_unpack(o, p, fmt, 1); break; \
         case fmt + 1: fp_unpack(o, p, fmt, 2); break; \
@@ -335,6 +338,59 @@ void rsx_fetch_plan_vertex(rsx_fetch_plan* plan, u32 vi, float (*out)[4])
     }
 }
 
+/* An attribute's format is the same for the whole draw: choose it once and convert that attribute for 16 vertices, into
+ * memory of our own. Then the vertices are written in order, as `out` may be write-combined. */
+int rsx_fetch_plan_run(rsx_fetch_plan* plan, u32 first, u32 count, float (*out)[4])
+{
+    enum { BLOCK = 16 };
+    static _Alignas(64) float tmp[BLOCK * 16][4];
+    for (u32 k = 0; k < plan->count; k++) {
+        const rsx_fetch_plan_attr* a = &plan->a[k];
+        if (a->kind == RSX_FP_SLOW || (a->kind != RSX_FP_CONST && (a->divide || a->modulo))) return 0;
+    }
+    for (u32 at = 0; at < count; at += BLOCK) {
+        const u32 n = count - at < BLOCK ? count - at : BLOCK;
+        for (u32 k = 0; k < plan->count; k++) {
+            rsx_fetch_plan_attr* a = &plan->a[k];
+            float (*o)[4] = &tmp[a->index];
+            if (a->kind == RSX_FP_CONST) {
+                const __m128 v = _mm_loadu_ps(a->value);
+                for (u32 i = 0; i < n; i++) _mm_storeu_ps(o[i * 16], v);
+                continue;
+            }
+            const u8* src[BLOCK]; const u8* const mem = a->inl ? plan->st->inline_buf : vm_base;
+            u32 ea = a->base + (first + at) * a->stride;
+            for (u32 i = 0; i < n; i++, ea += a->stride) {
+                u32 x = ea;
+                if (a->main) {
+                    if ((x >> 20) != a->page) { a->page = x >> 20; a->page_ea = cellGcmResolveLocated(0, x & 0xFFF00000u); }
+                    x = a->page_ea + (x & 0xFFFFFu);
+                }
+                src[i] = mem + x;
+            }
+#define RUN(kind_, fmt, w) case kind_: for (u32 i = 0; i < n; i++) fp_unpack(o[i * 16], src[i], fmt, w); break
+#define RUN_WIDTHS(fmt) RUN(fmt, fmt, 1); RUN(fmt + 1, fmt, 2); RUN(fmt + 2, fmt, 3); RUN(fmt + 3, fmt, 4)
+            switch (a->kind) {
+            RUN_WIDTHS(RSX_FP_F);
+            RUN_WIDTHS(RSX_FP_SF);
+            RUN_WIDTHS(RSX_FP_UB);
+            RUN_WIDTHS(RSX_FP_UB256);
+            RUN_WIDTHS(RSX_FP_S1);
+            RUN_WIDTHS(RSX_FP_S32K);
+            default: for (u32 i = 0; i < n; i++) fp_unpack(o[i * 16], src[i], RSX_FP_CMP, 4); break;
+            }
+#undef RUN_WIDTHS
+#undef RUN
+        }
+        for (u32 i = 0; i < n; i++)
+            for (u32 k = 0; k < plan->count; k++) {
+                const u32 x = i * 16 + plan->a[k].index;
+                _mm_storeu_ps(out[at * 16 + x], _mm_load_ps(tmp[x]));
+            }
+    }
+    return 1;
+}
+
 int rsx_fetch_plan_ranges(const rsx_fetch_plan* plan, u64 key[2], rsx_fetch_range out[16])
 {
     static const u8 comp[8] = { 0, 2, 4, 2, 1, 2, 0, 1 };
@@ -343,7 +399,7 @@ int rsx_fetch_plan_ranges(const rsx_fetch_plan* plan, u64 key[2], rsx_fetch_rang
         const rsx_fetch_plan_attr* a = &plan->a[k];
         desc[nd++] = (u32)a->index << 8 | a->kind;
         if (a->kind == RSX_FP_CONST) { memcpy(&desc[nd], a->value, 16); nd += 4; continue; }
-        if (a->kind == RSX_FP_SLOW || a->main || !a->stride) return -1;
+        if (a->kind == RSX_FP_SLOW || a->inl || a->main || !a->stride) return -1;
         desc[nd++] = a->base; desc[nd++] = a->stride; desc[nd++] = a->divide; desc[nd++] = a->modulo;
         const rsx_vertex_attrib* v = &plan->st->vertex_attribs[a->index];
         const u32 bytes = v->type == 6 ? 4u : comp[v->type & 7u] * ((v->size == 0 || v->size > 4) ? 4u : v->size);
@@ -374,6 +430,11 @@ void rsx_fetch_plan_vertex(rsx_fetch_plan* plan, u32 vi, float (*out)[4])
 {
     for (u32 k = 0; k < plan->count; k++)
         rsx_fetch_attrib(plan->st, plan->a[k].index, vi, out[plan->a[k].index]);
+}
+int rsx_fetch_plan_run(rsx_fetch_plan* plan, u32 first, u32 count, float (*out)[4])
+{
+    (void)plan; (void)first; (void)count; (void)out;
+    return 0;
 }
 int rsx_fetch_plan_ranges(const rsx_fetch_plan* plan, u64 key[2], rsx_fetch_range out[16])
 {

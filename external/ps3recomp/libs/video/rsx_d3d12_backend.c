@@ -9433,6 +9433,35 @@ static void read_vp_vertex(const rsx_state* state, u32 vi, VPSlot* out16)
     }
 }
 
+/* VTX_PLAN=check: vertices converted in a block against rsx_fetch_attrib. */
+static void vtx_run_check(const rsx_state* state, u32 first, u32 n, const VPSlot* got, const char* what)
+{
+    static unsigned long long slots, bad;
+    for (u32 v = 0; v < n; v++) for (u32 m = s_vtx_mask; m; m &= m - 1) {
+        const u32 i = (u32)__builtin_ctz(m); VPSlot r; rsx_fetch_attrib(state, (int)i, first + v, r.v);
+        if (memcmp(&r, &got[v * 16 + i], sizeof r) && bad++ < 16)
+            fprintf(stderr, "[vtx-run-check] %s attr %u vertex %u type %u size %u differs%c", what, i, first + v, state->vertex_attribs[i].type, state->vertex_attribs[i].size, 10);
+        if ((++slots & 0x3FFFFF) == 0) fprintf(stderr, "[vtx-run-check] %llu values, %llu differ%c", slots, bad, 10);
+    }
+}
+/* Vertices in a row, an attribute at a time (VTX_RUN=0: a vertex at a time). */
+static void read_vp_vertices(const rsx_state* state, u32 first, u32 count, VPSlot* out)
+{
+    static int on = -1; if (on < 0) { const char* e = getenv("VTX_RUN"); on = !(e && *e == '0'); }
+    const int can = on && count > 3 && state && s_vplan.st == state && !s_vtx_pos_on;
+    if (can && s_vplan_mode == 1 && rsx_fetch_plan_run(&s_vplan, first, count, (float (*)[4])out)) {
+        if (s_vs_on > 0) s_vs.conv += count;
+        s_vtx_run += count;
+        return;
+    }
+    if (can && s_vplan_mode == 2) {
+        static VPSlot t[64 * 16]; const u32 n = count < 64u ? count : 64u;
+        if (rsx_fetch_plan_run(&s_vplan, first, n, (float (*)[4])t)) vtx_run_check(state, first, n, t, state->inline_active ? "inline" : "array");
+    }
+    s_vtx_one += count;
+    for (u32 k = 0; k < count; k++) read_vp_vertex(state, first + k, &out[(u64)k * 16]);
+}
+
 /* Per-draw vertex cache for the paths that expand one guest vertex into
  * several output vertices: indexed lists (shared vertices), strips and fans
  * (each vertex in up to three triangles) and indexed quads. Fetching all 16
@@ -9447,6 +9476,10 @@ static void read_vp_vertex(const rsx_state* state, u32 vi, VPSlot* out16)
 static VPSlot (*s_vc)[16];
 static u32 s_vc_tag[VC_N], s_vc_gen[VC_N], s_vc_cur;
 
+/* A vertex that is not in the cache brings its neighbours: up to 16 converted in one go, between the lowest and the highest
+ * index of the draw, and only for draws that use most of that range. VTX_BLOCK=0: each one alone. */
+static u32 s_vc_lo = 1, s_vc_hi;                        /* lo > hi: no blocks */
+
 static void vc_begin_draw(void)
 {
     static int on = -1;
@@ -9454,14 +9487,50 @@ static void vc_begin_draw(void)
     if (!on) return;
     if (!s_vc) s_vc = malloc(sizeof(*s_vc) * VC_N);
     if (++s_vc_cur == 0) { memset(s_vc_gen, 0, sizeof s_vc_gen); s_vc_cur = 1; }
+    s_vc_lo = 1; s_vc_hi = 0;
+}
+/* After vc_begin_draw. Returns 1 when the draw is one for blocks. */
+static int vc_blocks(const rsx_state* state, u32 first, u32 count, int indexed)
+{
+    static int on = -1; if (on < 0) { const char* e = getenv("VTX_BLOCK"); on = !(e && *e == '0'); }
+    s_vc_lo = 1; s_vc_hi = 0;
+    if (!on || !s_vc || !s_vc_cur || count < 6 || !state || s_vplan.st != state || s_vtx_pos_on || !s_vplan_mode) return 0;
+    u32 lo = first, hi = first + count - 1;
+    if (indexed) {
+        extern uint8_t* vm_base; extern u32 cellGcmResolveLocated(int local, u32 offset);
+        const u8* ib = vm_base + cellGcmResolveLocated((state->index_array_dma & 0xF) == 0, state->index_array_offset);
+        lo = 0xFFFFFFFFu; hi = 0;
+        if (((state->index_array_dma >> 4) & 0xF) == 1) {
+            const u8* q = ib + (u64)first * 2;
+            for (u32 k = 0; k < count; k++) { u16 v; memcpy(&v, q + k * 2, 2); const u32 x = (u16)(v << 8 | v >> 8); lo = x < lo ? x : lo; hi = x > hi ? x : hi; }
+        } else {
+            const u8* q = ib + (u64)first * 4;
+            for (u32 k = 0; k < count; k++) { u32 v; memcpy(&v, q + k * 4, 4); const u32 x = __builtin_bswap32(v); lo = x < lo ? x : lo; hi = x > hi ? x : hi; }
+        }
+    }
+    if (hi - lo >= count) return 0;
+    s_vc_lo = lo; s_vc_hi = hi;
+    return 1;
+}
+static int vc_fill(u32 vi)
+{
+    if (vi < s_vc_lo || vi > s_vc_hi) return 0;
+    const u32 a = (vi & ~15u) > s_vc_lo ? (vi & ~15u) : s_vc_lo, b = (vi | 15u) < s_vc_hi ? (vi | 15u) : s_vc_hi;
+    const u32 h = a & (VC_N - 1), n = b - a + 1;        /* 16 in a row never wrap around in the cache */
+    if (!rsx_fetch_plan_run(&s_vplan, a, n, (float (*)[4])s_vc[h])) { s_vc_lo = 1; s_vc_hi = 0; return 0; }
+    for (u32 i = 0; i < n; i++) { s_vc_gen[h + i] = s_vc_cur; s_vc_tag[h + i] = a + i; }
+    if (s_vs_on > 0) s_vs.conv += n;
+    s_vtx_run += n;
+    if (s_vplan_mode == 2) vtx_run_check(s_vplan.st, a, n, s_vc[h], "block");
+    return 1;
 }
 
 static void read_vp_vertex_cached(const rsx_state* state, u32 vi, VPSlot* out16)
 {
     if (!s_vc || !s_vc_cur) { read_vp_vertex(state, vi, out16); return; }
     u32 h = vi & (VC_N - 1);
-    if (s_vc_gen[h] != s_vc_cur || s_vc_tag[h] != vi) {
-        read_vp_vertex(state, vi, s_vc[h]);
+    if ((s_vc_gen[h] != s_vc_cur || s_vc_tag[h] != vi) && !vc_fill(vi)) {
+        read_vp_vertex(state, vi, s_vc[h]); s_vtx_one++;
         s_vc_gen[h] = s_vc_cur;
         s_vc_tag[h] = vi;
     }
@@ -9609,7 +9678,7 @@ static u32 upload_quads_vp_ix(const rsx_state* state, u32 first, u32 count)
     vp_attrs_dbg(state);
     VPSlot* out = (VPSlot*)((u8*)s_d3d.vp_vb_mapped + (u64)s_d3d.vp_parity * MAX_VERTICES * VP_VERT_STRIDE + s_d3d.vp_vb_offset);
     u32* ib = (u32*)s_d3d.vp_ib_mapped + (u64)s_d3d.vp_parity * VP_MAX_INDICES + s_d3d.vp_ib_offset;
-    for (u32 v = 0; v < quads * 4u; v++) read_vp_vertex(state, first + v, &out[(u64)v * 16]);
+    read_vp_vertices(state, first, quads * 4u, out);
     for (u32 q = 0; q < quads; q++) {
         const u32 v = q * 4u; u32* i = &ib[q * 6u];
         i[0] = v; i[1] = v + 1u; i[2] = v + 2u; i[3] = v; i[4] = v + 2u; i[5] = v + 3u;
@@ -9668,8 +9737,7 @@ static u32 upload_tris_vp(const rsx_state* state, u32 first, u32 count)
     VPSlot* out = (VPSlot*)((u8*)s_d3d.vp_vb_mapped
         + (u64)s_d3d.vp_parity * MAX_VERTICES * VP_VERT_STRIDE + s_d3d.vp_vb_offset);
     { double _tv = perf_on() ? perf_now() : 0.0;
-      for (u32 k = 0; k < count; k++)
-          read_vp_vertex(state, first + k, &out[k*16]);
+      read_vp_vertices(state, first, count, out);
       if (perf_on()) { s_perf_vtx += perf_now() - _tv; s_perf_nverts += count; } }
     /* IDXDBG=<hex shader_program>: vertex range for that program's draws. */
     { static const char* ie = (const char*)1; static u32 iw = 0;
@@ -9731,7 +9799,7 @@ static u32 upload_strip_vp(const rsx_state* state, u32 first, u32 count, int fan
     VPSlot* out = (VPSlot*)((u8*)s_d3d.vp_vb_mapped
         + (u64)s_d3d.vp_parity * MAX_VERTICES * VP_VERT_STRIDE + s_d3d.vp_vb_offset);
     u32 o = 0;
-    vc_begin_draw();
+    vc_begin_draw(); vc_blocks(state, first, tris + 2, 0);
     for (u32 t = 0; t < tris; t++) {
         u32 i0 = fan ? 0 : t;
         /* strip winding alternates per triangle to keep facing consistent */
@@ -9806,7 +9874,7 @@ static u32 upload_quads_vp_indexed(const rsx_state* state, u32 first, u32 count)
     VPSlot* out = (VPSlot*)((u8*)s_d3d.vp_vb_mapped
         + (u64)s_d3d.vp_parity * MAX_VERTICES * VP_VERT_STRIDE + s_d3d.vp_vb_offset);
     u32 o = 0;
-    vc_begin_draw();
+    vc_begin_draw(); vc_blocks(state, first, quads * 4, 1);
     for (u32 q = 0; q < quads; q++) {
         VPSlot c[4][16];
         for (u32 k = 0; k < 4; k++)
@@ -9894,6 +9962,7 @@ static u32 upload_tris_vp_ix(const rsx_state* state, u32 first, u32 count, int c
     const u8* ip = vm_base + cellGcmResolveLocated(local, state->index_array_offset);
     const int sixteen = (((state->index_array_dma >> 4) & 0xF) == 1);
     u32 n = s_ix_nverts;
+    vc_begin_draw(); const int blocks = vc_blocks(state, first, count, 1);
     for (u32 k = 0; k < count; k++) {
         const u32 kk = first + k;
         const u32 ix = sixteen ? (((u32)ip[kk * 2] << 8) | ip[kk * 2 + 1])
@@ -9909,7 +9978,8 @@ static u32 upload_tris_vp_ix(const rsx_state* state, u32 first, u32 count, int c
         if (s_ix_stamp[ix] != s_ix_gen) {
             s_ix_stamp[ix] = s_ix_gen;
             s_ix_slot[ix] = n;
-            read_vp_vertex(state, ix, &vb[(u64)(s_ix_vbase + n) * 16]);
+            if (blocks) read_vp_vertex_cached(state, ix, &vb[(u64)(s_ix_vbase + n) * 16]);
+            else { read_vp_vertex(state, ix, &vb[(u64)(s_ix_vbase + n) * 16]); s_vtx_one++; }
             n++;
         }
         ib[k] = s_ix_slot[ix];
@@ -9937,7 +10007,7 @@ static u32 upload_tris_vp_indexed(const rsx_state* state, u32 first, u32 count)
     VPSlot* out = (VPSlot*)((u8*)s_d3d.vp_vb_mapped
         + (u64)s_d3d.vp_parity * MAX_VERTICES * VP_VERT_STRIDE + s_d3d.vp_vb_offset);
     { double _tv = perf_on() ? perf_now() : 0.0;
-      vc_begin_draw();
+      vc_begin_draw(); vc_blocks(state, first, count, 1);
       for (u32 k = 0; k < count; k++)
           read_vp_vertex_cached(state, read_guest_index(state, first + k), &out[k*16]);
       if (perf_on()) { s_perf_vtx += perf_now() - _tv; s_perf_nverts += count; } }
@@ -10153,7 +10223,7 @@ static u32 upload_strip_vp_indexed(const rsx_state* state, u32 first, u32 count,
     VPSlot* out = (VPSlot*)((u8*)s_d3d.vp_vb_mapped
         + (u64)s_d3d.vp_parity * MAX_VERTICES * VP_VERT_STRIDE + s_d3d.vp_vb_offset);
     u32 o = 0;
-    vc_begin_draw();
+    vc_begin_draw(); vc_blocks(state, first, tris + 2, 1);
     for (u32 t = 0; t < tris; t++) {
         u32 i0 = fan ? 0 : t;
         u32 i1 = t + 1, i2 = t + 2;
