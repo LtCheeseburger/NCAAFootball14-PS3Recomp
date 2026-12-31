@@ -76,9 +76,11 @@ void rsx_fetch_attrib(const rsx_state* st, int idx, u32 vi, float out[4]);
  *
  * A plan is valid until the vertex state or the IO mapping changes; prepare
  * it again for every draw. */
+enum { RSX_FETCH_KIND_SLOW = 0,     /* a type the plan leaves to rsx_fetch_attrib */
+       RSX_FETCH_KIND_CONST = 1 };  /* no array: `value`                          */
 typedef struct rsx_fetch_plan_attr {
     u8  index;          /* attribute register, 0..15                      */
-    u8  kind;           /* RSX_FP_* in rsx_vertex_fetch.c                 */
+    u8  kind;           /* the two above, or an array's format: RSX_FP_* in rsx_vertex_fetch.c */
     u8  inl;            /* 1 = among the draw's inline vertices: base is an offset into inline_buf */
     u8  main;           /* 1 = MAIN: ea/page below are a one-entry cache  */
     u32 base;           /* LOCAL: address of element 0; MAIN: its offset  */

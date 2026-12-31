@@ -411,7 +411,7 @@ static void gx_fade(int slot, float keep, const char* what)
 static void gx_look(const D3D12DrawRecord* dr, const OffRT* target)
 {
     if (s_fx.looked || !target || target->dxgi != (u32)DXGI_FORMAT_R16G16B16A16_FLOAT || !gx_shown_size(target->w, target->h) ||
-        dr->vertex_count <= 6 || (dr->zs_key & 3u) != 3u || !s_d3d.vp_cb_mapped) return;
+        DR_NVERTS(dr) <= 6 || (dr->zs_key & 3u) != 3u || !s_d3d.vp_cb_mapped) return;
     const float* c = (const float*)((const char*)s_d3d.vp_cb_mapped + ((u64)s_d3d.vp_parity * MAX_DRAWS + dr->cb_slot) * VP_CB_STRIDE);
     float m[RSX_MAX_VERTEX_CONSTANTS * 4], p[4];
     if (s_fx.has_lens) {
@@ -713,7 +713,7 @@ static void gx_before(const D3D12DrawRecord* dr, u32 sampled)
     int scene = -1, depth = -1, exposure = -1, flares = -1, glow = -1;
     if (s_gfx.ao > 0) gx_look(dr, target);
     if (dr->light) gx_light_map(dr, sampled);
-    if (!target || dr->vertex_count != 3 || target->dxgi != (u32)DXGI_FORMAT_R8G8B8A8_UNORM || !gx_shown_size(target->w, target->h)) return;
+    if (!target || DR_NVERTS(dr) != 3 || target->dxgi != (u32)DXGI_FORMAT_R8G8B8A8_UNORM || !gx_shown_size(target->w, target->h)) return;
     for (int u = 0; u < 16; u++) {
         const int i = dr->tex_rt[u];
         if (i < 0 || !((sampled >> u) & 1u)) continue;
@@ -743,7 +743,7 @@ static void gx_before(const D3D12DrawRecord* dr, u32 sampled)
  * mixes the picture with it at a half and at a quarter of its size. */
 static void gx_after(const D3D12DrawRecord* dr, u32 sampled)
 {
-    if (dr->vertex_count != 3 || !dr->rt_off || dr->no_color || (s_gfx.bloom >= 1 && s_gfx.dof >= 1)) return;
+    if (DR_NVERTS(dr) != 3 || !dr->rt_off || dr->no_color || (s_gfx.bloom >= 1 && s_gfx.dof >= 1)) return;
     const int t = off_rt_find(dr->rt_off);
     const u32 W = s_d3d.width, H = s_d3d.height;
     int same = 0, half = 0, quarter = 0, full = -1;
@@ -866,7 +866,7 @@ static u32 gx_post_at(int* slot)
     u32 from = MAX_DRAWS;               /* the draw after the one that finished the picture */
     for (u32 d = 0; d < n && d < shown; d++) {
         const D3D12DrawRecord* dr = &s_d3d.draws[d];
-        if (!dr->is_vp || dr->is_clear || dr->no_color || dr->rt_off != s_post.surface || dr->vertex_count != 3) continue;
+        if (!dr->is_vp || dr->is_clear || dr->no_color || dr->rt_off != s_post.surface || DR_NVERTS(dr) != 3) continue;
         for (int u = 0; u < 4; u++) if (dr->tex_rt[u] >= 0) { from = d + 1; break; }
     }
     if (from != MAX_DRAWS && shown == MAX_DRAWS) { s_post.waiting = 1; return MAX_DRAWS; }

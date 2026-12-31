@@ -160,6 +160,7 @@ decode:;
 enum { RSX_FP_SLOW, RSX_FP_CONST, RSX_FP_CMP,
        RSX_FP_F = 4, RSX_FP_SF = 8, RSX_FP_UB = 12, RSX_FP_S1 = 16,
        RSX_FP_S32K = 20, RSX_FP_UB256 = 24 };
+typedef char rsx_fetch_kinds_are_the_public_ones[(int)RSX_FP_SLOW == (int)RSX_FETCH_KIND_SLOW && (int)RSX_FP_CONST == (int)RSX_FETCH_KIND_CONST ? 1 : -1];
 
 void rsx_fetch_plan_prepare(rsx_fetch_plan* plan, const rsx_state* st, u32 mask)
 {
@@ -424,7 +425,7 @@ void rsx_fetch_plan_prepare(rsx_fetch_plan* plan, const rsx_state* st, u32 mask)
 {
     plan->st = st; plan->mask = mask; plan->count = 0;
     for (u32 i = 0; i < 16; i++)
-        if (mask & (1u << i)) plan->a[plan->count++].index = (u8)i;
+        if (mask & (1u << i)) { plan->a[plan->count].kind = RSX_FETCH_KIND_SLOW; plan->a[plan->count++].index = (u8)i; }     /* so that nobody takes it for an array it can read */
 }
 void rsx_fetch_plan_vertex(rsx_fetch_plan* plan, u32 vi, float (*out)[4])
 {

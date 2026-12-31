@@ -18,7 +18,7 @@
 enum { NEW = 0, QUEUED, BUSY, DONE, FAILED };
 
 typedef struct Shader { u64 h; size_t len; int fragment; volatile int state; ID3DBlob* blob; char* text; } Shader;
-typedef struct Program { u32 hash, len; int fragment, from_draw, saved, keep, queued; const u8* code; Shader* vs; } Program;
+typedef struct Program { u32 hash, len; int fragment, from_draw, saved, keep, queued, form2; const u8* code; Shader* vs; } Program;     /* form2: a vertex program's second form (vs2_text) */
 typedef struct Pipe { RsxPipeKey k; u32 h, fp_addr; int state, asked, saved, literal; ID3D12PipelineState* pso; } Pipe;
 typedef struct Job { Pipe* pipe; Shader* shader; Program* program; } Job;      /* one of the three */
 typedef struct Queue { Job* j; u32 head, n, cap; } Queue;      /* head..n */
@@ -35,6 +35,7 @@ static SRWLOCK   s_file = SRWLOCK_INIT;       /* the two files */
 static RsxPipeBuilder s_b;
 static char      s_dir[512];
 static int       s_threads, s_ahead, s_started, s_loaded;
+static int       s_file_form = -1;            /* the "#form" line that stands last in our own list; -1: none */
 static HANDLE    s_thread[16];
 static unsigned  s_waited_n, s_built, s_ahead_busy; static int s_ahead_open; static double s_waited, s_idle_at, s_t0;
 
@@ -82,6 +83,17 @@ static Program* prog_add(int fragment, u32 hash, const u8* code, u32 len)
     p->hash = hash; p->len = len; p->fragment = fragment; p->keep = 1; p->code = (const u8*)(p + 1);
     s_prog_n++;
     return *at = p;
+}
+/* The second form of a vertex program (RsxPipeBuilder.vs2_text): an entry of its own, under its own name, with the same code. */
+static Program* prog_second(Program* v)
+{
+    if (!v || v->fragment || v->form2 || !s_b.vs2_text) return NULL;
+    Program** at = prog_at(0, v->hash ^ s_b.vs2_xor);
+    if (!*at) {
+        Program* p = prog_add(0, v->hash ^ s_b.vs2_xor, v->code, v->len);
+        if (p) { p->form2 = 1; p->keep = v->keep; }
+    }
+    return *at && (*at)->form2 ? *at : NULL;
 }
 static Shader* shader_at(int fragment, const char* text, size_t len)
 {
@@ -167,8 +179,14 @@ static void save(Pipe* p)
     LOCK();
     Program* pr[2] = { *prog_at(0, p->k.vs), *prog_at(1, p->k.fs) };
     const int ok = s_dir[0] && s_ahead && s_loaded && !p->saved && !p->literal && pr[0] && pr[1] && pr[0]->keep && pr[1]->keep && s_pipe_n < LIST_MAX;
+    if (ok && pr[0]->form2) {       /* the file holds a program once, in its first form: the second is made from it (prog_second) */
+        Program* const second = pr[0];
+        pr[0] = *prog_at(0, second->hash ^ s_b.vs2_xor);
+        if (!pr[0]) pr[0] = prog_add(0, second->hash ^ s_b.vs2_xor, second->code, second->len);
+        if (pr[0] && (pr[0]->form2 || pr[0]->fragment)) pr[0] = NULL;
+    }
     UNLOCK();
-    if (ok) {
+    if (ok && pr[0]) {
         for (int i = 0; i < 2; i++) if (!pr[i]->saved) {
             snprintf(pth, sizeof pth, "%s/programs.bin", s_dir);
             FILE* f = fopen(pth, "ab");
@@ -180,7 +198,12 @@ static void save(Pipe* p)
         }
         snprintf(pth, sizeof pth, "%s/pipelines.txt", s_dir);
         FILE* f = pr[0]->saved && pr[1]->saved ? fopen(pth, "a") : NULL;
-        if (f) { put_key(f, &p->k); fclose(f); p->saved = 1; }
+        if (f) {
+            /* What follows was asked for while draws used this form of the vertex programs: load_list reads it. A comment to
+             * a version that does not know it. */
+            if (s_b.vs2_text && s_file_form != (s_b.vs2_on != 0)) { s_file_form = s_b.vs2_on != 0; fprintf(f, "#form %d\n", s_file_form); }
+            put_key(f, &p->k); fclose(f); p->saved = 1;
+        }
     }
     ReleaseSRWLockExclusive(&s_file);
 }
@@ -196,27 +219,45 @@ static void load_programs(const char* path)
     fclose(f);
     fprintf(stderr, "[PIPES] %u programs from earlier runs\n", n);
 }
+/* Queue what a list names. Where there are two forms of each vertex program (vs2_text), a line stands for its pipeline in the
+ * form the draws use, whichever form it names: a list made before there was a second form, or with it turned off, is as
+ * good as any. Lines after "#form 1" were asked for while draws used the second form, so a first form among them is one a
+ * draw could not do without (a draw the renderer converts itself): those are built too, after everything else. */
 static int load_list(const char* path, int own)
 {
     FILE* f = fopen(path, "r"); if (!f) return 0;
-    char line[1024]; int n = 0, no_prog = 0, lines = 0; RsxPipeKey k;
-    while (fgets(line, sizeof line, f) && lines < LIST_MAX) {
-        if (line[0] == '#' || !get_key(line, &k)) continue;
-        lines++;
-        LOCK();
-        if (!*prog_at(0, k.vs) || !*prog_at(1, k.fs)) no_prog++;
-        else {
-            Pipe* p = pipe_at(&k);
-            if (p) {
-                if (own) p->saved = 1;
-                if (p->state == NEW) { p->state = QUEUED; s_ahead_open = 1; push(&s_later, p, NULL, NULL); n++; }
+    char line[1024]; int n = 0, more = 0, no_prog = 0, lines = 0, form = 0; RsxPipeKey k;
+    const u32 x = s_b.vs2_text ? s_b.vs2_xor : 0u; const int second = x && s_b.vs2_on;
+    for (int pass = 0; pass < (second ? 2 : 1); pass++) {
+        int at = 0; form = 0; rewind(f);
+        while (fgets(line, sizeof line, f) && at < LIST_MAX) {
+            if (!strncmp(line, "#form ", 6)) { form = atoi(line + 6) != 0; continue; }
+            if (line[0] == '#' || !get_key(line, &k)) continue;
+            at++; lines += !pass;
+            LOCK();
+            const u32 named = k.vs;
+            Program* v = *prog_at(0, k.vs);
+            if (x && (v ? v->form2 : *prog_at(0, k.vs ^ x) != NULL)) { k.vs ^= x; v = *prog_at(0, k.vs); }      /* the program in its first form */
+            if (!v || v->form2 || !*prog_at(1, k.fs)) no_prog += !pass;
+            else {
+                int want = !pass;
+                if (second && !pass) { want = prog_second(v) != NULL; k.vs ^= x; }
+                else if (second) want = form && named == k.vs;
+                Pipe* p = want ? pipe_at(&k) : NULL;
+                if (p) {
+                    if (own && named == k.vs) p->saved = 1;
+                    if (p->state == NEW) { p->state = QUEUED; s_ahead_open = 1; push(&s_later, p, NULL, NULL); if (pass) more++; else n++; }
+                }
             }
+            UNLOCK();
         }
-        UNLOCK();
     }
+    if (own) s_file_form = ftell(f) > 0 ? form : -1;
     fclose(f);
-    fprintf(stderr, "[PIPES] %d of %d pipelines queued from %s (%d without their programs)\n", n, lines, own ? "earlier runs" : "the list", no_prog);
-    return n;
+    fprintf(stderr, "[PIPES] %d of %d pipelines queued from %s (%d without their programs)%s\n", n, lines, own ? "earlier runs" : "the list", no_prog,
+            second ? ", with vertex shaders that fetch their vertices" : "");
+    if (more) fprintf(stderr, "[PIPES] %d more queued with the other vertex shaders, as earlier runs needed them\n", more);
+    return n + more;
 }
 
 /* ---- building ---- */
@@ -247,7 +288,7 @@ static ID3DBlob* vertex_get(Program* v, const Text* t)
 {
     LOCK(); Shader* s = v->vs; UNLOCK();
     if (s) return shader_get(s, NULL, t->b);
-    if (s_b.vs_text(v->code, v->len, t->a) <= 0 || !(s = shader_at(0, t->a, strlen(t->a)))) return NULL;
+    if ((v->form2 ? s_b.vs2_text : s_b.vs_text)(v->code, v->len, t->a) <= 0 || !(s = shader_at(0, t->a, strlen(t->a)))) return NULL;
     ID3DBlob* b = shader_get(s, t->a, t->b);
     if (b) { LOCK(); if (!v->vs) v->vs = s; UNLOCK(); }
     return b;
@@ -268,7 +309,7 @@ static void run(const Job* j, const Text* t, int ahead)
         if (ok == 2) { p->literal = 1; again = !draw; }        /* needs a draw's own constants */
         if (ok && !again) {
             ID3DBlob* pb = shader_get(shader_at(1, t->a, strlen(t->a)), t->a, t->b);
-            if (pb) pso = s_b.create(&p->k, vb, pb, p->fp_addr);
+            if (pb) pso = s_b.create(&p->k, vb, pb, p->fp_addr, v->form2);
         }
     }
     LOCK();
@@ -343,9 +384,12 @@ void rsx_pipe_compile_vertex(void)
 {
     wait_started(1);
     LOCK();
+    const int second = s_b.vs2_text && s_b.vs2_on;
     for (u32 i = 0; i < PROG_N && s_ahead; i++) {
         Program* v = s_prog[i];
-        if (v && !v->fragment && v->keep && !v->vs && !v->queued) { v->queued = 1; s_ahead_open = 1; push(&s_later, NULL, NULL, v); }
+        if (!v || v->fragment || !v->keep) continue;
+        if (second && !v->form2 && !(v = prog_second(v))) continue;     /* the form the draws use; the entry made here may come by again */
+        if (!v->vs && !v->queued) { v->queued = 1; s_ahead_open = 1; push(&s_later, NULL, NULL, v); }
     }
     UNLOCK();
 }
@@ -367,15 +411,24 @@ void rsx_pipe_draw_program(int fragment, u32 hash, const u8* code, u32 len)
     }
     UNLOCK();
 }
-void rsx_pipe_vs(u32 hash, const u8* code, u32 len, const char* text, int keep)
+void rsx_pipe_vs(u32 hash, const u8* code, u32 len, const char* text, int keep, int form2)
 {
     Shader* s = shader_at(0, text, strlen(text));
     if (!s) return;
     LOCK();
+    if (form2 && keep) prog_add(0, hash ^ s_b.vs2_xor, code, len);      /* its first form: what the files hold (save) */
     Program* p = prog_add(0, hash, code, len);
-    if (p) { p->vs = s; p->keep = keep; }
+    if (p && (!p->vs || p->form2 == (form2 != 0))) { p->vs = s; p->keep = keep; p->form2 = form2 != 0; }
     if (s->state == NEW && (s->text = _strdup(text)) != NULL) { s->state = QUEUED; if (s_threads) push(&s_urgent, NULL, s, NULL); }
     UNLOCK();
+}
+int rsx_pipe_vs_state(u32 hash)
+{
+    LOCK();
+    Program* const p = *prog_at(0, hash); const Shader* const s = p ? p->vs : NULL;
+    const int r = !s ? 0 : s->state == DONE ? 1 : s->state == FAILED ? -1 : 0;
+    UNLOCK();
+    return r;
 }
 ID3D12PipelineState* rsx_pipe_get(const RsxPipeKey* k, u32 fp_addr, int wait, int* pending)
 {
@@ -422,6 +475,6 @@ ID3D12PipelineState* rsx_pipe_now(const RsxPipeKey* k, ID3DBlob* vs, const u8* c
     if (!t.a && !text_alloc(&t)) return NULL;
     if (!s_b.ps_text(k, code, fp_addr, t.a, t.b)) return NULL;
     ID3DBlob* pb = shader_get(shader_at(1, t.a, strlen(t.a)), t.a, t.b);
-    return pb ? s_b.create(k, vs, pb, fp_addr) : NULL;
+    return pb ? s_b.create(k, vs, pb, fp_addr, 0) : NULL;
 }
 #endif

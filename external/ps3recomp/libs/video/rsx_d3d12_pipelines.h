@@ -10,6 +10,8 @@
  *     (<shader cache>/pipelines.txt, written as they appear) and lists the
  *     host adds (rsx_pipe_load). A list holds numbers only. The programs come
  *     from <shader cache>/programs.bin, or from the host (rsx_pipe_program).
+ *     A renderer with two forms of each vertex program (RsxPipeBuilder.vs2_text)
+ *     gets the form its draws use, whichever form a list names: see load_list.
  *   - on demand: the renderer asks for everything a batch misses, then waits,
  *     and builds along while it waits.
  * RSX_PIPE_THREADS=<n> sets the number of workers; 0 builds in the caller.
@@ -60,15 +62,23 @@ typedef struct RsxPipeBuilder {
     /* 1 = ok, 2 = ok, but the text holds the program's own constants, 0 = failed */
     int (*ps_text)(const RsxPipeKey* k, const u8* code, u32 fp_addr, char* text, char* tmp);
     ID3DBlob* (*compile)(int fragment, const char* text, size_t len, u64 hash, char* tmp);      /* hash: FNV-1a 64 of the text */
-    ID3D12PipelineState* (*create)(const RsxPipeKey* k, ID3DBlob* vs, ID3DBlob* ps, u32 fp_addr);
+    ID3D12PipelineState* (*create)(const RsxPipeKey* k, ID3DBlob* vs, ID3DBlob* ps, u32 fp_addr, int vs_form2);      /* vs_form2: vs is a second form, see below */
+    /* A second form of every vertex program, with a text of its own (the D3D12 renderer's GPU_VTX: the shader fetches its
+     * vertices itself). Its name in RsxPipeKey is the program's hash ^ vs2_xor. vs2_text NULL: there is none. vs2_on: draws
+     * use it, so it is the form that is built ahead of time; the first form then only where a run still asked for it. */
+    u32 vs2_xor; int vs2_on;
+    int (*vs2_text)(const u8* code, u32 len, char* text);
 } RsxPipeBuilder;
 
 /* cache_dir NULL: nothing is read or written. ahead 0: no lists (a debug switch changes the shaders). */
 void rsx_pipe_start(const RsxPipeBuilder* b, const char* cache_dir, int ahead);
 /* The program of a draw. Its constants replace the ones of a copy that came from a file. */
 void rsx_pipe_draw_program(int fragment, u32 hash, const u8* code, u32 len);
-/* A vertex program's text as the renderer made it: compiled by a worker from now on. keep 0: not for the lists. */
-void rsx_pipe_vs(u32 hash, const u8* code, u32 len, const char* text, int keep);
+/* A vertex program's text as the renderer made it: compiled by a worker from now on. keep 0: not for the lists.
+ * form2: the text is the program's second form, and hash its name (the program's hash ^ vs2_xor). */
+void rsx_pipe_vs(u32 hash, const u8* code, u32 len, const char* text, int keep, int form2);
+/* The shader rsx_pipe_vs was given under this name: 1 compiled, -1 it does not compile, 0 not known yet. */
+int rsx_pipe_vs_state(u32 hash);
 /* The pipeline, or NULL. If it is not built yet and wait is 0, it is queued ahead of the lists and *pending is set. */
 ID3D12PipelineState* rsx_pipe_get(const RsxPipeKey* k, u32 fp_addr, int wait, int* pending);
 /* Build one with the given vertex shader, in the caller. */
