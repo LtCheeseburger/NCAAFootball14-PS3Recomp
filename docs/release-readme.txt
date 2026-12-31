@@ -46,13 +46,13 @@ Your game folders are only read, never changed.
 Mods
   "Install mod" in the launcher asks for a mod package (.pkg), such as the
   College Football Revamped installer, wherever you keep it, and installs
-  it without RPCS3. Choose your disc folder first. The mod's files go to the folder "installed" beside the
-  launcher (8 GB for CFBR V21, and 1 to 2 GB more for the disc files the
-  mod does not bring, which are copied from your disc folder). The
-  launcher's disc folder and update folder then point there, and the
-  rosters in the package are brought into your saves. No new setup is
-  needed. It took 7 minutes on our hard drive. You can also drop the
-  package on NCAA14-Launcher.exe.
+  it without RPCS3. Choose your disc folder first. The mod's files go to
+  the folder "installed" beside the launcher (8 GB for CFBR V21, and 1 to
+  2 GB more for the disc files the mod does not bring, which are copied
+  from your disc folder). The launcher's disc folder and update folder
+  then point there, and the rosters in the package are brought into your
+  saves. No new setup is needed. It took 7 minutes on our hard drive. You
+  can also drop the package on NCAA14-Launcher.exe.
   The disc folder needs no qkl_patch.ast when the update folder has
   DLC\qkl_patch.ast.edat: that is the one the game opens.
 
