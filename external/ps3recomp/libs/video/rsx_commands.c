@@ -55,6 +55,8 @@ void rsx_state_init(rsx_state* state)
      * struct would leave w at 0. */
     for (int _i = 0; _i < RSX_MAX_VERTEX_ATTRIBS; _i++)
         state->vertex_data4f[_i][3] = 1.0f;
+    state->vertex_constants_hi = RSX_MAX_VERTEX_CONSTANTS - 1u;     /* all of them are new */
+    state->vertex_constants_dirty = 1;
 
     /* Default viewport */
     state->viewport_w = 1280;
