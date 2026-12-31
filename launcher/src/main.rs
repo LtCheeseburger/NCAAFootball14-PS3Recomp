@@ -322,7 +322,10 @@ impl Launcher {
     }
 
     fn choose_package(&mut self) {
-        let Some(file) = rfd::FileDialog::new().set_title("Mod package").add_filter("PS3 package", &["pkg"]).pick_file() else { return };
+        /* The picker opens where the last package was. */
+        let d = rfd::FileDialog::new().set_title("Mod package").add_filter("PS3 package", &["pkg"]);
+        let last = match &self.package { Some(Mod::Ask(p)) => p.file.parent().map(Path::to_owned), _ => None };
+        let Some(file) = match last { Some(dir) if dir.is_dir() => d.set_directory(dir), _ => d }.pick_file() else { return };
         self.open_package(&file);
     }
 
@@ -670,7 +673,7 @@ impl eframe::App for Launcher {
                 ui.add_space(8.);
                 let big = [ui.available_width(), 46.];
                 let gold = |t: &str| egui::Button::new(RichText::new(t).strong().size(19.).color(Color32::BLACK)).fill(GOLD);
-                let (mut cancel, mut install) = (false, false);
+                let (mut cancel, mut install, mut another) = (false, false, false);
                 if let Some((_, _, s)) = &self.setup {
                     ui.label(RichText::new(&s.step).strong());
                     ui.add(egui::ProgressBar::new(s.part).fill(GOLD));
@@ -707,6 +710,7 @@ impl eframe::App for Launcher {
                     if no_disc { ui.label(RichText::new("Choose your disc folder first: the package replaces only some of its files.").small().color(RED)); }
                     ui.horizontal(|ui| {
                         if ui.add_enabled(!no_disc, gold("INSTALL")).clicked() { install = true; }
+                        if ui.button("Choose another...").clicked() { another = true; }
                         if ui.button("Cancel").clicked() { cancel = true; }
                     });
                 } else if self.ready {
@@ -716,6 +720,7 @@ impl eframe::App for Launcher {
                 }
                 if cancel { self.stop_setup(); if matches!(self.package, Some(Mod::Ask(_))) { self.package = None; } }
                 if install { if let Some(Mod::Ask(p)) = self.package.take() { self.install_package(p); } }
+                if another { self.choose_package(); }
                 if !self.status.is_empty() {
                     ui.label(&self.status);
                 }

@@ -44,9 +44,9 @@ Set up and play
 Your game folders are only read, never changed.
 
 Mods
-  "Install mod" in the launcher installs a mod package (.pkg), such as the
-  College Football Revamped installer, without RPCS3. Choose your disc
-  folder first. The mod's files go to the folder "installed" beside the
+  "Install mod" in the launcher asks for a mod package (.pkg), such as the
+  College Football Revamped installer, wherever you keep it, and installs
+  it without RPCS3. Choose your disc folder first. The mod's files go to the folder "installed" beside the
   launcher (8 GB for CFBR V21, and 1 to 2 GB more for the disc files the
   mod does not bring, which are copied from your disc folder). The
   launcher's disc folder and update folder then point there, and the
