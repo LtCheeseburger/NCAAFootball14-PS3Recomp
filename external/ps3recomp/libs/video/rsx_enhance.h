@@ -5,9 +5,10 @@
  * Every option is off unless its variable is set, and with all of them off the
  * renderer takes the paths it took before they existed.
  *
- *   RSX_SCALE       render size: 1, 1.25, 1.5, 2, 2.5 or 3 times the title's own,
- *                   or 720p, 1080p, 1440p, 2160p (for a 1280x720 title). Larger
- *                   than the window is supersampling: it is averaged down
+ *   RSX_SCALE       render size: 1, 1.25, 1.5, 2, 2.5, 3, 4, 5 or 6 times the title's own,
+ *                   or 720p, 1080p, 1440p, 2160p, 2880p, 4320p (for a 1280x720 title; 4k, 5k
+ *                   and 8k are names too). Larger than the window is supersampling: it is
+ *                   averaged down. Never smaller than the title's own
  *   RSX_ANISO       anisotropic filtering of mipmapped textures: 2, 4, 8 or 16
  *   RSX_AA          edge smoothing of the 3D picture: fxaa or smaa
  *   RSX_SHARPEN     sharpening of the 3D picture: 1 to 100
@@ -94,7 +95,8 @@ static void rsx_enhance_parse(rsx_enhance* s, rsx_enhance_get get, char* bad, un
     bad[0] = 0;
     if ((v = get("RSX_SCALE")) && *v) {
         static const struct { const char* name; unsigned s4; } named[] = {
-            { "720p", 4 }, { "900p", 5 }, { "1080p", 6 }, { "1440p", 8 }, { "1800p", 10 }, { "2160p", 12 }, { "4k", 12 } };
+            { "720p", 4 }, { "900p", 5 }, { "1080p", 6 }, { "1440p", 8 }, { "1800p", 10 }, { "2160p", 12 }, { "4k", 12 },
+            { "2880p", 16 }, { "5k", 16 }, { "3600p", 20 }, { "4320p", 24 }, { "8k", 24 } };
         unsigned r = 0;
         for (size_t i = 0; i < sizeof named / sizeof named[0]; i++)
             if (rsx_enhance_same(v, named[i].name)) r = named[i].s4;
@@ -102,7 +104,7 @@ static void rsx_enhance_parse(rsx_enhance* s, rsx_enhance_get get, char* bad, un
             char* end; const double d = strtod(v, &end);
             const unsigned q = d > 0 && d < 100 ? (unsigned)(d * 4.0 + 0.5) : 0;
             if (end != v && !*end && (double)q == d * 4.0 &&
-                (q == 4 || q == 5 || q == 6 || q == 8 || q == 10 || q == 12)) r = q;
+                (q == 4 || q == 5 || q == 6 || q == 8 || q == 10 || q == 12 || q == 16 || q == 20 || q == 24)) r = q;
         }
         if (r) s->s4 = r; else rsx_enhance_bad(bad, bad_size, "RSX_SCALE", v);
     }

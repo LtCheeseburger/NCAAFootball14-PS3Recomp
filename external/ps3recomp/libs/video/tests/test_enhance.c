@@ -108,14 +108,14 @@ int main(void)
     set("720p", "0", "OFF", "0", NULL);         CHECK(off() && !*bad);
 
     static const struct { const char* v; unsigned s4; } scales[] = {
-        { "1.25", 5 }, { "1.5", 6 }, { "2", 8 }, { "2.0", 8 }, { "2.5", 10 }, { "3", 12 },
+        { "4", 16 }, { "5", 20 }, { "6", 24 }, { "2880p", 16 }, { "5K", 16 }, { "4320p", 24 }, { "8k", 24 }, { "1.25", 5 }, { "1.5", 6 }, { "2", 8 }, { "2.0", 8 }, { "2.5", 10 }, { "3", 12 },
         { "900p", 5 }, { "1080p", 6 }, { "1440P", 8 }, { "1800p", 10 }, { "2160p", 12 }, { "4K", 12 } };
     for (size_t i = 0; i < sizeof scales / sizeof scales[0]; i++) {
         set(scales[i].v, NULL, NULL, NULL, NULL);
         CHECK(s.s4 == scales[i].s4 && !*bad);
         CHECK(1280 * s.s4 % 4 == 0 && 720 * s.s4 % 4 == 0);
     }
-    static const char* const wrong[] = { "0", "-2", "1.1", "1.75", "4", "2x", "1080", "nan", "1e9", "1080pp" };
+    static const char* const wrong[] = { "0", "-2", "0.5", "0.75", "540p", "1.1", "1.75", "7", "8", "2x", "1080", "nan", "1e9", "1080pp" };
     for (size_t i = 0; i < sizeof wrong / sizeof wrong[0]; i++) {
         set(wrong[i], NULL, NULL, NULL, NULL);
         CHECK(off() && strstr(bad, wrong[i]));
