@@ -2491,6 +2491,53 @@ extern "C" void ncaa_fp_ring_release_00F0D524(ppu_context* ctx)
     if (at) { nv_wr32(at, 0x00041FD8u); nv_wr32(at + 4, 1u); }
 }
 
+/* NCAA Football 14's ThreadSleep, func_0068F508(const double* milliseconds). A loading screen is a chain of "done yet? no:
+ * sleep, ask again" between LoopCore, which loads, LoopRender and the file thread, with lengths chosen for the console.
+ * The sleeps at the seven sites named here are cut short; every other caller gets what it asked for. They are real sleeps:
+ * sys_timer_usleep would spin for them, and hold the cores that the loading needs on a small processor.
+ * LOAD_SLEEP=0: the game's own lengths. LOAD_SLEEP_STATS=1: every 2 s who slept how long (site, thread). */
+static bool s_load_sleep = true, s_load_sleep_stats;
+static void ncaa_thread_sleep_0068F508(ppu_context* ctx)
+{
+#ifdef _WIN32
+    static const struct { uint32_t lr, us; } sites[] = {
+        { 0x00415364u, 1000 },                          /* 16 ms: LoopRender, end of a turn while loading */
+        { 0x0036795Cu, 500 }, { 0x00064F5Cu, 500 },     /* 10 ms: LoopCore */
+        { 0x003679F0u, 250 }, { 0x0035BC10u, 250 }, { 0x0035BB6Cu, 250 }, { 0x0041531Cu, 250 },     /* 1 ms */
+    };
+    const uint32_t lr = (uint32_t)ctx->lr;
+    const uint64_t bits = vm_read64(ctx->gpr[3]); double ms; memcpy(&ms, &bits, 8);
+    if (!(ms > 0.0)) { ctx->gpr[11] = 0x2B; lv2_syscall(ctx); return; }                /* sys_ppu_thread_yield */
+    uint64_t us = (uint64_t)(ms * 1000.0); bool cut = false;
+    if (s_load_sleep) for (const auto& f : sites) if (f.lr == lr) { cut = us > f.us; if (cut) us = f.us; break; }
+    LARGE_INTEGER a, b, q; if (s_load_sleep_stats) QueryPerformanceCounter(&a);
+    static thread_local HANDLE timer;                   /* closed with the process */
+    if (cut && !timer) timer = CreateWaitableTimerExW(NULL, NULL, 0x00000002 /* high resolution */, TIMER_ALL_ACCESS);
+    LARGE_INTEGER due; due.QuadPart = -(LONGLONG)(us * 10);
+    if (cut && timer && SetWaitableTimer(timer, &due, 0, NULL, NULL, FALSE)) { WaitForSingleObject(timer, 100); ctx->gpr[3] = 0; }
+    else { ctx->gpr[11] = 0x8D; ctx->gpr[3] = us; lv2_syscall(ctx); }                  /* sys_timer_usleep */
+    if (s_load_sleep_stats) {
+        static SRWLOCK lk = SRWLOCK_INIT; static struct { uint32_t lr, tid, n; double ask, ms; } t[256]; static int nt; static LONGLONG win;
+        QueryPerformanceCounter(&b); QueryPerformanceFrequency(&q);
+        AcquireSRWLockExclusive(&lk);
+        int i = 0; while (i < nt && !(t[i].lr == lr && t[i].tid == (uint32_t)ctx->thread_id)) i++;
+        if (i == nt && nt < 256) { t[nt].lr = lr; t[nt].tid = (uint32_t)ctx->thread_id; t[nt].n = 0; t[nt].ms = 0; nt++; }
+        if (i < nt) { t[i].n++; t[i].ask = ms; t[i].ms += (double)(b.QuadPart - a.QuadPart) * 1e3 / (double)q.QuadPart; }
+        if (!win) win = b.QuadPart;
+        if (b.QuadPart - win > 2 * q.QuadPart) {
+            fprintf(stderr, "[SLEEP] %.0f:", (double)b.QuadPart * 1e3 / (double)q.QuadPart);
+            for (int k = 0; k < nt; k++) if (t[k].ms > 60.0)
+                fprintf(stderr, " lr=%08X tid=%u %ux%.3g=%.0fms", t[k].lr, t[k].tid, t[k].n, t[k].ask, t[k].ms);
+            fprintf(stderr, "\n");
+            nt = 0; win = b.QuadPart;
+        }
+        ReleaseSRWLockExclusive(&lk);
+    }
+#else
+    (void)ctx;
+#endif
+}
+
 /* A lifted function's host code, entered through a jump to `repl` from now on: direct calls inside game.dll reach
  * it as well as indirect ones. Before any guest thread runs. Refused when two guest functions share the host code. */
 static void ncaa_native_replace(uint32_t guest, ppu_fn repl)
@@ -2527,6 +2574,8 @@ extern "C" void ppu_recomp_register(void)
         ppu_register_function(function_table[i].addr, function_table[i].func);
     { const char* e = getenv("FP_RING"); s_fp_ring_move = !(e && *e == '0'); s_fp_ring_stats = getenv("FP_RING_STATS") != nullptr;
       if (s_fp_ring_move || s_fp_ring_stats) ncaa_native_replace(0x00F0D524u, ncaa_fp_ring_release_00F0D524); }
+    { const char* e = getenv("LOAD_SLEEP"); s_load_sleep = !(e && *e == '0'); s_load_sleep_stats = getenv("LOAD_SLEEP_STATS") != nullptr;
+      if (s_load_sleep || s_load_sleep_stats) ncaa_native_replace(0x0068F508u, ncaa_thread_sleep_0068F508); }
     /* Override the mis-lifted optimized memmove with a correct native one. */
     if (getenv("YDKJ_MEMFIX")) {
         ppu_register_function(0x0036FA74u, ydkj_memmove_0036FA74);
