@@ -113,6 +113,10 @@ typedef struct ppu_context {
 static inline void ppu_context_init(ppu_context* ctx)
 {
     memset(ctx, 0, sizeof(*ctx));
+    /* A PS3 thread starts in non-Java mode (VSCR[NJ] set): the vector unit counts numbers under about 1.2e-38 as zero.
+     * RPCS3 starts its threads the same way. Left clear, a title that divides by a length and masks where the length
+     * is 0 gets infinity for a length like 1e-40. */
+    ctx->vscr = 0x00010000u;
     /* r1 (stack pointer) gets set during thread creation.
      * r2 (TOC) gets set from the ELF entry descriptor.
      * r13 (SDA base) gets set from the module loader. */

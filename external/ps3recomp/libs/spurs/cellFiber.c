@@ -263,6 +263,7 @@ static void fiber_body(Fiber* f)
 {
     f->ctx.gpr[1] = (f->stack_ea + f->stack_size - FIBER_STACK_TOP_PAD) & ~0xFull;
     f->ctx.gpr[3] = f->arg;
+    f->ctx.vscr   = 0x00010000u;      /* non-Java mode, as ppu_context_init */
     f->ctx.cia    = f->opd;
     if (g_ppu_thread_entry_trampoline)
         g_ppu_thread_entry_trampoline(&f->ctx);   /* runs the entry to completion; its r3 is the status */

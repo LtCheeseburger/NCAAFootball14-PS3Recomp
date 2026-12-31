@@ -4436,6 +4436,7 @@ extern "C" uint64_t ppu_guest_call(uint32_t opd_addr,
 
     ppu_context ctx;
     memset(&ctx, 0, sizeof(ctx));
+    ctx.vscr = 0x00010000u;     /* non-Java mode, as ppu_context_init */
     ctx.gpr[1]  = ppu_cb_stack_sp(g_active_ctx);   /* per host thread, see above */
     ctx.gpr[2]  = toc;
     ctx.gpr[3]  = a0; ctx.gpr[4] = a1; ctx.gpr[5] = a2; ctx.gpr[6] = a3;
@@ -4490,6 +4491,7 @@ extern "C" int ppu_guest_call_ct_checked(uint32_t code, uint32_t toc,
 
     ppu_context ctx;
     memset(&ctx, 0, sizeof(ctx));
+    ctx.vscr = 0x00010000u;     /* non-Java mode, as ppu_context_init */
     ctx.gpr[1]  = ppu_cb_stack_sp(g_active_ctx);   /* per host thread, see above */
     ctx.gpr[2]  = toc;
     ctx.gpr[3]  = a0; ctx.gpr[4] = a1; ctx.gpr[5] = a2; ctx.gpr[6] = a3;
@@ -4555,6 +4557,7 @@ extern "C" int ppu_run(uint32_t entry_opd, uint32_t stack_top)
 
     ppu_context ctx;
     memset(&ctx, 0, sizeof(ctx));
+    ctx.vscr = 0x00010000u;     /* non-Java mode, as ppu_context_init */
     ctx.gpr[1] = stack_top;   /* stack pointer */
     ctx.gpr[2] = toc;         /* TOC base (r2) */
 
