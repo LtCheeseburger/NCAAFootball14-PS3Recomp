@@ -425,6 +425,9 @@ void rsx_state_init(rsx_state* state);
  * data:   32-bit value to write
  * Returns 0 on success, -1 if method is unrecognized. */
 int rsx_process_method(rsx_state* state, u32 method, u32 data);
+/* For the tests: sets METHOD_TABLE and TEX_SAME_WORD, which are otherwise read once (-1: as it is). method_table 1: on,
+ * and returns the entries that differ from their handlers; 2: on, without that comparison. */
+u32 rsx_commands_switches(int method_table, int tex_same_word);
 
 /* An incrementing run of data words read big-endian from `src`, for methods
  * `method`, `method` + 4, ... Handles vertex-program microcode and constant

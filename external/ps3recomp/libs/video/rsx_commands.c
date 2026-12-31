@@ -16,6 +16,7 @@
 
 #include "rsx_commands.h"
 #include "ps3emu/milestone.h"   /* ps3_ms -- boot milestone log */
+#include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>   /* getenv -- an implicit decl returns int, truncating the pointer */
 #include <string.h>
@@ -214,6 +215,24 @@ static int process_surface_method(rsx_state* state, u32 method, u32 data)
  *   Unit N: 0x1A00 + N*0x20 .. 0x1A1C + N*0x20
  * -----------------------------------------------------------------------*/
 
+/* TEX_SAME_WORD=0: a word that the register holds already marks its unit as changed, as it did. On: it changes nothing,
+ * and the unit is not handed to the backend again at the next draw. NCAA Football 14 sends every unit's registers for
+ * every pass; in a recorded frame of a play 18,545 of 29,794 texture words repeat what is there.
+ * From another contributor's patch 0131 (their step 0021). */
+static int s_tex_same_word = -1;
+static inline int tex_same_word(void)
+{
+    if (__builtin_expect(s_tex_same_word < 0, 0)) { const char* e = getenv("TEX_SAME_WORD"); s_tex_same_word = !(e && *e == '0'); }
+    return s_tex_same_word;
+}
+
+static int texoff_check(void)
+{
+    static int on = -1;
+    if (on < 0) { const char* e = getenv("TEX_OFF"); on = e && *e == 'c'; }
+    return on;
+}
+
 static int process_texture_method(rsx_state* state, u32 method, u32 data)
 {
     /* Compute texture unit index and register offset within the unit */
@@ -239,6 +258,14 @@ static int process_texture_method(rsx_state* state, u32 method, u32 data)
                       unit, tex->offset, data >> 16, data & 0xFFFF, tex->format,
                       state->surface_zeta_offset, state->surface_color_offset[0]); } } }
 
+    if (tex_same_word()) {
+        static const u8 at[8] = { offsetof(rsx_texture_state, offset), offsetof(rsx_texture_state, format), offsetof(rsx_texture_state, address),
+            offsetof(rsx_texture_state, control0), offsetof(rsx_texture_state, control1), offsetof(rsx_texture_state, filter),
+            offsetof(rsx_texture_state, image_rect), offsetof(rsx_texture_state, border_color) };
+        u32 now; memcpy(&now, (const char*)tex + at[(reg >> 2) & 7u], 4);
+        if (now == (reg ? data : data & 0x7FFFFFFFu) && !(reg & 3u)) return 0;       /* a marked word of TEX_OFF=check differs in bit 3 */
+    }
+
     switch (reg) {
     case 0x00: /* TEXTURE_OFFSET */
         tex->offset = data & 0x7FFFFFFFu;   /* 31-bit offset; bit 31 is not an address bit */
@@ -250,6 +277,24 @@ static int process_texture_method(rsx_state* state, u32 method, u32 data)
         tex->address = data;
         break;
     case 0x0C: /* TEXTURE_CONTROL0 (enable, min/max LOD, max aniso) */
+        /* TEX_OFF=check (runtime/ppu/ppu_loader.cpp, ncaa_gcm_01230628): a word with bit 3 set, which the register does
+         * not have, is one the title's writer would have left out because the unit holds it already. Does it? */
+        if ((data & 8u) && texoff_check()) {
+            static u32 n, bad, by[16]; static unsigned long long said;
+            extern unsigned long long ps3_ms_now(void);
+            data &= ~8u; n++;
+            if (tex->control0 != data && (by[unit]++, bad++ < 40))
+                fprintf(stderr, "[TEXOFFCHK] unit %u holds %08X, not %08X (%u of %u)%c", unit, tex->control0, data, bad, n, 10);
+            if (!(n & 0x3FFFu)) {
+                const unsigned long long now = ps3_ms_now();
+                if (now - said >= 10000u) {
+                    said = now;
+                    fprintf(stderr, "[TEXOFFCHK] %u repeated switches compared, %u differ; by unit:", n, bad);
+                    for (int q = 0; q < 16; q++) fprintf(stderr, " %u", by[q]);
+                    fputc(10, stderr);
+                }
+            }
+        }
         tex->control0 = data;
         break;
     case 0x10: /* TEXTURE_CONTROL1 (remap) */
@@ -312,6 +357,7 @@ static int process_texture_control3(rsx_state* state, u32 method, u32 data)
     u32 unit = (method - NV4097_SET_TEXTURE_CONTROL3) / 4;
     if (unit >= RSX_MAX_TEXTURES)
         return -1;
+    if (state->textures[unit].control3 == data && tex_same_word()) return 0;
     state->textures[unit].control3 = data;
     state->textures[unit].dirty = 1;
     state->texture_dirty = 1;
@@ -529,6 +575,144 @@ int rsx_inline_array_run(rsx_state* state, const u8* src, u32 count)
 
 static inline u32 fifo_word(const u8* p) { u32 v; memcpy(&v, p, 4); return __builtin_bswap32(v); }
 
+/* METHOD_TABLE=0: every method through the handlers of rsx_process_method_slow, as before. On: most methods of a frame
+ * only store their word in the state and mark a group as changed, and each of them was asked some sixty questions on
+ * the way to its handler; here the method number finds the field. kind 1: the word; 2: the word as 0 or 1; 4: its low
+ * and high half to two fields; 3 and 5: nothing, with the handlers' result (-1: no handler, 0). 0: the handlers.
+ * METHOD_TABLE=check compares every entry with its handler when the first method comes: [MTABLE] in the log. The table is
+ * off while methods are traced or logged (RSX_TRACE, VDATA_DBG, LOAD_DBG, RTT_DUMP).
+ * From another contributor's patch 0131 (their steps 0017 and 0021). */
+typedef struct { u16 off, off2, dirty; u8 kind; } rsx_mt;
+static rsx_mt s_mt[0x800];
+static int s_mt_on = -1;
+static __attribute__((noinline)) int rsx_process_method_slow(rsx_state* state, u32 method, u32 data);     /* one copy: it is long */
+static void rsx_method_table(void);
+#define MT_(m, k, f, f2, d) do { _Static_assert(sizeof(((rsx_state*)0)->f) == 4 && sizeof(((rsx_state*)0)->f2) == 4, "a 32-bit field"); \
+    s_mt[(m) >> 2] = (rsx_mt){ (u16)(offsetof(rsx_state, f) >> 2), (u16)(offsetof(rsx_state, f2) >> 2), (u16)(d), k }; } while (0)
+#define MTD(d) (offsetof(rsx_state, d) >> 2)
+_Static_assert(sizeof(rsx_state) / 4 < 0x10000, "a field's word offset fits 16 bits");
+static inline int rsx_method_table_on(void) { if (__builtin_expect(s_mt_on < 0, 0)) rsx_method_table(); return s_mt_on; }
+static inline __attribute__((always_inline)) int rsx_method_quick_(rsx_state* state, u32 method, u32 data, int* result)     /* with the table on */
+{
+    const rsx_mt e = s_mt[(method >> 2) & 0x7FFu];
+    if (!e.kind || method >= 0x2000u) return 0;
+    if (s_run_count) index_run_end(state);                    /* none of them is a draw word */
+    u8* const w = (u8*)state;
+    *result = 0;
+    if (e.kind == 1) memcpy(w + e.off * 4u, &data, 4);
+    else if (e.kind == 2) { const u32 v = data ? 1u : 0u; memcpy(w + e.off * 4u, &v, 4); }
+    else if (e.kind == 4) { const u32 lo = data & 0xFFFFu, hi = data >> 16; memcpy(w + e.off * 4u, &lo, 4); memcpy(w + e.off2 * 4u, &hi, 4); }
+    else { if (e.kind == 3) *result = -1; return 1; }
+    if (e.dirty) { const u32 one = 1u; memcpy(w + e.dirty * 4u, &one, 4); }
+    return 1;
+}
+static inline __attribute__((always_inline)) int rsx_method_quick(rsx_state* state, u32 method, u32 data, int* result)
+{
+    return rsx_method_table_on() > 0 && rsx_method_quick_(state, method, data, result);
+}
+static u32 rsx_method_table_check(void)      /* METHOD_TABLE=check; also from the tests. Returns the entries that differ */
+{
+    static const u32 v[] = { 0u, 1u, 0x12345678u, 0xFFFFFFFFu, 0x80000000u, 0x00010000u };
+    rsx_state* a = (rsx_state*)calloc(2, sizeof *a); u32 n = 0, bad = 0;
+    if (!a) return ~0u;
+    for (u32 m = 0x200; m < 0x2000; m += 4) {
+        if (!s_mt[m >> 2].kind) continue;
+        n++;
+        for (u32 f = 0; f < 2; f++) for (u32 i = 0; i < sizeof v / sizeof v[0]; i++) {
+            int ra = 7, rb = 7;
+            memset(a, f ? 0xA5 : 0, 2 * sizeof *a);
+            ra = rsx_process_method_slow(&a[0], m, v[i]);
+            if (!rsx_method_quick_(&a[1], m, v[i], &rb) || ra != rb || memcmp(&a[0], &a[1], sizeof *a)) {
+                bad++; fprintf(stderr, "[MTABLE] method %04X data %08X differs%c", m, v[i], 10); f = 2; break; }
+        }
+    }
+    fprintf(stderr, "[MTABLE] %u methods compared with their handlers, %u differ%c", n, bad, 10);
+    free(a);
+    return n ? bad : ~0u;
+}
+static void rsx_method_table_fill(void)
+{
+#define MT1(m, f, d) MT_(m, 1, f, f, d)
+#define MT2(m, f, d) MT_(m, 2, f, f, d)
+    memset(s_mt, 0, sizeof s_mt);
+    MT_(NV4097_SET_VIEWPORT_HORIZONTAL, 4, viewport_x, viewport_w, MTD(viewport_dirty));
+    MT_(NV4097_SET_VIEWPORT_VERTICAL, 4, viewport_y, viewport_h, MTD(viewport_dirty));
+    MT_(NV4097_SET_SCISSOR_HORIZONTAL, 4, scissor_x, scissor_w, 0);
+    MT_(NV4097_SET_SCISSOR_VERTICAL, 4, scissor_y, scissor_h, 0);
+    for (u32 i = 0; i < 4; i++) {
+        MT1(0x0A20 + i * 4, viewport_offset[0], 0); s_mt[(0x0A20 + i * 4) >> 2].off += (u16)i;
+        MT1(0x0A30 + i * 4, viewport_scale[0], 0);  s_mt[(0x0A30 + i * 4) >> 2].off += (u16)i;
+    }
+    for (u32 i = 0; i < RSX_MAX_VERTEX_ATTRIBS * 4u; i++) { MT1(0x1C00 + i * 4, vertex_data4f[0][0], 0); s_mt[(0x1C00 + i * 4) >> 2].off += (u16)i; }
+    MT1(0x1FC0, frequency_divider_op, 0);
+    MT1(NV4097_SET_TRANSFORM_CONSTANT_LOAD, transform_constant_load, 0);
+    MT1(NV4097_SET_COLOR_MASK, color_mask, MTD(color_mask_dirty));
+    MT2(NV4097_SET_ALPHA_TEST_ENABLE, alpha_test_enable, MTD(alpha_dirty));
+    MT1(NV4097_SET_ALPHA_FUNC, alpha_func, MTD(alpha_dirty));
+    MT1(NV4097_SET_ALPHA_REF, alpha_ref, MTD(alpha_dirty));
+    MT1(NV4097_SET_COLOR_CLEAR_VALUE, color_clear_value, 0);
+    MT1(NV4097_SET_ZSTENCIL_CLEAR_VALUE, zstencil_clear_value, 0);
+    MT2(NV4097_SET_BLEND_ENABLE, blend_enable, MTD(blend_dirty));
+    MT1(NV4097_SET_BLEND_FUNC_SFACTOR, blend_sfactor, MTD(blend_dirty));
+    MT1(NV4097_SET_BLEND_FUNC_DFACTOR, blend_dfactor, MTD(blend_dirty));
+    MT1(NV4097_SET_BLEND_EQUATION, blend_equation, MTD(blend_dirty));
+    MT2(NV4097_SET_DEPTH_TEST_ENABLE, depth_test_enable, MTD(depth_dirty));
+    MT1(NV4097_SET_ZMIN_MAX_CONTROL, zmin_max_control, MTD(depth_dirty));
+    MT1(NV4097_SET_DEPTH_FUNC, depth_func, MTD(depth_dirty));
+    MT2(NV4097_SET_DEPTH_MASK, depth_mask, MTD(depth_dirty));
+    MT2(NV4097_SET_STENCIL_TEST_ENABLE, stencil_test_enable, MTD(stencil_dirty));
+    MT1(NV4097_SET_STENCIL_FUNC, stencil_func, MTD(stencil_dirty));
+    MT1(NV4097_SET_STENCIL_FUNC_REF, stencil_ref, MTD(stencil_dirty));
+    MT1(NV4097_SET_STENCIL_FUNC_MASK, stencil_mask, MTD(stencil_dirty));
+    MT1(NV4097_SET_STENCIL_OP_FAIL, stencil_op_fail, MTD(stencil_dirty));
+    MT1(NV4097_SET_STENCIL_OP_ZFAIL, stencil_op_zfail, MTD(stencil_dirty));
+    MT1(NV4097_SET_STENCIL_OP_ZPASS, stencil_op_zpass, MTD(stencil_dirty));
+    MT1(NV4097_SET_STENCIL_MASK, stencil_write_mask, MTD(stencil_dirty));
+    MT2(NV4097_SET_TWO_SIDED_STENCIL_TEST_ENABLE, two_sided_stencil, MTD(stencil_dirty));
+    MT1(NV4097_SET_BACK_STENCIL_MASK, back_stencil_write_mask, MTD(stencil_dirty));
+    MT1(NV4097_SET_BACK_STENCIL_FUNC, back_stencil_func, MTD(stencil_dirty));
+    MT1(NV4097_SET_BACK_STENCIL_FUNC_REF, back_stencil_ref, MTD(stencil_dirty));
+    MT1(NV4097_SET_BACK_STENCIL_FUNC_MASK, back_stencil_mask, MTD(stencil_dirty));
+    MT1(NV4097_SET_BACK_STENCIL_OP_FAIL, back_stencil_op_fail, MTD(stencil_dirty));
+    MT1(NV4097_SET_BACK_STENCIL_OP_ZFAIL, back_stencil_op_zfail, MTD(stencil_dirty));
+    MT1(NV4097_SET_BACK_STENCIL_OP_ZPASS, back_stencil_op_zpass, MTD(stencil_dirty));
+    MT1(0x0A68, poly_offset_fill, 0); MT1(0x0A78, poly_offset_scale, 0); MT1(0x0A7C, poly_offset_bias, 0);
+    MT2(NV4097_SET_CULL_FACE_ENABLE, cull_face_enable, 0);
+    MT1(NV4097_SET_CULL_FACE, cull_face, 0); MT1(NV4097_SET_FRONT_FACE, front_face, 0);
+    MT1(NV4097_SET_VERTEX_ATTRIB_OUTPUT_MASK, vertex_attrib_output_mask, 0);
+    MT1(NV4097_SET_VERTEX_ATTRIB_INPUT_MASK, vertex_attrib_input_mask, 0);
+    MT1(NV4097_SET_TRANSFORM_BRANCH_BITS, transform_branch_bits, 0);
+    MT1(0x1FEC, shader_packer, 0);
+    MT1(NV4097_SET_SHADER_CONTROL, shader_control, MTD(shader_dirty));
+    MT1(NV4097_SET_INDEX_ARRAY_ADDRESS, index_array_offset, 0);
+    MT1(NV4097_SET_INDEX_ARRAY_DMA, index_array_dma, 0);
+    s_mt[NV4097_INVALIDATE_L2 >> 2].kind = 5;
+    s_mt[0x1714 >> 2].kind = s_mt[0x1EF8 >> 2].kind = 3;
+    for (u32 m = 0x0B40; m < 0x0B60; m += 4) s_mt[m >> 2].kind = 3;
+#undef MT1
+#undef MT2
+}
+static void rsx_method_table(void)
+{
+    const char* e = getenv("METHOD_TABLE");
+    const int on = !(e && *e == '0') && !getenv("RSX_TRACE") && !getenv("VDATA_DBG") && !getenv("LOAD_DBG") && !getenv("RTT_DUMP");
+    if (on) {
+        rsx_method_table_fill();
+        if (e && *e == 'c') rsx_method_table_check();
+    }
+    s_mt_on = on;                                             /* last: the table is whole before anyone reads it */
+}
+/* For the tests: the two switches of this file that are read once. -1 leaves one as it is. method_table 1 turns the table
+ * on and returns the entries that differ from their handlers; 2 turns it on without that comparison. */
+u32 rsx_commands_switches(int method_table, int tex_same)
+{
+    u32 bad = 0;
+    if (tex_same >= 0) s_tex_same_word = tex_same;
+    if (method_table > 0) { rsx_method_table_fill(); if (method_table == 1) bad = rsx_method_table_check(); s_mt_on = 1; }
+    else if (method_table == 0) { s_mt_on = 0; memset(s_mt, 0, sizeof s_mt); }
+    return bad;
+}
+
 /* FIFO_FAST: the ordinary part of a command list, from header to header.
  *
  * NCAA Football 14 sends about 67,000 headers a frame, and the walker (gcm_rsx_process_fifo_unlocked) asks each of them
@@ -541,6 +725,7 @@ static inline u32 fifo_word(const u8* p) { u32 v; memcpy(&v, p, 4); return __bui
 u32 rsx_fifo_fast(rsx_state* state, const u8* src, u32 words, u32 ahead, u32* headers, u32* last)
 {
     u32 at = 0, n = 0, prev = 0;
+    const int table = rsx_method_table_on() > 0;             /* asked once: it does not change */
     while (at < words) {
         const u32 w = fifo_word(src + at * 4u);
         const u32 method = w & 0x1FFCu, count = (w >> 18) & 0x7FFu;
@@ -568,10 +753,10 @@ u32 rsx_fifo_fast(rsx_state* state, const u8* src, u32 words, u32 ahead, u32* he
                   end <= NV4097_SET_TRANSFORM_CONSTANT + NV4097_SET_TRANSFORM_CONSTANT_DWORDS * 4u)) &&
                 rsx_process_vp_run(state, method, d, count)) continue;
             if (method == NV4097_INLINE_ARRAY && count == 1u && rsx_inline_array_run(state, d, 1u)) continue;
-            for (u32 m = method; m < end; m += 4u, d += 4) rsx_process_method(state, m, fifo_word(d));
+            for (u32 m = method; m < end; m += 4u, d += 4) { const u32 v = fifo_word(d); int r; if (!(table && rsx_method_quick_(state, m, v, &r))) rsx_process_method_slow(state, m, v); }
         } else {
             if (method == NV4097_INLINE_ARRAY && rsx_inline_array_run(state, d, count)) continue;
-            for (u32 i = 0; i < count; i++, d += 4) rsx_process_method(state, method, fifo_word(d));
+            for (u32 i = 0; i < count; i++, d += 4) { const u32 v = fifo_word(d); int r; if (!(table && rsx_method_quick_(state, method, v, &r))) rsx_process_method_slow(state, method, v); }
         }
     }
     *headers = n; *last = prev;
@@ -579,6 +764,13 @@ u32 rsx_fifo_fast(rsx_state* state, const u8* src, u32 words, u32 ahead, u32* he
 }
 
 int rsx_process_method(rsx_state* state, u32 method, u32 data)
+{
+    int r;
+    if (rsx_method_quick(state, method, data, &r)) return r;
+    return rsx_process_method_slow(state, method, data);
+}
+
+static __attribute__((noinline)) int rsx_process_method_slow(rsx_state* state, u32 method, u32 data)
 {
     if (s_run_count && method != s_run_method) index_run_end(state);
     /* Methods without a handler that this title sends hundreds of thousands of times a second: they went through every
@@ -596,6 +788,16 @@ int rsx_process_method(rsx_state* state, u32 method, u32 data)
     { static int _rt=-1; if(_rt<0){ const char* e=getenv("RSX_TRACE");
         _rt = e ? (atoi(e) > 1 ? atoi(e) : 250) : 0; }
       if(_rt){ static int _m=0; if(PS3_LOG_FIRST(_m, _rt)) fprintf(stderr,"[rsxm] method=0x%04X data=0x%08X\n", method, data); } }
+    /* With METHOD_TABLE: what the table cannot do and every draw sends goes straight to its handler. No test between
+     * here and there is about these five, but each was asked all of them on the way. */
+    if (s_mt_on > 0) switch (method) {
+    case NV4097_SET_BEGIN_END: goto do_begin_end;
+    case NV4097_DRAW_INDEX_ARRAY: goto do_index_array;
+    case NV4097_DRAW_ARRAYS: goto do_draw_arrays;
+    case NV4097_SET_SHADER_PROGRAM: goto do_shader_program;
+    case NV4097_SET_TRANSFORM_PROGRAM_START: goto do_program_start;
+    default: break;
+    }
     /* Vertex-program constants and microcode are most of a frame's method
      * stream (God of War HD: about 140k constant vec4s and 70k microcode
      * headers a second), and their handlers sat behind every check below.
@@ -948,7 +1150,7 @@ int rsx_process_method(rsx_state* state, u32 method, u32 data)
     }
 
     /* Shader programs */
-    if (method == NV4097_SET_SHADER_PROGRAM) {
+    if (method == NV4097_SET_SHADER_PROGRAM) { do_shader_program:;
         /*
          * Fragment program address register:
          *   [1:0]  location (0 = local, 1 = main)
@@ -960,7 +1162,7 @@ int rsx_process_method(rsx_state* state, u32 method, u32 data)
         return 0;
     }
 
-    if (method == NV4097_SET_TRANSFORM_PROGRAM_START) {
+    if (method == NV4097_SET_TRANSFORM_PROGRAM_START) { do_program_start:;
         if (state->transform_program_start != data) state->vp_dirty = 1;
         state->transform_program_start = data;
         state->shader_dirty = 1;
@@ -1024,6 +1226,7 @@ int rsx_process_method(rsx_state* state, u32 method, u32 data)
     }
 
     /* Draw */
+do_begin_end:
     if (method == NV4097_SET_BEGIN_END && data == 0 && s_inline_n) {
         /* End of an inline-array batch: enabled attributes are interleaved in
          * index order, each taking its host size (RPCS3's layout: s1/sf/s32k 2
@@ -1111,7 +1314,7 @@ int rsx_process_method(rsx_state* state, u32 method, u32 data)
         return 0;
     }
 
-    if (method == NV4097_DRAW_ARRAYS) {
+    if (method == NV4097_DRAW_ARRAYS) { do_draw_arrays:;
         u32 first = data & 0xFFFFFF;
         u32 count = ((data >> 24) & 0xFF) + 1;
         { static int _d=0; if (PS3_LOG_FIRST(_d, 32)) fprintf(stderr, "[RSX] DRAW_ARRAYS prim=%u first=%u count=%u\n", state->primitive_type, first, count); }
@@ -1160,7 +1363,7 @@ int rsx_process_method(rsx_state* state, u32 method, u32 data)
         state->index_array_dma = data;
         return 0;
     }
-    if (method == NV4097_DRAW_INDEX_ARRAY) {
+    if (method == NV4097_DRAW_INDEX_ARRAY) { do_index_array:;
         /* [23:0] first index, [31:24] count-1 (same packing as DRAW_ARRAYS). */
         u32 first = data & 0xFFFFFF;
         u32 count = ((data >> 24) & 0xFF) + 1;
