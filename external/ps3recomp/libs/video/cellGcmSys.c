@@ -2438,6 +2438,17 @@ static void rest_wake(void* unused)
     if (s_rest_asleep && InterlockedExchange(&s_rest_asleep, 0)) SetEvent(cellGcm_fifo_kick_event());
 }
 void cellGcm_rest_wake(void) { rest_wake(NULL); }
+/* For a host's listing of a stop: where the walker stands and what its last rest waited for. Any thread; the values are
+ * read without a lock and can be one pass old. */
+void cellGcm_stall_note(void)
+{
+    static const char* const name[5] = { "caught up", "busy", "a label", "a flip's vblank", "a park" };
+    const u32 put = vm_read32(GCM_CONTROL_GUEST_ADDR), at = gcm_io2ea(s_fifo_getoff);
+    fprintf(stderr, "[stall]   renderer: last rest for %s; walker at 0x%08X (word 0x%08X), put 0x%08X; waits on 0x%08X for 0x%08X (it holds 0x%08X); "
+                    "asleep %ld, vblank %u, flip waits since %u, a flip stands for %u refreshes, flips asked %u\n",
+            name[s_rest_why < 5 ? s_rest_why : 1], s_fifo_getoff, at ? vm_read32(at) : 0u, put, s_rest_ea, s_rest_word, s_rest_ea ? vm_read32(s_rest_ea) : 0u,
+            (long)s_rest_asleep, (unsigned)s_vblank_count, (unsigned)s_flip_vsync_at, (unsigned)g_gcm_flip_refreshes, (unsigned)s_flip_request_count);
+}
 static int rest_over(void)
 {
     const u32 put = vm_read32(GCM_CONTROL_GUEST_ADDR);
