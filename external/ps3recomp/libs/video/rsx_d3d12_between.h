@@ -232,7 +232,7 @@ static void bt_keys(void)
         u64 h = bt_mix(d->layout + 1u, r->vs_idx >= 0 ? s_d3d.vp_vs[r->vs_idx].hash : 0);
         h = bt_mix(h, (u64)r->rt_off << 32 | r->zeta_off); h = bt_mix(h, (u64)(r->indexed ? r->index_count : r->vertex_count) << 32 | r->blend_key);
         h = bt_mix(h, r->zs_key ^ (u64)r->cmask << 40);
-        d->loose = h; d->key = bt_mix(bt_mix(h, d->key), (u64)r->tex[0].raw << 32 | r->tex[1].raw);
+        d->loose = h; d->key = bt_mix(bt_mix(h, d->key), (u64)(TEX_ON(r, 0) ? r->tex[0].raw : 0u) << 32 | (TEX_ON(r, 1) ? r->tex[1].raw : 0u));
         d->cam = -1; memset(d->pos, 0, sizeof d->pos);
         if (l->pos == 183 || l->pos == 159) memcpy(d->pos, bt_row(f, d, (u32)l->pos), 12);
         else if (l->pos == 0) for (int k = 0; k < 3; k++) d->pos[k] = f->row[d->at + (u32)k][3];

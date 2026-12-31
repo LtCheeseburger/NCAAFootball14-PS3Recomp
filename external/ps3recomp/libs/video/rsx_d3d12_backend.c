@@ -156,6 +156,10 @@ typedef struct {
         u32 addr, filter, ctrl0, border;   /* TEXTURE_ADDRESS/FILTER/CONTROL0/BORDER_COLOR */
         u32 vol;        /* SET_TEXTURE_FORMAT dimension 3: depth (CONTROL3 bits 20..31), else 0 */
     } tex[16];
+    /* The units that have a texture, a bit each (rec_textures). Most draws have three or four. The entries of the others are not
+     * written, and hold what an older draw left: ask TEX_ON or use FOR_TEX, never tex[u].set. Their tex_rt, tex_ds and tex_chain
+     * are -1. */
+    u32 tex_mask;
     int tex_rt[16];     /* pre-pass: OffRT index sampled by unit, -1 = none */
     int tex_ds[16];     /* pre-pass: OffDS read through unit u (its colour copy is tex_rt), -1 = none */
     int tex_chain[16];  /* pre-pass: MipChain sampled by unit u (levels are render targets), -1 = none */
@@ -216,6 +220,9 @@ typedef struct {
     u32   light;                    /* reads the stadium's shadow map (gx_light_record) */
     u32   fp_scan_at, fp_scan_id;   /* fp_scan's entry for the bytes at fp_snap; good while the entry has this id */
 } D3D12DrawRecord;
+#define TEX_ON(r, u) ((r)->tex_mask >> (u) & 1u)
+/* for each unit u with a texture; `continue` goes to the next one, `break` does too */
+#define FOR_TEX(r, u) for (u32 _tm = (r)->tex_mask; _tm; _tm &= _tm - 1u) for (int u = __builtin_ctz(_tm), _t1 = 1; _t1; _t1 = 0)
 /* An indexed run (upload_tris_vp_ix) may take the next batch; cleared with the records. */
 static int s_ix_run_valid;
 /* GPU_VTX raw vertex-bytes ring (per parity) and per-draw fetch descriptors. */
@@ -2368,7 +2375,7 @@ static void rsx_capture_frame(u32 fi, u32 ndraws, u32 capidx)
                               rsx_fp_code_hash(src, FP_MAX_BYTES));
                   } }
                 for (int u = 0; u < 16; u++)
-                    if (r->tex[u].set)
+                    if (TEX_ON(r, u))
                         fprintf(mf, "      t%d off=0x%08X fmt=0x%02X (%s%s) %ux%u remap=0x%04X mips=%u lod=%.2f..%.2f addr=%08X filter=%08X vol=%u gamma=%X expand=%X pitch=%u gpu_rt=%d mipchain=%u\n", u,
                                 r->tex[u].off, r->tex[u].fmt,
                                 (r->tex[u].fmt & 0x20) ? "LN" : "SZ",
@@ -2398,7 +2405,7 @@ static void rsx_capture_frame(u32 fi, u32 ndraws, u32 capidx)
                  * since the draw shows its newer contents. */
                 { static int on = -1; if (on < 0) on = getenv("RSX_CAP_TEX") ? 1 : 0;
                   if (on) for (int u = 0; u < 16; u++) {
-                      if (!r->tex[u].set || !r->tex[u].off) continue;
+                      if (!TEX_ON(r, u) || !r->tex[u].off) continue;
                       const u32 bf = r->tex[u].fmt & 0x9Fu, tw = r->tex[u].w, th = r->tex[u].h;
                       u32 nb = 0;   /* the whole mip chain */
                       for (u32 lw = tw, lh = th, l = 0; l < (r->tex[u].mips ? r->tex[u].mips : 1u); l++) {
@@ -3103,15 +3110,18 @@ static void vp_sampler_defaults(void)
  * on first use. A full heap falls back to the defaults. */
 static int vp_sampler(const D3D12DrawRecord* dr, int u)
 {
-    if (!dr->tex[u].set) return u == 0 ? 0 : 1;
+    if (!TEX_ON(dr, u)) return u == 0 ? 0 : 1;
     /* CONTROL0 keeps min LOD [30:19], max LOD [18:7] and anisotropy [6:4]:
      * masked to the anisotropy alone, rsx_sampler_desc saw a 0..0 LOD range
      * and every mipmapped sampler was clamped to mip 0 (distant turf and line
      * markings sparkled). */
     const u32 k[4] = { dr->tex[u].addr & 0x000F0F0Fu, dr->tex[u].filter & 0x07071FFFu,
                        dr->tex[u].ctrl0 & 0x7FFFFFF0u, dr->tex[u].border };
+    static u16 last[1024];                                          /* where the search for this hash ended */
+    u16* const at = &last[((((k[0] * 2654435761u) ^ k[1]) * 2246822519u ^ k[2]) * 3266489917u ^ k[3]) * 2654435761u >> 22];
+    if (*at >= 2 && *at < s_d3d.samp_n && !memcmp(s_d3d.samp_key[*at], k, sizeof k)) return *at;
     for (u32 i = 2; i < s_d3d.samp_n; i++)
-        if (!memcmp(s_d3d.samp_key[i], k, sizeof k)) return (int)i;
+        if (!memcmp(s_d3d.samp_key[i], k, sizeof k)) { *at = (u16)i; return (int)i; }
     if (s_d3d.samp_n >= 2048) return u == 0 ? 0 : 1;
     const u32 i = s_d3d.samp_n++;
     memcpy(s_d3d.samp_key[i], k, sizeof k);
@@ -3241,7 +3251,7 @@ static u32 dr_cube_mask(const D3D12DrawRecord* dr)
     if (en < 0) { const char* e = getenv("RSX_CUBE_TEX"); en = e ? atoi(e) : 1; }
     if (!en) return 0;
     u32 m = 0;
-    for (int u = 0; u < 4; u++) if (dr->tex[u].set && dr->tex[u].cube) m |= 1u << u;
+    for (int u = 0; u < 4; u++) if (TEX_ON(dr, u) && dr->tex[u].cube) m |= 1u << u;
     return m;
 }
 
@@ -3256,7 +3266,7 @@ static u32 dr_vol_mask(const D3D12DrawRecord* dr)
     if (!en) return 0;
     u32 m = 0;
     for (int u = 0; u < 4; u++)
-        if (dr->tex[u].set && !dr->tex[u].cube && dr->tex[u].vol >= 2u && dr->tex[u].vol <= 512u) m |= 1u << u;
+        if (TEX_ON(dr, u) && !dr->tex[u].cube && dr->tex[u].vol >= 2u && dr->tex[u].vol <= 512u) m |= 1u << u;
     return m;
 }
 
@@ -3266,7 +3276,7 @@ static u32 dr_unnorm_units(const D3D12DrawRecord* dr, u32 dim[16][3])
     u32 mask = 0;
     for (int u = 0; u < (int)(sizeof(dr->tex) / sizeof(dr->tex[0])); u++) {
         dim[u][0] = dim[u][1] = dim[u][2] = 0;
-        if (!dr->tex[u].set || !(dr->tex[u].fmt & 0x40) || !dr->tex[u].w || !dr->tex[u].h)
+        if (!TEX_ON(dr, u) || !(dr->tex[u].fmt & 0x40) || !dr->tex[u].w || !dr->tex[u].h)
             continue;
         mask |= 1u << u;
         dim[u][0] = dr->tex[u].w;
@@ -3985,7 +3995,7 @@ static ID3D12PipelineState* vp_get_fp_pso(int vs_idx, u32 fp_addr, u32 blend, in
     static int color_on = -1;
     if (color_on < 0) { const char* e = getenv("RSX_TEXTURE_COLOR"); color_on = !(e && e[0] == '0'); }
     if (color_on && dr) {
-        for (int i = 0; i < 16; i++) if (dr->tex[i].set) {
+        FOR_TEX(dr, i) {
             gamma[i] = rsx_texture_gamma_mask(dr->tex[i].fmt, dr->tex[i].ctrl1, dr->tex[i].filter, dr->tex[i].addr);
             expand[i] = rsx_texture_expand_mask(dr->tex[i].fmt, dr->tex[i].ctrl1, dr->tex[i].filter, dr->tex[i].addr);
         }
@@ -4000,8 +4010,8 @@ static ID3D12PipelineState* vp_get_fp_pso(int vs_idx, u32 fp_addr, u32 blend, in
      * SRV already returns normalized depth, so use the shared comparison
      * lowering for normalized depth, without decoding guest float bits. */
     rsx_fp_shadow_desc shadow[16] = {0};
-    if (dr) for (int u = 0; u < 16; ++u) {
-        if (!dr->tex[u].set || (dr->tex[u].fmt & 0x9Fu) != 0x93u ||
+    if (dr) FOR_TEX(dr, u) {
+        if ((dr->tex[u].fmt & 0x9Fu) != 0x93u ||
             !((scan ? scan->tex : rsx_fp_texture_units(fpu, FP_MAX_BYTES)) & (1u << u))) continue;
         rsx_fp_shadow_desc_from_texture(&shadow[u], dr->tex[u].fmt & ~1u,
             2, dr->tex[u].cube, dr->tex[u].mips, dr->tex[u].filter,
@@ -5102,7 +5112,7 @@ static void vp_record_cb(u32 slot, int vs_idx, const D3D12DrawRecord* dr)
             + ((u64)s_d3d.vp_parity * MAX_DRAWS + slot) * VP_FPCB_STRIDE);
         for (int _u = 0; _u < 4; _u++) {
             float sx = 1.0f, sy = 1.0f;
-            if (dr && dr->tex[_u].set && (dr->tex[_u].fmt & 0x40) &&
+            if (dr && TEX_ON(dr, _u) && (dr->tex[_u].fmt & 0x40) &&
                 dr->tex[_u].w && dr->tex[_u].h) {
                 sx = 1.0f / (float)dr->tex[_u].w;
                 sy = 1.0f / (float)dr->tex[_u].h;
@@ -5348,6 +5358,26 @@ static u32 rec_fp_ctrl(void)
     return c;
 }
 
+/* The texture units as they are at this draw. Unit 0 always, as some diagnostics read it unasked. */
+static void rec_textures(D3D12DrawRecord* dr)
+{
+    u32 m = 0;
+    for (int u = 0; u < 16; u++) m |= (u32)(s_d3d.cur_texs[u].set != 0) << u;
+    dr->tex_mask = m;
+    memset(dr->tex_rt, 0xFF, sizeof dr->tex_rt); memset(dr->tex_ds, 0xFF, sizeof dr->tex_ds); memset(dr->tex_chain, 0xFF, sizeof dr->tex_chain);
+    for (m |= 1u; m; m &= m - 1u) {
+        const int _u = __builtin_ctz(m);
+        dr->tex[_u].off = s_d3d.cur_texs[_u].off;       dr->tex[_u].raw = s_d3d.cur_texs[_u].raw;
+        dr->tex[_u].w = s_d3d.cur_texs[_u].w;           dr->tex[_u].h = s_d3d.cur_texs[_u].h;
+        dr->tex[_u].fmt = s_d3d.cur_texs[_u].fmt;       dr->tex[_u].ctrl1 = s_d3d.cur_texs[_u].ctrl1;
+        dr->tex[_u].cube = s_d3d.cur_texs[_u].cube;     dr->tex[_u].vol = s_d3d.cur_texs[_u].vol;
+        dr->tex[_u].mips = s_d3d.cur_texs[_u].mips;     dr->tex[_u].pitch = s_d3d.cur_texs[_u].pitch;
+        dr->tex[_u].addr = s_d3d.cur_texs[_u].addr;     dr->tex[_u].filter = s_d3d.cur_texs[_u].filter;
+        dr->tex[_u].ctrl0 = s_d3d.cur_texs[_u].ctrl0;   dr->tex[_u].border = s_d3d.cur_texs[_u].border;
+        dr->tex[_u].set = s_d3d.cur_texs[_u].set;
+    }
+}
+
 /* The draw's depth surface (none when the surface format has no depth), and
  * whether it is a depth-only pass: colour target NONE with a depth surface. */
 static void rec_zeta(D3D12DrawRecord* dr)
@@ -5459,11 +5489,12 @@ static DXGI_FORMAT rsx_surface_dxgi(u32 fmt)
 /* Asked for every texture unit of every draw, and nearly always for a texture that is no target: one bit per hash of
  * the live targets' offsets answers that. Set when a target is made; a freed one's bit only costs a search. */
 static u64 s_rt_bits[64];
+static u8 s_rt_last[4096];     /* where the search for that hash ended. A new target may come first, so making one clears it */
 static u32 s_srv_gen = 1;      /* goes up when a render target, depth surface or mip chain is freed: srv_write_key */
 static u32 rt_bit(u32 off) { return ((off >> 6) * 2654435761u) >> 20; }
 static void rt_bits_rebuild(void)
 {
-    memset(s_rt_bits, 0, sizeof s_rt_bits);
+    memset(s_rt_bits, 0, sizeof s_rt_bits); memset(s_rt_last, 0, sizeof s_rt_last);
     for (int i = 0; i < MAX_OFF_RTS; i++)
         if (s_d3d.off_rt[i].res) { const u32 b = rt_bit(s_d3d.off_rt[i].off); s_rt_bits[b >> 6] |= 1ull << (b & 63u); }
 }
@@ -5472,8 +5503,10 @@ static int off_rt_find(u32 off)
     if (!off) return -1;
     const u32 b = rt_bit(off);
     if (!(s_rt_bits[b >> 6] >> (b & 63u) & 1u)) return -1;
+    const int l = s_rt_last[b];
+    if (l && s_d3d.off_rt[l].res && s_d3d.off_rt[l].off == off) return l;
     for (int i = 0; i < MAX_OFF_RTS; i++)
-        if (s_d3d.off_rt[i].res && s_d3d.off_rt[i].off == off) return i;
+        if (s_d3d.off_rt[i].res && s_d3d.off_rt[i].off == off) { s_rt_last[b] = (u8)i; return i; }
     return -1;
 }
 
@@ -5872,6 +5905,16 @@ static void srv_write_key(u32 heap_slot, ID3D12Resource* res, u64 uid, DXGI_FORM
 static void srv_write(u32 heap_slot, ID3D12Resource* res, DXGI_FORMAT fmt, UINT mapping)
 {
     srv_write_key(heap_slot, res, res ? 1ull << 63 | s_srv_gen : 0, fmt, mapping, 0, 0.0f);
+}
+
+/* The view of a unit without a texture: twelve of a draw's sixteen, and nearly always there already. */
+static void srv_write_null(u32 heap_slot)
+{
+    static u64 key; static int keep = -1;
+    if (keep < 0) { const char* e = getenv("SRV_KEEP"); keep = !(e && *e == '0'); }
+    if (keep && key && s_srv_key[heap_slot - DRAW_SRV_BASE] == key) return;
+    srv_write(heap_slot, NULL, DXGI_FORMAT_R8G8B8A8_UNORM, D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING);
+    key = s_srv_key[heap_slot - DRAW_SRV_BASE];
 }
 
 static void off_rt_transition(int slot, D3D12_RESOURCE_STATES to)
@@ -7111,7 +7154,7 @@ static void render_frame(void)
       if (pin) for (u32 _d = 0; _d < s_d3d.draw_count && _d < MAX_DRAWS; _d++) {
           const D3D12DrawRecord* dr = &s_d3d.draws[_d];
           if (!dr->is_vp || dr->is_clear) continue;
-          for (int _u = 0; _u < 16; _u++) if (dr->tex[_u].set) {
+          FOR_TEX(dr, _u) {
               const int s = off_rt_find(dr->tex[_u].raw);
               if (s >= 0) s_d3d.off_rt[s].used = 1; } } }
     for (u32 _d = 0; _d < s_d3d.draw_count && _d < MAX_DRAWS; _d++) {
@@ -7127,12 +7170,11 @@ static void render_frame(void)
             }
         if (dr->is_vp && dr->zeta_off && (dr->rt_off || dr->no_color))
             off_ds_get(dr->zeta_off, dr->rt_w, dr->rt_h, dr_scale(dr));
-        for (int _u = 0; _u < 16; _u++) dr->tex_ds[_u] = dr->tex_chain[_u] = -1;   /* set below for draws */
     }
     for (u32 _d = 0; _d < s_d3d.draw_count && _d < MAX_DRAWS; _d++) {
         const D3D12DrawRecord* dr = &s_d3d.draws[_d];
-        for (int _u = 0; _u < 16 && dr->is_vp && !dr->is_clear; _u++) {
-            const int ds = dr->tex[_u].set ? ds_for_texture(dr, _u) : -1;
+        if (dr->is_vp && !dr->is_clear) FOR_TEX(dr, _u) {
+            const int ds = ds_for_texture(dr, _u);
             if (ds < 0) continue;
             s_d3d.off_ds[ds].last_frame = s_d3d.frame_count;
             if ((dr->tex[_u].fmt & 0x9Fu) == 0x93u) continue;
@@ -7158,7 +7200,7 @@ static void render_frame(void)
           if (vr && dr->rt_off == 0) {
               dr->tex[0].raw = (u32)strtoul(vr, NULL, 16);
               dr->tex[0].off = 0;
-              dr->tex[0].set = 1;
+              dr->tex[0].set = 1; dr->tex_mask |= 1u;
           } }
         /* SCREENTEX=1: report draws that sample a DISPLAY-SIZED texture. On RSX
          * a title renders a reflection/refraction into a surface and then
@@ -7173,7 +7215,7 @@ static void render_frame(void)
           if (ed < 0) { const char* e = getenv("EMPTYTEX"); ed = e ? atoi(e) : 0; }
           extern uint8_t* vm_base;
           if (ed && vm_base) for (int _u = 0; _u < 16; _u++) {
-              if (!dr->tex[_u].set || !dr->tex[_u].off) continue;
+              if (!TEX_ON(dr, _u) || !dr->tex[_u].off) continue;
               u32 nz = 0, sz = dr->tex[_u].w * dr->tex[_u].h * 4u;
               for (u32 i2 = 0; i2 < sz && i2 < 0x20000u; i2 += 997)
                   if (vm_base[dr->tex[_u].off + i2]) { nz = 1; break; }
@@ -7216,7 +7258,7 @@ static void render_frame(void)
         { static int sd = -1;
           if (sd < 0) { const char* e = getenv("SCREENTEX"); sd = e ? atoi(e) : 0; }
           if (sd) for (int _u = 0; _u < 16; _u++)
-              if (dr->tex[_u].set && dr->tex[_u].w == s_d3d.width &&
+              if (TEX_ON(dr, _u) && dr->tex[_u].w == s_d3d.width &&
                   dr->tex[_u].h == s_d3d.height) {
                   static u32 seen[16]; static int ns = 0; int known = 0;
                   for (int k = 0; k < ns; k++) if (seen[k] == dr->fp_addr) known = 1;
@@ -7242,12 +7284,11 @@ static void render_frame(void)
         double _sv0 = perf_on() ? perf_now() : 0.0;
         for (int _u = 0; _u < DRAW_SRV_STRIDE; _u++) {
             u32 wslot = DRAW_SRV_WINDOW(_d) + (u32)_u;
-            dr->tex_rt[_u] = -1;
-            dr->tex_chain[_u] = -1;
+            if (!TEX_ON(dr, _u)) { srv_write_null(wslot); continue; }
             /* A depth surface read as a texture: its colour copy (made in the
              * RT pre-pass), refreshed from the depth buffer just before this
              * draw (ds_convert). */
-            if (dr->tex[_u].set) {
+            if (TEX_ON(dr, _u)) {
                 const int ds = ds_for_texture(dr, _u);
                 /* Bind depth itself, not a packed ARGB copy or the previous
                  * material. A missing or simultaneously written map is null. */
@@ -7279,7 +7320,7 @@ static void render_frame(void)
              * frame into a 1280x720 surface (0x0E560000) and composites it to
              * the display buffer; the screen-copy rule below bound the previous
              * backbuffer instead, so the composite showed a stale/cleared frame. */
-            if (dr->tex[_u].set) {
+            if (TEX_ON(dr, _u)) {
                 int rt0 = rt_for_texture(dr->tex[_u].raw, dr->tex[_u].fmt, dr->tex[_u].pitch);
                 if (rt0 >= 0 && rt_alias_reject(dr, _u, rt0)) rt0 = -1;
                 const int ch = rt0 >= 0 ? mip_chain_bind(dr, _u, rt0) : -1;
@@ -7297,7 +7338,7 @@ static void render_frame(void)
                 }
             }
             /* Display-sized sampler source -> the rendered frame. */
-            if (dr->tex[_u].set && s_screen_copy && rt_tex_compatible(dr->tex[_u].fmt) &&
+            if (TEX_ON(dr, _u) && s_screen_copy && rt_tex_compatible(dr->tex[_u].fmt) &&
                 dr->tex[_u].w == s_d3d.width && dr->tex[_u].h == s_d3d.height) {
                 static int en = -1;
                 if (en < 0) { const char* e = getenv("SCREEN_AS_TEX"); en = e ? atoi(e) : 1; }
@@ -7314,7 +7355,7 @@ static void render_frame(void)
             }
             /* A sampler whose guest buffer was never written, at the size of a
              * reduced-viewport pass we captured: that pass IS its producer. */
-            if (dr->tex[_u].set && dr->tex[_u].off && s_subvp_n) {
+            if (TEX_ON(dr, _u) && dr->tex[_u].off && s_subvp_n) {
                 int hit = -1;
                 for (int i = 0; i < s_subvp_n; i++)
                     if (s_subvp[i].res && s_subvp[i].w == dr->tex[_u].w &&
@@ -7335,7 +7376,7 @@ static void render_frame(void)
                     }
                 }
             }
-            if (dr->tex[_u].set) {
+            if (TEX_ON(dr, _u)) {
                 int rt = rt_for_texture(dr->tex[_u].raw, dr->tex[_u].fmt, dr->tex[_u].pitch);
                 if (rt >= 0 && rt_alias_reject(dr, _u, rt)) rt = -1;
                 if (rt >= 0) {
@@ -7383,7 +7424,7 @@ static void render_frame(void)
              * which renders as a solid black object. */
             { static int cap = -1, n = 0;
               if (cap < 0) { const char* e = getenv("TEX_BINDDBG"); cap = e ? atoi(e) : 0; }
-              if (cap && n < cap && dr->tex[_u].set) { n++;
+              if (cap && n < cap && TEX_ON(dr, _u)) { n++;
                 fprintf(stderr, "[TEXBIND] null SRV unit=%d raw=0x%X off=0x%X %ux%u fmt=0x%02X%c",
                         _u, dr->tex[_u].raw, dr->tex[_u].off, dr->tex[_u].w,
                         dr->tex[_u].h, dr->tex[_u].fmt, 10); } }
@@ -7645,9 +7686,9 @@ static void render_frame(void)
                 if (!dr->is_vp) continue;
                 const u32 sampled = dr->is_clear ? 0 : dr_sampled_units(dr);
                 if (s_gfx.s4 != 4u && !dr->is_clear)
-                    for (int _u = 0; _u < 16; _u++)
+                    FOR_TEX(dr, _u)
                         if (dr->tex_rt[_u] >= 0 && (sampled & (1u << _u)) && dr_reads_low(dr, _u)) rt_low_refresh(s_d3d.cmd_list, dr->tex_rt[_u]);
-                for (int _u = 0; _u < 16; _u++) {
+                FOR_TEX(dr, _u) {
                     const int ds = dr->tex_ds[_u];
                     if (ds < 0 || dr->tex_rt[_u] < 0 || s_d3d.off_ds[ds].conv_gen == s_d3d.off_ds[ds].gen)
                         continue;
@@ -7922,7 +7963,7 @@ static void render_frame(void)
                 }
                 /* Mipmapped textures built from render targets: refresh the
                  * copy if a level was drawn since, then count this draw's writes. */
-                for (int _u = 0; _u < 16; _u++)
+                FOR_TEX(dr, _u)
                     if (dr->tex_chain[_u] >= 0) mip_chain_refresh(dr->tex_chain[_u]);
                 BT_USE(cur_rt, BT_OLD); for (int _m = 0; _m < 3; _m++) BT_USE(cur_m[_m], BT_OLD);
                 if (cur_z >= 0) BT_USE(MAX_OFF_RTS + cur_z, BT_OLD);
@@ -7931,7 +7972,7 @@ static void render_frame(void)
                 /* Per-draw textures: bind this draw's t0-t3 SRV window.
                  * Any sampled offscreen RT transitions to PSR first (never
                  * one of the currently-bound colour targets). */
-                for (int _u = 0; _u < 16; _u++) {
+                FOR_TEX(dr, _u) {
                     int rt = dr->tex_rt[_u];
                     int ds = dr->tex_ds[_u];
                     if (ds >= 0 && rt < 0 && ds != cur_z)
@@ -7942,7 +7983,7 @@ static void render_frame(void)
                 }
                 /* A unit sampling a target this draw writes: sample a copy. One set but not sampled gets nothing: a copy
                  * of the whole target for each such draw took 7 ms of a frame at 720p and 60 ms at 2160p. */
-                for (int _u = 0; _u < 16; _u++) {
+                FOR_TEX(dr, _u) {
                     int rt = dr->tex_rt[_u];
                     if (rt >= 0 && (rt == cur_rt || rt == cur_m[0] || rt == cur_m[1] || rt == cur_m[2])) {
                         const int read = (sampled >> _u) & 1u;
@@ -8062,7 +8103,7 @@ static void render_frame(void)
                   if (cap && n < cap) { n++;
                     fprintf(stderr, "[VPSUBMIT] draw[%u] verts=%u pso=%s vp=%ux%u tex0=0x%X(set=%d) tex1=0x%X slot=%d fp=0x%X%c",
                             d, dr->vertex_count, dpso ? "guest-fp" : "fallback",
-                            dr->vp_w, dr->vp_h, dr->tex[0].raw, dr->tex[0].set,
+                            dr->vp_w, dr->vp_h, dr->tex[0].raw, (int)TEX_ON(dr, 0),
                             dr->tex[1].raw, dr->tex_slot, dr->fp_addr, 10);
                     fprintf(stderr, "            vs_idx=%d cb_slot=%u vbofs=%u cull=%u blend=%d%c",
                             dr->vs_idx, dr->cb_slot, dr->vb_byte_offset / 256,
@@ -10328,16 +10369,7 @@ static int gf_record(u32 primitive, u32 first, u32 count, int indexed)
       dr->cmask = ((_cm & 0x00010000) ? 1u : 0u) | ((_cm & 0x00000100) ? 2u : 0u)
                 | ((_cm & 0x00000001) ? 4u : 0u) | ((_cm & 0x01000000) ? 8u : 0u); }
     dr->alpha_ctl = ((st->alpha_test_enable ? 1u : 0u) << 16) | ((st->alpha_func & 0xFFu) << 8) | (st->alpha_ref & 0xFFu);
-    for (int _u = 0; _u < 16; _u++) {
-        dr->tex[_u].off = s_d3d.cur_texs[_u].off;     dr->tex[_u].raw = s_d3d.cur_texs[_u].raw;
-        dr->tex[_u].w   = s_d3d.cur_texs[_u].w;       dr->tex[_u].h   = s_d3d.cur_texs[_u].h;
-        dr->tex[_u].fmt = s_d3d.cur_texs[_u].fmt;     dr->tex[_u].ctrl1 = s_d3d.cur_texs[_u].ctrl1;
-        dr->tex[_u].cube  = s_d3d.cur_texs[_u].cube; dr->tex[_u].vol = s_d3d.cur_texs[_u].vol;  dr->tex[_u].mips  = s_d3d.cur_texs[_u].mips;
-        dr->tex[_u].pitch = s_d3d.cur_texs[_u].pitch; dr->tex[_u].addr = s_d3d.cur_texs[_u].addr;
-        dr->tex[_u].filter = s_d3d.cur_texs[_u].filter; dr->tex[_u].ctrl0 = s_d3d.cur_texs[_u].ctrl0;
-        dr->tex[_u].border = s_d3d.cur_texs[_u].border; dr->tex[_u].set = s_d3d.cur_texs[_u].set;
-        dr->tex_rt[_u]  = -1;
-    }
+    rec_textures(dr);
     dr->tex_slot = -1;
     dr->vs_idx = vs_idx;
     dr->is_clear = 0;
@@ -10676,23 +10708,7 @@ static void d3d12_draw_arrays_impl(void* ud, u32 primitive, u32 first, u32 count
                     dr->alpha_ctl = ((s_d3d.current_rsx_state->alpha_test_enable ? 1u : 0u) << 16)
                                   | ((s_d3d.current_rsx_state->alpha_func & 0xFFu) << 8)
                                   | (s_d3d.current_rsx_state->alpha_ref & 0xFFu);
-                for (int _u = 0; _u < 16; _u++) {
-                    dr->tex[_u].off = s_d3d.cur_texs[_u].off;
-                    dr->tex[_u].raw = s_d3d.cur_texs[_u].raw;
-                    dr->tex[_u].w   = s_d3d.cur_texs[_u].w;
-                    dr->tex[_u].h   = s_d3d.cur_texs[_u].h;
-                    dr->tex[_u].fmt = s_d3d.cur_texs[_u].fmt;
-                    dr->tex[_u].ctrl1 = s_d3d.cur_texs[_u].ctrl1;
-                    dr->tex[_u].cube  = s_d3d.cur_texs[_u].cube; dr->tex[_u].vol = s_d3d.cur_texs[_u].vol;
-                    dr->tex[_u].mips  = s_d3d.cur_texs[_u].mips;
-                    dr->tex[_u].pitch = s_d3d.cur_texs[_u].pitch;
-                    dr->tex[_u].addr = s_d3d.cur_texs[_u].addr;
-                    dr->tex[_u].filter = s_d3d.cur_texs[_u].filter;
-                    dr->tex[_u].ctrl0 = s_d3d.cur_texs[_u].ctrl0;
-                    dr->tex[_u].border = s_d3d.cur_texs[_u].border;
-                    dr->tex[_u].set = s_d3d.cur_texs[_u].set;
-                    dr->tex_rt[_u]  = -1;
-                }
+                rec_textures(dr);
                 dr->tex_slot = -1;
                 dr->vs_idx = vp_get_vs(s_d3d.current_rsx_state);
                 dr->is_clear = 0;
@@ -10808,23 +10824,7 @@ static void d3d12_draw_arrays_impl(void* ud, u32 primitive, u32 first, u32 count
                 dr->alpha_ctl = ((s_d3d.current_rsx_state->alpha_test_enable ? 1u : 0u) << 16)
                               | ((s_d3d.current_rsx_state->alpha_func & 0xFFu) << 8)
                               | (s_d3d.current_rsx_state->alpha_ref & 0xFFu);
-            for (int _u = 0; _u < 16; _u++) {
-                dr->tex[_u].off = s_d3d.cur_texs[_u].off;
-                dr->tex[_u].raw = s_d3d.cur_texs[_u].raw;
-                dr->tex[_u].w   = s_d3d.cur_texs[_u].w;
-                dr->tex[_u].h   = s_d3d.cur_texs[_u].h;
-                dr->tex[_u].fmt = s_d3d.cur_texs[_u].fmt;
-                dr->tex[_u].ctrl1 = s_d3d.cur_texs[_u].ctrl1;
-                dr->tex[_u].cube  = s_d3d.cur_texs[_u].cube; dr->tex[_u].vol = s_d3d.cur_texs[_u].vol;
-                dr->tex[_u].mips  = s_d3d.cur_texs[_u].mips;
-                dr->tex[_u].pitch = s_d3d.cur_texs[_u].pitch;
-                dr->tex[_u].addr = s_d3d.cur_texs[_u].addr;
-                dr->tex[_u].filter = s_d3d.cur_texs[_u].filter;
-                dr->tex[_u].ctrl0 = s_d3d.cur_texs[_u].ctrl0;
-                dr->tex[_u].border = s_d3d.cur_texs[_u].border;
-                dr->tex[_u].set = s_d3d.cur_texs[_u].set;
-                dr->tex_rt[_u]  = -1;
-            }
+            rec_textures(dr);
             dr->tex_slot = -1;
             dr->vs_idx = vp_get_vs(s_d3d.current_rsx_state);
             dr->is_clear = 0;
@@ -10993,23 +10993,7 @@ static void d3d12_draw_indexed_impl(void* ud, u32 primitive, u32 first, u32 coun
             dr->alpha_ctl = ((s_d3d.current_rsx_state->alpha_test_enable ? 1u : 0u) << 16)
                           | ((s_d3d.current_rsx_state->alpha_func & 0xFFu) << 8)
                           | (s_d3d.current_rsx_state->alpha_ref & 0xFFu);
-        for (int _u = 0; _u < 16; _u++) {
-            dr->tex[_u].off = s_d3d.cur_texs[_u].off;
-            dr->tex[_u].raw = s_d3d.cur_texs[_u].raw;
-            dr->tex[_u].w   = s_d3d.cur_texs[_u].w;
-            dr->tex[_u].h   = s_d3d.cur_texs[_u].h;
-            dr->tex[_u].fmt = s_d3d.cur_texs[_u].fmt;
-            dr->tex[_u].ctrl1 = s_d3d.cur_texs[_u].ctrl1;
-            dr->tex[_u].cube  = s_d3d.cur_texs[_u].cube; dr->tex[_u].vol = s_d3d.cur_texs[_u].vol;
-            dr->tex[_u].mips  = s_d3d.cur_texs[_u].mips;
-            dr->tex[_u].pitch = s_d3d.cur_texs[_u].pitch;
-            dr->tex[_u].addr = s_d3d.cur_texs[_u].addr;
-            dr->tex[_u].filter = s_d3d.cur_texs[_u].filter;
-            dr->tex[_u].ctrl0 = s_d3d.cur_texs[_u].ctrl0;
-            dr->tex[_u].border = s_d3d.cur_texs[_u].border;
-            dr->tex[_u].set = s_d3d.cur_texs[_u].set;
-            dr->tex_rt[_u]  = -1;
-        }
+        rec_textures(dr);
         dr->tex_slot = -1;
         dr->vs_idx = vp_get_vs(s_d3d.current_rsx_state);
         dr->is_clear = 0;
@@ -11363,7 +11347,7 @@ static void ui_trace_record(u32 begin)
     if (enabled < 0) enabled = getenv("RSX_UI_TRACE") ? 1 : 0;
     for (u32 i = begin; i < s_d3d.draw_count; i++) {
         D3D12DrawRecord* r = &s_d3d.draws[i]; r->ui_trace_bytes = 0;
-        if (enabled && traced < 200 && s_d3d.frame_count >= 4000 && r->tex[0].set &&
+        if (enabled && traced < 200 && s_d3d.frame_count >= 4000 && TEX_ON(r, 0) &&
             r->tex[0].w == 256 && r->tex[0].h == 256 &&
             (r->tex[0].fmt & 0x9Fu) == 0x85u && r->tex[0].pitch <= 4096) {
             traced++;

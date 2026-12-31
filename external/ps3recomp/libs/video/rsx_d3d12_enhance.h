@@ -522,7 +522,7 @@ static void gx_light_map(const D3D12DrawRecord* dr, u32 sampled)
 {
     if (s_lit.map_tex >= 0 || s_lit.map_rt >= 0) return;
     for (int u = 0; u < 16; u++) {
-        if (!((sampled >> u) & 1u) || !dr->tex[u].set || dr->tex[u].w != 512 || dr->tex[u].h != 512 || (dr->tex[u].fmt & 0x9Fu) != 0x85u) continue;
+        if (!((sampled >> u) & 1u) || !TEX_ON(dr, u) || dr->tex[u].w != 512 || dr->tex[u].h != 512 || (dr->tex[u].fmt & 0x9Fu) != 0x85u) continue;
         /* In a match the title has drawn it, and its smaller sizes with it. In a recorded frame it comes from memory. */
         if (dr->tex_chain[u] >= 0) { s_lit.map_rt = mip_chain_base(dr->tex_chain[u]); return; }
         if (dr->tex_rt[u] >= 0) { s_lit.map_rt = dr->tex_rt[u]; return; }
