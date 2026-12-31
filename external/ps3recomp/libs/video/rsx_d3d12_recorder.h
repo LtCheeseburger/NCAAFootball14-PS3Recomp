@@ -1,17 +1,28 @@
-/* rsx_d3d12_recorder.h: records the command list on a second thread. Part of rsx_d3d12_backend.c.
+/* rsx_d3d12_recorder.h: the command list's calls are made by a second thread. Part of rsx_d3d12_backend.c.
  *
  * The backend calls s_d3d.cmd_list as before. With the recorder on, that is a stand-in: each call is copied into a ring,
  * and one thread makes the same calls, in the same order, on the real list. Submitting a list and signalling the fence go
  * through the ring as well, so a wait for the fence also waits for the recorder. So does showing the picture: the calling
  * thread goes on with the next frame at once, and frame_settle() (rsx_d3d12_backend.c) takes in what comes of it.
  *
- * What a call points at is copied (barriers, viewports, rectangles, colours). Three things are not:
- *   - Descriptors of render targets and depth buffers are read when a call is recorded. Before one is written again:
+ * What a call points at is copied (barriers, viewports, rectangles, colours). Two things are not:
+ *   - Descriptors of render targets and depth buffers are read when a call is played. Before one is written again:
  *     rec_sync().
  *   - Resources, heaps and pipelines must live until the GPU is done with the list, as D3D12 asks for anyway.
- *   - A call this file does not know stops the program with its name, so a new one cannot go by the ring.
+ * The 27 methods the renderer calls are recorded. Each of the list's other methods waits for the thread to have made
+ * every call before it (rec_sync) and is then made on the real list by the caller: right, only slow. The log names it
+ * once, so that whoever adds such a call to the renderer can add it to the ring too. No call stops the program.
  *
- * RSX_RECORD_THREAD=1: on. Without it everything is recorded on the calling thread, as before. */
+ * Two ways of handing the calls over:
+ *   GFX_THREAD (on unless GFX_THREAD=0)   a batch's calls stay in the ring until the list is closed and submitted. The
+ *       thread then makes them, submits and shows the picture while the caller reads the title's commands for the next
+ *       batch, and sleeps in between. After the second graphics thread of another port of this title (its patch 0125).
+ *       Not with RSX_FPS, which shows the pictures on a thread of its own from lists it runs more than once; not with
+ *       GPU_OVERLAP=0; not under RenderDoc, which takes a frame's calls from the thread that begins and ends it.
+ *   RSX_RECORD_THREAD=1                   the calls are handed over as they are made, 2 KB at a time, and the thread
+ *       spins while it waits for more. It has the say when both are set.
+ * With neither the caller makes every call itself, as before.
+ * GFX_THREAD_STATS=1: every 4096 batches, the driver's time and the bytes of calls a batch, and the caller's waits. */
 
 #define REC_SIZE (4u << 20)
 enum { REC_SKIP, REC_BARRIER, REC_COPYTEX, REC_COPYRES, REC_COPYBUF, REC_TARGETS, REC_ROOTSIG, REC_TABLE, REC_HEAPS, REC_VIEWPORTS,
@@ -39,6 +50,9 @@ static struct {
     __declspec(align(64)) volatile LONG64 tail;
     __declspec(align(64)) volatile LONG asleep;
     HRESULT shown;                         /* what the last Present returned; valid after rec_sync() */
+    int batch;                             /* GFX_THREAD: handed over a batch at a time, not as the calls are made */
+    int stats; volatile LONG waits; volatile LONG64 wait_ticks;    /* GFX_THREAD_STATS: the caller had to wait for the thread */
+    u32 executes; u64 play_ticks, play_bytes;                      /* the thread's own */
 } s_rec;
 
 static void rec_publish(void)
@@ -55,7 +69,10 @@ static void rec_sync(void)
 {
     if (!s_rec.list) return;
     rec_publish();
+    if ((u64)ReadAcquire64(&s_rec.tail) == s_rec.at) return;
+    LARGE_INTEGER t0, t1; t0.QuadPart = 0; if (s_rec.stats) QueryPerformanceCounter(&t0);
     for (u32 n = 0; (u64)ReadAcquire64(&s_rec.tail) != s_rec.at; n++) if (n < 20000u) YieldProcessor(); else rec_wait();
+    if (s_rec.stats) { QueryPerformanceCounter(&t1); InterlockedIncrement(&s_rec.waits); InterlockedExchangeAdd64(&s_rec.wait_ticks, t1.QuadPart - t0.QuadPart); }
 }
 static void* rec_put(u32 op, size_t bytes)
 {
@@ -73,7 +90,7 @@ static void* rec_put(u32 op, size_t bytes)
 static void rec_done(void)                 /* the call rec_put made room for is complete */
 {
     s_rec.at += ((RecHead*)(s_rec.ring + (s_rec.at & (REC_SIZE - 1u))))->size;
-    if (s_rec.at - s_rec.told >= 2048u) rec_publish();
+    if (!s_rec.batch && s_rec.at - s_rec.told >= 2048u) rec_publish();
 }
 #define REC_LIST ID3D12GraphicsCommandList* l_
 #define REC_ARGS(op_) (void)l_; RecArgs* p = (RecArgs*)rec_put(op_, sizeof *p)
@@ -119,7 +136,7 @@ static void STDMETHODCALLTYPE rec_ResolveQueryData(REC_LIST, ID3D12QueryHeap* h,
 static void STDMETHODCALLTYPE rec_OMSetBlendFactor(REC_LIST, const FLOAT c[4]) { (void)l_; float* p = (float*)rec_put(REC_BLEND, 16); memcpy(p, c, 16); rec_done(); }
 static void STDMETHODCALLTYPE rec_OMSetStencilRef(REC_LIST, UINT v) { REC_ARGS(REC_STENCIL); p->a = v; rec_done(); }
 static HRESULT STDMETHODCALLTYPE rec_Reset(REC_LIST, ID3D12CommandAllocator* a, ID3D12PipelineState* s)
-{ (void)l_; RecCopy* p = (RecCopy*)rec_put(REC_RESET, sizeof *p); p->dst = (ID3D12Resource*)a; p->src = (ID3D12Resource*)s; rec_done(); rec_publish(); return S_OK; }
+{ (void)l_; RecCopy* p = (RecCopy*)rec_put(REC_RESET, sizeof *p); p->dst = (ID3D12Resource*)a; p->src = (ID3D12Resource*)s; rec_done(); if (!s_rec.batch) rec_publish(); return S_OK; }
 static HRESULT STDMETHODCALLTYPE rec_Close(REC_LIST) { REC_ARGS(REC_CLOSE); p->a = 0; rec_done(); return S_OK; }
 
 static void rec_play(const RecHead* h)
@@ -154,10 +171,20 @@ static void rec_play(const RecHead* h)
     case REC_STENCIL: L->lpVtbl->OMSetStencilRef(L, a->a); break;
     case REC_RESET: { const RecCopy* p = (const RecCopy*)d; L->lpVtbl->Reset(L, (ID3D12CommandAllocator*)p->dst, (ID3D12PipelineState*)p->src); break; }
     case REC_CLOSE: { const HRESULT hr = L->lpVtbl->Close(L); static int told; if (FAILED(hr) && told++ < 8) fprintf(stderr, "[D3D12] recorder: the command list did not close, 0x%08lX\n", (unsigned long)hr); break; }
-    case REC_EXECUTE: { ID3D12CommandList* c[] = { (ID3D12CommandList*)L }; s_d3d.cmd_queue->lpVtbl->ExecuteCommandLists(s_d3d.cmd_queue, 1, c); break; }
+    case REC_EXECUTE: { ID3D12CommandList* c[] = { (ID3D12CommandList*)L }; s_d3d.cmd_queue->lpVtbl->ExecuteCommandLists(s_d3d.cmd_queue, 1, c); s_rec.executes++; break; }
     case REC_PRESENT: s_rec.shown = s_d3d.swap_chain->lpVtbl->Present(s_d3d.swap_chain, a->a, a->b); break;
     case REC_SIGNAL: s_d3d.cmd_queue->lpVtbl->Signal(s_d3d.cmd_queue, s_d3d.fence, a->v); break;
     }
+}
+static void rec_report(void)             /* GFX_THREAD_STATS=1, on the thread */
+{
+    if (s_rec.executes < 4096u) return;
+    LARGE_INTEGER f; QueryPerformanceFrequency(&f);
+    const LONG waits = InterlockedExchange(&s_rec.waits, 0); const LONG64 ticks = InterlockedExchange64(&s_rec.wait_ticks, 0);
+    fprintf(stderr, "[GFXTHREAD] %u batches: %.3f ms of driver calls a batch, %u KB of calls a batch; the graphics thread waited %ld times, %.3f ms each\n",
+            s_rec.executes, (double)s_rec.play_ticks * 1e3 / (double)f.QuadPart / s_rec.executes, (u32)(s_rec.play_bytes / s_rec.executes >> 10),
+            (long)waits, waits ? (double)ticks * 1e3 / (double)f.QuadPart / waits : 0.0);
+    s_rec.executes = 0; s_rec.play_ticks = 0; s_rec.play_bytes = 0;
 }
 static DWORD WINAPI rec_thread(LPVOID unused)
 {
@@ -166,23 +193,81 @@ static DWORD WINAPI rec_thread(LPVOID unused)
     for (;;) {
         const u64 to = (u64)ReadAcquire64(&s_rec.head);
         if (at != to) {
+            LARGE_INTEGER t0, t1; t0.QuadPart = 0; if (s_rec.stats) QueryPerformanceCounter(&t0);
+            s_rec.play_bytes += to - at;
             while (at != to) { const RecHead* h = (const RecHead*)(s_rec.ring + (at & (REC_SIZE - 1u))); const u32 size = h->size; rec_play(h); at += size; WriteRelease64(&s_rec.tail, (LONG64)at); }
+            if (s_rec.stats) { QueryPerformanceCounter(&t1); s_rec.play_ticks += (u64)(t1.QuadPart - t0.QuadPart); rec_report(); }
             idle = 0; continue;
         }
-        if (++idle < 4000u) { YieldProcessor(); continue; }       /* about 50 us: calls come close together while a frame is recorded */
+        /* About 50 us: calls come close together while a frame is recorded. A batch handed over whole is followed by
+         * nothing for a while: the thread sleeps at once, and leaves its core to the title. */
+        if (++idle < (s_rec.batch ? 64u : 4000u)) { YieldProcessor(); continue; }
         idle = 0; InterlockedExchange(&s_rec.asleep, 1);
         if ((u64)ReadAcquire64(&s_rec.head) == at) WaitForSingleObject(s_rec.wake, INFINITE);
         else if (!InterlockedExchange(&s_rec.asleep, 0)) WaitForSingleObject(s_rec.wake, INFINITE);    /* the wake-up is on its way: take it */
     }
 }
-static void STDMETHODCALLTYPE rec_unknown(void) { fprintf(stderr, "[D3D12] recorder: a command list call that rsx_d3d12_recorder.h does not know\n"); fflush(stderr); abort(); }
+/* The list's other methods. Made on the real list by the caller, once the thread has made every call before them. The
+ * first nine are about the object, not about what it records: those go straight on. */
+enum { REC_F_QueryInterface, REC_F_AddRef, REC_F_Release, REC_F_GetPrivateData, REC_F_SetPrivateData, REC_F_SetPrivateDataInterface, REC_F_SetName, REC_F_GetDevice, REC_F_GetType, REC_F_ClearState, REC_F_Dispatch, REC_F_CopyTiles, REC_F_ResolveSubresource, REC_F_ExecuteBundle, REC_F_SetComputeRootSignature, REC_F_SetComputeRootDescriptorTable, REC_F_SetComputeRoot32BitConstant, REC_F_SetGraphicsRoot32BitConstant, REC_F_SetComputeRoot32BitConstants, REC_F_SetComputeRootConstantBufferView, REC_F_SetComputeRootShaderResourceView, REC_F_SetComputeRootUnorderedAccessView, REC_F_SetGraphicsRootUnorderedAccessView, REC_F_SOSetTargets, REC_F_ClearUnorderedAccessViewUint, REC_F_ClearUnorderedAccessViewFloat, REC_F_DiscardResource, REC_F_BeginQuery, REC_F_SetPredication, REC_F_SetMarker, REC_F_BeginEvent, REC_F_EndEvent, REC_F_ExecuteIndirect, REC_F_N };
+static void rec_forward(int which, const char* name)
+{
+    static volatile LONG told[REC_F_N];
+    if (which < REC_F_ClearState) return;
+    if (!InterlockedExchange(&told[which], 1))
+        fprintf(stderr, "[GFXTHREAD] %s is not among the recorded calls: it waits for the second thread each time (rsx_d3d12_recorder.h)\n", name);
+    rec_sync();
+}
+static HRESULT STDMETHODCALLTYPE rec_fwd_QueryInterface(REC_LIST, REFIID riid, void ** ppvObject) { (void)l_; rec_forward(REC_F_QueryInterface, "QueryInterface"); return s_rec.list->lpVtbl->QueryInterface(s_rec.list, riid, ppvObject); }
+static ULONG STDMETHODCALLTYPE rec_fwd_AddRef(REC_LIST) { (void)l_; rec_forward(REC_F_AddRef, "AddRef"); return s_rec.list->lpVtbl->AddRef(s_rec.list); }
+static ULONG STDMETHODCALLTYPE rec_fwd_Release(REC_LIST) { (void)l_; rec_forward(REC_F_Release, "Release"); return s_rec.list->lpVtbl->Release(s_rec.list); }
+static HRESULT STDMETHODCALLTYPE rec_fwd_GetPrivateData(REC_LIST, REFGUID guid, UINT * pDataSize, void * pData) { (void)l_; rec_forward(REC_F_GetPrivateData, "GetPrivateData"); return s_rec.list->lpVtbl->GetPrivateData(s_rec.list, guid, pDataSize, pData); }
+static HRESULT STDMETHODCALLTYPE rec_fwd_SetPrivateData(REC_LIST, REFGUID guid, UINT DataSize, const void * pData) { (void)l_; rec_forward(REC_F_SetPrivateData, "SetPrivateData"); return s_rec.list->lpVtbl->SetPrivateData(s_rec.list, guid, DataSize, pData); }
+static HRESULT STDMETHODCALLTYPE rec_fwd_SetPrivateDataInterface(REC_LIST, REFGUID guid, const IUnknown * pData) { (void)l_; rec_forward(REC_F_SetPrivateDataInterface, "SetPrivateDataInterface"); return s_rec.list->lpVtbl->SetPrivateDataInterface(s_rec.list, guid, pData); }
+static HRESULT STDMETHODCALLTYPE rec_fwd_SetName(REC_LIST, LPCWSTR Name) { (void)l_; rec_forward(REC_F_SetName, "SetName"); return s_rec.list->lpVtbl->SetName(s_rec.list, Name); }
+static HRESULT STDMETHODCALLTYPE rec_fwd_GetDevice(REC_LIST, REFIID riid, void ** ppvDevice) { (void)l_; rec_forward(REC_F_GetDevice, "GetDevice"); return s_rec.list->lpVtbl->GetDevice(s_rec.list, riid, ppvDevice); }
+static D3D12_COMMAND_LIST_TYPE STDMETHODCALLTYPE rec_fwd_GetType(REC_LIST) { (void)l_; rec_forward(REC_F_GetType, "GetType"); return s_rec.list->lpVtbl->GetType(s_rec.list); }
+static void STDMETHODCALLTYPE rec_fwd_ClearState(REC_LIST, ID3D12PipelineState * pPipelineState) { (void)l_; rec_forward(REC_F_ClearState, "ClearState"); s_rec.list->lpVtbl->ClearState(s_rec.list, pPipelineState); }
+static void STDMETHODCALLTYPE rec_fwd_Dispatch(REC_LIST, UINT ThreadGroupCountX, UINT ThreadGroupCountY, UINT ThreadGroupCountZ) { (void)l_; rec_forward(REC_F_Dispatch, "Dispatch"); s_rec.list->lpVtbl->Dispatch(s_rec.list, ThreadGroupCountX, ThreadGroupCountY, ThreadGroupCountZ); }
+static void STDMETHODCALLTYPE rec_fwd_CopyTiles(REC_LIST, ID3D12Resource * pTiledResource, const D3D12_TILED_RESOURCE_COORDINATE * pTileRegionStartCoordinate, const D3D12_TILE_REGION_SIZE * pTileRegionSize, ID3D12Resource * pBuffer, UINT64 BufferStartOffsetInBytes, D3D12_TILE_COPY_FLAGS Flags) { (void)l_; rec_forward(REC_F_CopyTiles, "CopyTiles"); s_rec.list->lpVtbl->CopyTiles(s_rec.list, pTiledResource, pTileRegionStartCoordinate, pTileRegionSize, pBuffer, BufferStartOffsetInBytes, Flags); }
+static void STDMETHODCALLTYPE rec_fwd_ResolveSubresource(REC_LIST, ID3D12Resource * pDstResource, UINT DstSubresource, ID3D12Resource * pSrcResource, UINT SrcSubresource, DXGI_FORMAT Format) { (void)l_; rec_forward(REC_F_ResolveSubresource, "ResolveSubresource"); s_rec.list->lpVtbl->ResolveSubresource(s_rec.list, pDstResource, DstSubresource, pSrcResource, SrcSubresource, Format); }
+static void STDMETHODCALLTYPE rec_fwd_ExecuteBundle(REC_LIST, ID3D12GraphicsCommandList * pCommandList) { (void)l_; rec_forward(REC_F_ExecuteBundle, "ExecuteBundle"); s_rec.list->lpVtbl->ExecuteBundle(s_rec.list, pCommandList); }
+static void STDMETHODCALLTYPE rec_fwd_SetComputeRootSignature(REC_LIST, ID3D12RootSignature * pRootSignature) { (void)l_; rec_forward(REC_F_SetComputeRootSignature, "SetComputeRootSignature"); s_rec.list->lpVtbl->SetComputeRootSignature(s_rec.list, pRootSignature); }
+static void STDMETHODCALLTYPE rec_fwd_SetComputeRootDescriptorTable(REC_LIST, UINT RootParameterIndex, D3D12_GPU_DESCRIPTOR_HANDLE BaseDescriptor) { (void)l_; rec_forward(REC_F_SetComputeRootDescriptorTable, "SetComputeRootDescriptorTable"); s_rec.list->lpVtbl->SetComputeRootDescriptorTable(s_rec.list, RootParameterIndex, BaseDescriptor); }
+static void STDMETHODCALLTYPE rec_fwd_SetComputeRoot32BitConstant(REC_LIST, UINT RootParameterIndex, UINT SrcData, UINT DestOffsetIn32BitValues) { (void)l_; rec_forward(REC_F_SetComputeRoot32BitConstant, "SetComputeRoot32BitConstant"); s_rec.list->lpVtbl->SetComputeRoot32BitConstant(s_rec.list, RootParameterIndex, SrcData, DestOffsetIn32BitValues); }
+static void STDMETHODCALLTYPE rec_fwd_SetGraphicsRoot32BitConstant(REC_LIST, UINT RootParameterIndex, UINT SrcData, UINT DestOffsetIn32BitValues) { (void)l_; rec_forward(REC_F_SetGraphicsRoot32BitConstant, "SetGraphicsRoot32BitConstant"); s_rec.list->lpVtbl->SetGraphicsRoot32BitConstant(s_rec.list, RootParameterIndex, SrcData, DestOffsetIn32BitValues); }
+static void STDMETHODCALLTYPE rec_fwd_SetComputeRoot32BitConstants(REC_LIST, UINT RootParameterIndex, UINT Num32BitValuesToSet, const void * pSrcData, UINT DestOffsetIn32BitValues) { (void)l_; rec_forward(REC_F_SetComputeRoot32BitConstants, "SetComputeRoot32BitConstants"); s_rec.list->lpVtbl->SetComputeRoot32BitConstants(s_rec.list, RootParameterIndex, Num32BitValuesToSet, pSrcData, DestOffsetIn32BitValues); }
+static void STDMETHODCALLTYPE rec_fwd_SetComputeRootConstantBufferView(REC_LIST, UINT RootParameterIndex, D3D12_GPU_VIRTUAL_ADDRESS BufferLocation) { (void)l_; rec_forward(REC_F_SetComputeRootConstantBufferView, "SetComputeRootConstantBufferView"); s_rec.list->lpVtbl->SetComputeRootConstantBufferView(s_rec.list, RootParameterIndex, BufferLocation); }
+static void STDMETHODCALLTYPE rec_fwd_SetComputeRootShaderResourceView(REC_LIST, UINT RootParameterIndex, D3D12_GPU_VIRTUAL_ADDRESS BufferLocation) { (void)l_; rec_forward(REC_F_SetComputeRootShaderResourceView, "SetComputeRootShaderResourceView"); s_rec.list->lpVtbl->SetComputeRootShaderResourceView(s_rec.list, RootParameterIndex, BufferLocation); }
+static void STDMETHODCALLTYPE rec_fwd_SetComputeRootUnorderedAccessView(REC_LIST, UINT RootParameterIndex, D3D12_GPU_VIRTUAL_ADDRESS BufferLocation) { (void)l_; rec_forward(REC_F_SetComputeRootUnorderedAccessView, "SetComputeRootUnorderedAccessView"); s_rec.list->lpVtbl->SetComputeRootUnorderedAccessView(s_rec.list, RootParameterIndex, BufferLocation); }
+static void STDMETHODCALLTYPE rec_fwd_SetGraphicsRootUnorderedAccessView(REC_LIST, UINT RootParameterIndex, D3D12_GPU_VIRTUAL_ADDRESS BufferLocation) { (void)l_; rec_forward(REC_F_SetGraphicsRootUnorderedAccessView, "SetGraphicsRootUnorderedAccessView"); s_rec.list->lpVtbl->SetGraphicsRootUnorderedAccessView(s_rec.list, RootParameterIndex, BufferLocation); }
+static void STDMETHODCALLTYPE rec_fwd_SOSetTargets(REC_LIST, UINT StartSlot, UINT NumViews, const D3D12_STREAM_OUTPUT_BUFFER_VIEW * pViews) { (void)l_; rec_forward(REC_F_SOSetTargets, "SOSetTargets"); s_rec.list->lpVtbl->SOSetTargets(s_rec.list, StartSlot, NumViews, pViews); }
+static void STDMETHODCALLTYPE rec_fwd_ClearUnorderedAccessViewUint(REC_LIST, D3D12_GPU_DESCRIPTOR_HANDLE ViewGPUHandleInCurrentHeap, D3D12_CPU_DESCRIPTOR_HANDLE ViewCPUHandle, ID3D12Resource * pResource, const UINT Values[ 4 ], UINT NumRects, const D3D12_RECT * pRects) { (void)l_; rec_forward(REC_F_ClearUnorderedAccessViewUint, "ClearUnorderedAccessViewUint"); s_rec.list->lpVtbl->ClearUnorderedAccessViewUint(s_rec.list, ViewGPUHandleInCurrentHeap, ViewCPUHandle, pResource, Values, NumRects, pRects); }
+static void STDMETHODCALLTYPE rec_fwd_ClearUnorderedAccessViewFloat(REC_LIST, D3D12_GPU_DESCRIPTOR_HANDLE ViewGPUHandleInCurrentHeap, D3D12_CPU_DESCRIPTOR_HANDLE ViewCPUHandle, ID3D12Resource * pResource, const FLOAT Values[ 4 ], UINT NumRects, const D3D12_RECT * pRects) { (void)l_; rec_forward(REC_F_ClearUnorderedAccessViewFloat, "ClearUnorderedAccessViewFloat"); s_rec.list->lpVtbl->ClearUnorderedAccessViewFloat(s_rec.list, ViewGPUHandleInCurrentHeap, ViewCPUHandle, pResource, Values, NumRects, pRects); }
+static void STDMETHODCALLTYPE rec_fwd_DiscardResource(REC_LIST, ID3D12Resource * pResource, const D3D12_DISCARD_REGION * pRegion) { (void)l_; rec_forward(REC_F_DiscardResource, "DiscardResource"); s_rec.list->lpVtbl->DiscardResource(s_rec.list, pResource, pRegion); }
+static void STDMETHODCALLTYPE rec_fwd_BeginQuery(REC_LIST, ID3D12QueryHeap * pQueryHeap, D3D12_QUERY_TYPE Type, UINT Index) { (void)l_; rec_forward(REC_F_BeginQuery, "BeginQuery"); s_rec.list->lpVtbl->BeginQuery(s_rec.list, pQueryHeap, Type, Index); }
+static void STDMETHODCALLTYPE rec_fwd_SetPredication(REC_LIST, ID3D12Resource * pBuffer, UINT64 AlignedBufferOffset, D3D12_PREDICATION_OP Operation) { (void)l_; rec_forward(REC_F_SetPredication, "SetPredication"); s_rec.list->lpVtbl->SetPredication(s_rec.list, pBuffer, AlignedBufferOffset, Operation); }
+static void STDMETHODCALLTYPE rec_fwd_SetMarker(REC_LIST, UINT Metadata, const void * pData, UINT Size) { (void)l_; rec_forward(REC_F_SetMarker, "SetMarker"); s_rec.list->lpVtbl->SetMarker(s_rec.list, Metadata, pData, Size); }
+static void STDMETHODCALLTYPE rec_fwd_BeginEvent(REC_LIST, UINT Metadata, const void * pData, UINT Size) { (void)l_; rec_forward(REC_F_BeginEvent, "BeginEvent"); s_rec.list->lpVtbl->BeginEvent(s_rec.list, Metadata, pData, Size); }
+static void STDMETHODCALLTYPE rec_fwd_EndEvent(REC_LIST) { (void)l_; rec_forward(REC_F_EndEvent, "EndEvent"); s_rec.list->lpVtbl->EndEvent(s_rec.list); }
+static void STDMETHODCALLTYPE rec_fwd_ExecuteIndirect(REC_LIST, ID3D12CommandSignature * pCommandSignature, UINT MaxCommandCount, ID3D12Resource * pArgumentBuffer, UINT64 ArgumentBufferOffset, ID3D12Resource * pCountBuffer, UINT64 CountBufferOffset) { (void)l_; rec_forward(REC_F_ExecuteIndirect, "ExecuteIndirect"); s_rec.list->lpVtbl->ExecuteIndirect(s_rec.list, pCommandSignature, MaxCommandCount, pArgumentBuffer, ArgumentBufferOffset, pCountBuffer, CountBufferOffset); }
+#define REC_FORWARDED(X) X(QueryInterface) X(AddRef) X(Release) X(GetPrivateData) X(SetPrivateData) X(SetPrivateDataInterface) X(SetName) X(GetDevice) X(GetType) X(ClearState) X(Dispatch) X(CopyTiles) X(ResolveSubresource) X(ExecuteBundle) X(SetComputeRootSignature) X(SetComputeRootDescriptorTable) X(SetComputeRoot32BitConstant) X(SetGraphicsRoot32BitConstant) X(SetComputeRoot32BitConstants) X(SetComputeRootConstantBufferView) X(SetComputeRootShaderResourceView) X(SetComputeRootUnorderedAccessView) X(SetGraphicsRootUnorderedAccessView) X(SOSetTargets) X(ClearUnorderedAccessViewUint) X(ClearUnorderedAccessViewFloat) X(DiscardResource) X(BeginQuery) X(SetPredication) X(SetMarker) X(BeginEvent) X(EndEvent) X(ExecuteIndirect)
 
 /* After the list is made, closed and nobody uses it yet. */
 static void rec_start(void)
 {
-    const char* e = getenv("RSX_RECORD_THREAD"); if (!e || e[0] == '0') return;
+    const char* e = getenv("RSX_RECORD_THREAD"); const char* g = getenv("GFX_THREAD"); const char* q = getenv("GFX_THREAD_STATS");
+    const int stream = e && e[0] != '0';
+    if (!stream) {
+        if (g && g[0] == '0') return;
+        const char* const why = s_bt_on ? "RSX_FPS shows the pictures on a thread of its own" : !gpu_overlap() ? "GPU_OVERLAP=0"
+                              : getenv("RENDERDOC_DLL") || GetModuleHandleA("renderdoc.dll") ? "RenderDoc is here" : NULL;
+        if (why) { fprintf(stderr, "[GFXTHREAD] off: %s\n", why); return; }
+    }
     static ID3D12GraphicsCommandListVtbl v; static ID3D12GraphicsCommandList stand_in;
-    void** f = (void**)&v; for (size_t i = 0; i < sizeof v / sizeof *f; i++) f[i] = (void*)rec_unknown;
+#define REC_FWD(n_) v.n_ = rec_fwd_##n_;
+    REC_FORWARDED(REC_FWD)
+#undef REC_FWD
 #define REC_CALL(n_) v.n_ = rec_##n_
     REC_CALL(ResourceBarrier); REC_CALL(CopyTextureRegion); REC_CALL(CopyResource); REC_CALL(CopyBufferRegion); REC_CALL(OMSetRenderTargets);
     REC_CALL(SetGraphicsRootSignature); REC_CALL(SetGraphicsRootDescriptorTable); REC_CALL(SetDescriptorHeaps); REC_CALL(RSSetViewports);
@@ -191,19 +276,21 @@ static void rec_start(void)
     REC_CALL(DrawInstanced); REC_CALL(DrawIndexedInstanced); REC_CALL(IASetVertexBuffers); REC_CALL(IASetIndexBuffer); REC_CALL(IASetPrimitiveTopology);
     REC_CALL(EndQuery); REC_CALL(ResolveQueryData); REC_CALL(OMSetBlendFactor); REC_CALL(OMSetStencilRef); REC_CALL(Reset); REC_CALL(Close);
 #undef REC_CALL
+    { void** f = (void**)&v; for (size_t i = 0; i < sizeof v / sizeof *f; i++) if (!f[i]) { fprintf(stderr, "[GFXTHREAD] off: a method of the list has no stand-in\n"); return; } }     /* never: a newer header */
     s_rec.ring = (u8*)VirtualAlloc(NULL, REC_SIZE, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE); s_rec.wake = CreateEventA(NULL, FALSE, FALSE, NULL);
     if (!s_rec.ring || !s_rec.wake) return;
-    s_rec.list = s_d3d.cmd_list;
+    s_rec.list = s_d3d.cmd_list; s_rec.batch = !stream; s_rec.stats = q && q[0] != '0';
     HANDLE t = CreateThread(NULL, 1 << 20, rec_thread, NULL, 0, NULL);
     if (!t) { s_rec.list = NULL; return; }
     CloseHandle(t); stand_in.lpVtbl = &v; s_d3d.cmd_list = &stand_in;
-    fprintf(stderr, "[D3D12] the command list is recorded on a thread of its own\n");
+    if (stream) fprintf(stderr, "[D3D12] the command list is recorded on a thread of its own\n");
+    else fprintf(stderr, "[GFXTHREAD] a second thread sends each batch to the driver (GFX_THREAD=0: off)\n");
 }
 
 /* The list just closed goes to the GPU. */
 static void rec_execute(void)
 {
-    if (s_rec.list) { (void)rec_put(REC_EXECUTE, 0); rec_done(); return; }
+    if (s_rec.list) { (void)rec_put(REC_EXECUTE, 0); rec_done(); if (s_rec.batch) rec_publish(); return; }
     ID3D12CommandList* c[] = { (ID3D12CommandList*)s_d3d.cmd_list }; s_d3d.cmd_queue->lpVtbl->ExecuteCommandLists(s_d3d.cmd_queue, 1, c);
 }
 static void rec_signal(u64 v)
