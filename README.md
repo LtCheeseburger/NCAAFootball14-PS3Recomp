@@ -65,6 +65,9 @@ setup, your own disc dump (BLUS31159), the official v1.02 update, and RPCS3 to d
    You can use the PC meanwhile, and it continues where it was if you stop it.
 4. Press **PLAY**. Then please [send the performance log](docs/perf-test.md).
 
+**Install mod** in the launcher installs a mod package (`.pkg`), such as the College Football Revamped installer, without
+RPCS3: [how](docs/setup-program.md#mod-packages). Your own disc folder is not changed.
+
 Never pass on `game.dll` or `EBOOT.ELF`: they contain the game.
 
 ## Build it yourself: requirements

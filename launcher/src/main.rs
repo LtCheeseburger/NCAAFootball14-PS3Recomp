@@ -2,6 +2,7 @@
 //! from the player's own copy (tools/setup_game.py), then starts the game.
 #![windows_subsystem = "windows"]
 mod perf;
+mod pkg;
 mod saves;
 use eframe::egui::{self, Color32, RichText, Vec2};
 use std::{
@@ -10,8 +11,8 @@ use std::{
     os::windows::process::CommandExt,
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
-    sync::mpsc::{channel, Receiver},
-    time::Duration,
+    sync::{atomic::Ordering::Relaxed, mpsc::{channel, Receiver}, Arc},
+    time::{Duration, Instant},
 };
 
 const NO_WINDOW: u32 = 0x0800_0000;
@@ -122,6 +123,12 @@ struct Saves {
     open: Option<String>,
 }
 
+/// A mod package (pkg.rs): chosen and waiting for a yes, or being installed.
+enum Mod {
+    Ask(pkg::Package),
+    Run { name: String, progress: Arc<pkg::Progress>, work: std::thread::JoinHandle<Result<(pkg::Done, Vec<String>), String>>, since: Instant },
+}
+
 struct Launcher {
     root: PathBuf,
     disc: String,
@@ -132,6 +139,7 @@ struct Launcher {
     problems: Vec<String>,
     game: Option<Child>,
     setup: Option<(Child, Receiver<String>, Setup)>,
+    package: Option<Mod>,
     home: PathBuf,         // the folder of the saves
     saves: Option<Saves>,  // the saves screen, while it is open
     picture: Picture,
@@ -310,6 +318,56 @@ impl Launcher {
             }
             self.setup = None;
             self.check_ready();
+        }
+    }
+
+    fn choose_package(&mut self) {
+        let Some(file) = rfd::FileDialog::new().set_title("Mod package").add_filter("PS3 package", &["pkg"]).pick_file() else { return };
+        self.open_package(&file);
+    }
+
+    fn open_package(&mut self, file: &Path) {
+        self.problems.clear();
+        match pkg::open(file) {
+            Ok(p) => { self.status.clear(); self.package = Some(Mod::Ask(p)); }
+            Err(e) => self.status = e,
+        }
+    }
+
+    /// The package's files go to `installed` in this folder, the launcher's own dev_hdd0, and its saves to the saves.
+    fn install_package(&mut self, p: pkg::Package) {
+        self.save_paths();
+        let folder = |s: &str| Some(PathBuf::from(s.trim())).filter(|p| !s.trim().is_empty() && p.is_dir());
+        let (dest, disc, update) = (self.root.join("installed"), folder(&self.disc), folder(&self.update));
+        let (view, saves) = (self.root.join("run/dev_hdd0/game").join(pkg::TITLE), saves::root(&self.home));
+        let progress = Arc::new(pkg::Progress::default());
+        let (name, theirs) = (p.name(), progress.clone());
+        let work = std::thread::spawn(move || {
+            let done = pkg::install(&p, &dest, disc.as_deref(), update.as_deref(), &view, &theirs)?;
+            let said = done.saves.iter().flat_map(|from| saves::bring_in(&saves, from)).map(|r| r.unwrap_or_else(|e| e)).collect();
+            Ok((done, said))
+        });
+        self.status.clear();
+        self.package = Some(Mod::Run { name, progress, work, since: Instant::now() });
+    }
+
+    fn poll_package(&mut self) {
+        if !matches!(&self.package, Some(Mod::Run { work, .. }) if work.is_finished()) { return; }
+        let Some(Mod::Run { name, work, .. }) = self.package.take() else { return };
+        match work.join().unwrap_or_else(|_| Err("The install stopped with an error in the launcher.".into())) {
+            Err(e) => self.status = e,
+            Ok((done, saves)) => {
+                let shown = |p: &PathBuf| p.to_string_lossy().replace('/', "\\");
+                if let Some(d) = &done.disc { self.disc = shown(d); }
+                if let Some(u) = &done.update {
+                    self.update = shown(u);
+                    let _ = fs::remove_file(self.root.join("run/setup.json"));      /* the next start checks the new folders */
+                }
+                self.save_paths();
+                let yours = if done.copied > 0 { format!(", and {} copied from your own folders", done.copied) } else { String::new() };
+                self.status = format!("{name} is installed: {} files{yours}. The folders above now point to it.", done.files);
+                for line in done.notes.iter().chain(&saves) { self.status += &format!("\n{line}"); }
+            }
         }
     }
 
@@ -564,6 +622,7 @@ impl eframe::App for Launcher {
 
     fn update(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
         self.poll_setup();
+        self.poll_package();
         if let Some(child) = self.game.as_mut() {
             if let Ok(Some(code)) = child.try_wait() {
                 self.status = if code.success() { "The game was closed.".into() }
@@ -571,7 +630,7 @@ impl eframe::App for Launcher {
                 self.game = None;
             }
         }
-        if self.game.is_some() || self.setup.is_some() {
+        if self.game.is_some() || self.setup.is_some() || matches!(self.package, Some(Mod::Run { .. })) {
             ctx.request_repaint_after(Duration::from_millis(250));
         }
         egui::CentralPanel::default().frame(egui::Frame::NONE).show(ctx, |ui| {
@@ -594,7 +653,7 @@ impl eframe::App for Launcher {
                 ui.label(RichText::new("PC RECOMPILATION  ·  PERFTEST-DEV").color(GOLD).strong());
                 ui.label(RichText::new("NCAA Football 14").size(30.).strong());
                 ui.add_space(6.);
-                let busy = self.setup.is_some() || self.game.is_some();
+                let busy = self.setup.is_some() || self.game.is_some() || matches!(self.package, Some(Mod::Run { .. }));
                 if self.saves.is_some() { return self.saves_screen(ui, busy); }
                 if self.picture_open { return self.picture_screen(ui, self.game.is_some()); }
                 if self.perf_open { return self.performance_screen(ui, self.game.is_some()); }
@@ -611,7 +670,7 @@ impl eframe::App for Launcher {
                 ui.add_space(8.);
                 let big = [ui.available_width(), 46.];
                 let gold = |t: &str| egui::Button::new(RichText::new(t).strong().size(19.).color(Color32::BLACK)).fill(GOLD);
-                let mut cancel = false;
+                let (mut cancel, mut install) = (false, false);
                 if let Some((_, _, s)) = &self.setup {
                     ui.label(RichText::new(&s.step).strong());
                     ui.add(egui::ProgressBar::new(s.part).fill(GOLD));
@@ -621,12 +680,42 @@ impl eframe::App for Launcher {
                         ui.label(RichText::new(minutes(s.left)).color(GREY));
                     });
                     ui.label(RichText::new("You can use the PC meanwhile. This is needed once.").small().color(GREY));
+                } else if let Some(Mod::Run { name, progress, since, .. }) = &self.package {
+                    let (done, total, step) = (progress.done.load(Relaxed), progress.total.load(Relaxed).max(1), progress.step.load(Relaxed));
+                    let part = done as f32 / total as f32;
+                    ui.label(RichText::new(format!("{}: {name}", pkg::STEPS[step.min(pkg::STEPS.len() - 1)])).strong());
+                    ui.add(egui::ProgressBar::new(part).fill(GOLD));
+                    ui.horizontal(|ui| {
+                        /* Only the unpacking can stop without a trace: after it the files are moved into place. */
+                        if step == 0 && ui.button("Stop").clicked() { progress.stop.store(true, Relaxed); }
+                        ui.label(format!("{:.0}%", part * 100.));
+                        let gone = since.elapsed().as_secs_f32();
+                        let left = if step == 0 && part > 0.02 && gone > 5. { (gone * (1. - part) / part) as i64 } else { -1 };
+                        ui.label(RichText::new(minutes(left)).color(GREY));
+                    });
+                    ui.label(RichText::new("Your own disc folder and update folder are not changed.").small().color(GREY));
+                } else if let Some(Mod::Ask(p)) = &self.package {
+                    let parts: Vec<String> = [(p.count("disc"), "for the disc folder"), (p.count("game"), "for the update folder")].iter()
+                        .filter(|c| c.0 > 0).map(|c| format!("{} {}", c.0, c.1))
+                        .chain((p.saves() > 0).then(|| format!("{} save{}", p.saves(), if p.saves() == 1 { "" } else { "s" }))).collect();
+                    ui.label(RichText::new(p.name()).strong());
+                    ui.label(RichText::new(format!("{} files, {}: {}.", p.files.len(), pkg::size(p.bytes()), parts.join(", "))).small().color(GREY));
+                    ui.label(RichText::new(format!("They go to {}, and the folders above then point there. Your own folders are not changed: \
+                        the disc files the package does not bring are copied from your disc folder.", self.root.join("installed").display())).small().color(GREY));
+                    /* A mod package brings only the files it changes: the rest of the disc must come from the player's own. */
+                    let no_disc = p.count("disc") > 0 && !Path::new(self.disc.trim()).join("PS3_GAME").is_dir();
+                    if no_disc { ui.label(RichText::new("Choose your disc folder first: the package replaces only some of its files.").small().color(RED)); }
+                    ui.horizontal(|ui| {
+                        if ui.add_enabled(!no_disc, gold("INSTALL")).clicked() { install = true; }
+                        if ui.button("Cancel").clicked() { cancel = true; }
+                    });
                 } else if self.ready {
                     if ui.add_enabled_ui(!busy, |ui| ui.add_sized(big, gold("PLAY"))).inner.clicked() { self.play(); }
                 } else if ui.add_sized(big, gold("SET UP")).clicked() {
                     self.start_setup();
                 }
-                if cancel { self.stop_setup(); }
+                if cancel { self.stop_setup(); if matches!(self.package, Some(Mod::Ask(_))) { self.package = None; } }
+                if install { if let Some(Mod::Ask(p)) = self.package.take() { self.install_package(p); } }
                 if !self.status.is_empty() {
                     ui.label(&self.status);
                 }
@@ -637,8 +726,8 @@ impl eframe::App for Launcher {
                         }
                     });
                 }
-                if !busy && !self.ready && self.status.is_empty() {
-                    ui.label(RichText::new("Setup turns your own copy of the game into a PC version. It takes 10 to 60 minutes, once, and needs 5 GB for that time.")
+                if !busy && !self.ready && self.status.is_empty() && self.package.is_none() {
+                    ui.label(RichText::new("Setup turns your own copy of the game into a PC version. It takes 7 to 60 minutes, once, and needs 5 GB for that time.")
                         .small().color(GREY));
                 }
                 ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
@@ -648,6 +737,7 @@ impl eframe::App for Launcher {
                         if ui.button("Saves").clicked() { self.list_saves(None); self.status.clear(); self.problems.clear(); }
                         if ui.button("Performance logs").clicked() { self.open(r"run\perf"); }
                         if ui.button("Crash reports").clicked() { self.open(r"run\reports"); }
+                        if !busy && self.package.is_none() && ui.button("Install mod").on_hover_text("A mod package (.pkg), such as CFBR's installer").clicked() { self.choose_package(); }
                         if self.ready && !busy && ui.button("Set up again").clicked() { self.start_setup(); }
                     });
                 });
@@ -706,10 +796,12 @@ fn main() -> eframe::Result {
             }
         };
         let mut l = Launcher { home, picture, picture_open: false, perf, perf_open: false, pc, last: None, root, disc, elf, update, ready: false, status: String::new(), problems: vec![],
-            game: None, setup: None, saves: None, backdrop, logo };
+            game: None, setup: None, package: None, saves: None, backdrop, logo };
         l.check_ready();
         if env::args().any(|a| a == "--performance") { l.open_performance(); }     /* straight to that screen, for a shortcut or a test */
         if env::args().any(|a| a == "--picture") { l.picture_open = true; }
+        /* A package dropped on the program in Explorer arrives as its first argument. */
+        if let Some(file) = env::args().skip(1).find(|a| a.to_ascii_lowercase().ends_with(".pkg")) { l.open_package(Path::new(&file)); }
         Ok(Box::new(l))
     }))
 }

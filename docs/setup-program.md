@@ -50,6 +50,34 @@ changes much between the start and the compile step, the figure is wrong until t
 high in the first run, where 7 compilers were planned and 16 ran. And the update folder took 90 seconds on a folder's first setup
 but 15 on a repeat; the plan counts 88, as a time of the drive, not of the processor.
 
+## Mod packages
+
+**Install mod** in the launcher installs a PS3 package of mod files, such as the CFBR installers, without RPCS3
+(`launcher/src/pkg.rs`). RPCS3 would unpack such a package into its `dev_hdd0`; the launcher unpacks it into `installed`
+in its own folder, with the same layout: `disc\<name>\PS3_GAME`, `game\BLUS31159` and the saves.
+
+- Only packages without the console's encryption are read (revision 0, what mod tools make). Their data is XORed with
+  SHA-1 of the header's digest and a counter: no key is involved. An official update or a store download is refused.
+- Entries for other titles and names that leave `dev_hdd0` are left out.
+- The files are unpacked beside their final place and moved there when the whole package has been read. A package
+  that ends with its checksum is checked against it first. A stopped or damaged one changes nothing.
+- A mod brings only the disc files it changes. The others are copied from the player's disc folder, not linked: a file
+  replaced by hand later would be written through a link into the player's own copy. The console's update file
+  (`PS3_UPDATE`) and what lies beside the archives in `USRDIR`, such as backups, stay behind.
+- The launcher's disc folder and update folder then point into `installed`. The game's working copy of the update
+  folder (`run\dev_hdd0`) is removed, because `make_hdd0_view.py` never refreshes a file; the next start makes it anew
+  and checks the folders again. Rosters in the package go through the same check as saves brought in from RPCS3.
+- `game.dll` is made from `EBOOT.ELF` alone, so no new setup is needed.
+
+CFBR V21 (7.8 GB, 2,421 files) installed on the test PC gives an update folder identical to RPCS3's own install of
+the same package, file for file, in 6 to 7 minutes on a hard drive that holds both the package and the result
+(5.7 minutes to unpack, one more to copy 14 disc files, 1.6 GB). A package dropped on `NCAA14-Launcher.exe` opens the
+same screen. `cargo test --release real_package -- --ignored --nocapture` repeats the measurement.
+
+The patch archive: the game opens `DLC\qkl_patch.ast.edat` of the update folder (`dlc:\qkl_patch` in the program) and,
+with that one there, never the disc folder's `qkl_patch.ast`, which a disc copy with CFBR need not have.
+`check_setup.py` asks for either one, and only notes it when there is none.
+
 ## Made for the player's processor
 
 The game is compiled for AVX2 and FMA when the PC's processor has them (Intel since 2013,

@@ -20,7 +20,10 @@ ELF = (30077256, '7e91ba62d99f61e5da2aa05c3cd8879ad85ceaf5d464e3c42cf082fc238ca2
 ELF_SDK = (0x1BB268C, bytes.fromhex('00330001'))
 DISC_EXE = (12985984, '27fb330ac0134ed94ae3a7eb4f0096fc398e8752ed6d23ee41b32aa3cefe117a')
 UPDATE_EXE = (12971120, '5b7c8350b12d45f78e3a419e3e2f7ed587406412a4a45d334e1faca39c441ddb')
-ARCHIVES = ('qkl_boot.ast', 'qkl_fe2ig.ast', 'qkl_interface.ast', 'qkl_misc.ast', 'qkl_patch.ast', 'qkl_stream.ast')
+ARCHIVES = ('qkl_boot.ast', 'qkl_fe2ig.ast', 'qkl_interface.ast', 'qkl_misc.ast', 'qkl_stream.ast')
+# The patch archive. The game opens DLC\qkl_patch.ast.edat of the update folder ("dlc:\qkl_patch" in the program);
+# with that one there it never opens the disc folder's qkl_patch.ast, which a disc copy need not have.
+PATCH, PATCH_DLC = 'qkl_patch.ast', 'qkl_patch.ast.edat'
 SPEECH = ('PA', 'PCHAT', 'TV')
 
 errors, notes = [], []
@@ -171,10 +174,28 @@ def check_disc():
     unused(find(usr, 'EBOOT.BIN'), DISC_EXE, 'the disc EBOOT.BIN')
     for name in ARCHIVES:
         header(find(usr, name), os.path.join(usr, name), b'BGFA', 'copy it from your disc, or install the mod again')
+    check_patch(usr)
     for name in SPEECH:
         rel = os.path.join(usr, 'data', 'ps3', 'speech', name)
         header(find(rel, 'samplebanks_dat.sbs'), os.path.join(rel, 'samplebanks_dat.sbs'), b'SBKS', 'copy it from your disc')
     return usr
+
+
+def check_patch(usr):
+    own = find(usr, PATCH)
+    dlc = None
+    for game in (os.environ.get('NCAA14_GAME'), MIRROR):
+        dlc = dlc or (game and find(os.path.join(game, 'USRDIR', 'DLC'), PATCH_DLC))
+    if dlc:
+        with open(dlc, 'rb') as f:
+            start = f.read(4)
+        if start != b'NPD\0':
+            return bad(f'{dlc}: ' + ('empty file' if not start else 'not an encrypted game archive, or damaged'), 'install the mod or the update again')
+        return ok(f'DLC\\{os.path.basename(dlc)}  {os.path.getsize(dlc) / 1e6:,.0f} MB, in the update folder')
+    if own:
+        return header(own, os.path.join(usr, PATCH), b'BGFA', 'copy it from your disc, or install the mod again')
+    note(f'no patch archive: neither {PATCH} in the disc folder nor DLC\\{PATCH_DLC} in the update folder. '
+         'The game starts without one; a mod that brings one is not installed completely')
 
 
 def header(path, wanted, magic, fix):

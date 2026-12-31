@@ -41,3 +41,6 @@ private/
 launcher/target/
 
 !launcher/assets/*.png
+# mod packages installed by the launcher
+installed/
+installed.part/

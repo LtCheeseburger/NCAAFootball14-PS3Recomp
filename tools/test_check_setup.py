@@ -43,7 +43,8 @@ with tempfile.TemporaryDirectory() as tmp:
     def good():
         put(elf, exe); put(os.path.join(usr, 'EBOOT.BIN'), disc_exe)
         put(os.path.join(disc, 'PS3_GAME', 'PARAM.SFO'), param(c.TITLE, '01.00'))
-        for a in c.ARCHIVES: put(os.path.join(usr, a), b'BGFA' + b'x' * 300000)
+        for a in c.ARCHIVES + (c.PATCH,): put(os.path.join(usr, a), b'BGFA' + b'x' * 300000)
+        for d in (game, c.MIRROR): c.shutil.rmtree(os.path.join(d, 'USRDIR', 'DLC'), ignore_errors=True)
         for s in c.SPEECH: put(os.path.join(usr, 'data', 'ps3', 'speech', s, 'samplebanks_dat.sbs'), b'SBKS1')
         put(os.path.join(game, 'PARAM.SFO'), param(c.TITLE, '01.02'))
         put(os.path.join(game, 'USRDIR', 'EBOOT.BIN'), up_exe); put(os.path.join(game, 'USRDIR', 'mcache'), b'new')
@@ -71,6 +72,17 @@ with tempfile.TemporaryDirectory() as tmp:
     expect(lambda: os.remove(os.path.join(usr, 'qkl_misc.ast')), 'qkl_misc.ast', 'missing')
     expect(lambda: put(os.path.join(usr, 'qkl_boot.ast'), b''), 'qkl_boot.ast', 'empty')
     expect(lambda: put(os.path.join(usr, 'qkl_patch.ast'), b'PK\3\4junk'), 'qkl_patch.ast', 'not a game archive')
+    # The patch archive of the update folder is the one the game opens: with it, the disc folder needs none.
+    dlc = lambda data: [put(os.path.join(d, 'USRDIR', 'DLC', 'qkl_patch.ast.edat'), data) for d in (game, c.MIRROR)]
+    good(); os.remove(os.path.join(usr, 'qkl_patch.ast')); dlc(b'NPD\0' + b'x' * 100)
+    assert run(tmp) == (0, '', ''), run(tmp)
+    good(); put(os.path.join(usr, 'qkl_patch.ast'), b'PK\3\4junk'); dlc(b'NPD\0' + b'x' * 100)
+    assert run(tmp) == (0, '', ''), run(tmp)
+    good(); dlc(b'junk!'); code, errors, _ = run(tmp)
+    assert code == 1 and 'qkl_patch.ast.edat' in errors and 'not an encrypted game archive' in errors, errors
+    good(); os.remove(os.path.join(usr, 'qkl_patch.ast')); code, errors, notes = run(tmp)      # a game without a patch archive
+    assert code == 0 and 'no patch archive' in notes, (errors, notes)
+    good(); run(tmp)
     expect(lambda: put(os.path.join(disc, 'PS3_GAME', 'PARAM.SFO'), param('BLES00001', '01.00')), 'BLES00001')
     expect(lambda: [put(os.path.join(d, 'PARAM.SFO'), param(c.TITLE, '01.01')) for d in (game, c.MIRROR)], '01.01', 'expected 01.02')
 
