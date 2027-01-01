@@ -19,6 +19,7 @@
 #include <vector>
 #include "inflate.h"
 #include "mods.h"
+#include "options.h"
 #include "menus/menus.inc"
 
 namespace {
@@ -101,6 +102,7 @@ void ncaa_menus_start(void)
 
 #ifndef NCAA_MENUS_TEST
 #include "ppu_recomp.h"
+#include "rsx_d3d12_backend.h"
 
 extern "C" {
 extern uint8_t* vm_base;
@@ -133,10 +135,38 @@ uint32_t game(ppu_context* ctx, uint32_t fn, uint32_t with)
 enum { RESTART = 75 };                                           /* exit code: tools/run_game.bat starts the game again */
 std::vector<ncaa_mod_entry> list;                                /* the Mods screen: the first row wins, so the other way round than mods.txt */
 
+/* PC Settings. a: an option, or a page; b: more. */
+std::string setting(const std::string& what, const std::string& a, const std::string& b)
+{
+    std::vector<ncaa_option>& all = ncaa_options();
+    const size_t i = strtoul(a.c_str(), NULL, 10);
+    if (what == "settings") { ncaa_option_live = rsx_d3d12_backend_option; const char* f = getenv("NCAA_OPTIONS"); ncaa_options_load(f && *f ? f : "run"); return std::to_string(all.size()); }
+    if (what == "settings-page") {
+        std::vector<std::string> pages;
+        for (const ncaa_option& o : all) if (pages.empty() || pages.back() != o.page) pages.push_back(o.page);
+        return i < pages.size() ? pages[i] : std::string();
+    }
+    if (what == "settings-done") { const bool again = ncaa_options_restart(); return !ncaa_options_changed() ? "" : !ncaa_options_save() ? "failed" : again ? "restart" : ""; }
+    if (i >= all.size()) return std::string();
+    ncaa_option& o = all[i];
+    if (what == "setting-choice") { const size_t n = strtoul(b.c_str(), NULL, 10); return n < o.choices.size() ? o.choices[n].second : std::string(); }
+    if (what == "setting-set") ncaa_option_set(o, (int)strtod(b.c_str(), NULL));
+    if (b == "page") return o.page;
+    if (b == "name") return o.label;
+    if (b == "about") return o.about;
+    if (b == "kind") return o.choices.empty() ? "2" : "1";       /* EA's numbers for a slider and for a choice */
+    if (b == "low") return std::to_string(o.low);
+    if (b == "high") return std::to_string(o.high);
+    if (b == "step") return std::to_string(o.step);
+    if (b == "original") return std::to_string(o.original);
+    return std::to_string(o.value);
+}
+
 /* What the menus ask for, on the game's thread that runs them. a: a row, b: more. */
 std::string command(const std::string& what, const std::string& a, const std::string& b)
 {
-    if (what != "mod") fprintf(stderr, "[menus] %s %s %s\n", what.c_str(), a.c_str(), b.c_str());
+    if (what != "mod" && what != "setting" && what != "setting-choice" && what != "settings-page") fprintf(stderr, "[menus] %s %s %s\n", what.c_str(), a.c_str(), b.c_str());
+    if (!what.compare(0, 7, "setting")) return setting(what, a, b);
     const size_t row = strtoul(a.c_str(), NULL, 10);
     if (what == "exit" || what == "restart") {
         if (what == "restart") ps3_host_exit_code = RESTART;

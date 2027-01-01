@@ -985,7 +985,7 @@ fn main() -> eframe::Result {
 
 #[cfg(test)]
 mod tests {
-    use super::{elsewhere, Picture};
+    use super::{elsewhere, Picture, LEVELS, PICTURE};
 
     #[test]
     fn first_picture_names_only_what_the_picture_screen_knows() {
@@ -1011,6 +1011,27 @@ mod tests {
         assert!(elsewhere(&root, &at("copy2")));                 /* a name that only begins like it */
         assert!(!elsewhere(&root, "") && !elsewhere(&root, &at("nothing here")));
         std::fs::remove_dir_all(&t).unwrap();
+    }
+
+    /// The PC Settings screen in the game has its own list (game/menus/options.inc): the same options, names, values and originals as here.
+    #[test]
+    fn the_game_has_the_same_options() {
+        let ours = PICTURE.iter().chain(crate::perf::OPTIONS.iter())
+            .map(|(var, name, _, all)| (var.to_string(), name.to_string(), all.iter().map(|c| format!("{}={}", c.0, c.1)).collect::<Vec<_>>().join("; ")))
+            .chain(LEVELS.iter().map(|(var, name, _, lo, hi, original)| (var.to_string(), name.to_string(), format!("{lo} to {hi} original {original}"))));
+        let (mut ours, mut file): (Vec<_>, _) = (ours.collect(), "");
+        let mut game = Vec::new();
+        for l in include_str!("../../game/menus/options.inc").lines().map(str::trim) {
+            if let Some(f) = l.strip_prefix("file ") { file = f; }
+            let p: Vec<&str> = l.split('|').map(str::trim).collect();
+            if l.starts_with('#') || p.len() < 4 { continue; }
+            assert_eq!(file, if crate::perf::OPTIONS.iter().any(|o| o.0 == p[0]) { "performance.txt" } else { "picture.txt" }, "{l}");
+            let what = p.get(4).map_or(p[3].to_string(), |original| format!("{} original {original}", p[3].split(" step ").next().unwrap()));
+            game.push((p[0].to_string(), p[1].to_string(), what));
+        }
+        ours.sort();
+        game.sort();
+        assert_eq!(ours, game);
     }
 
     #[test]

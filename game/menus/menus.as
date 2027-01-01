@@ -17,6 +17,29 @@ recomp.Popup = function (name, title, text)
 
 recomp.OnPress = function (action) { return cafe.utility.Delegate.Create(recomp, action); };
 
+// ---- a screen of EA's with a script of ours. The screen asks for its script when it starts. One that we open has a mark, and gets ours.
+
+recomp.Open = function (screen, mark)
+{
+    var base = ncaa.art.dynamo.screen.BaseScreen.prototype;
+    if (!base.__recompInit) {
+        base.__recompInit = base.BaseInit;
+        base.BaseInit = function (framework, info)
+        {
+            var given = info.GetInitParams();
+            if (given.Recomp == "board") this.MakeLogicModifier = recomp.MakeBoard;
+            if (given.Recomp == "settings") this.MakeLogicModifier = recomp.MakeSettings;
+            this.__recompInit(framework, info);
+            if (given.Recomp == "about" || given.ExtraInfo.Recomp == "about") {
+                var text = this.mParams.VisualModifiers[0];
+                text.__recompInit = text.Init;
+                text.Init = recomp.AboutInit;
+            }
+        };
+    }
+    ncaa.Global.Game.GetMetaScreenManager().GoToScreenByEnum(screen, {Recomp: mark}, ncaa.logic.enum.HistoryPolicy.ADD);
+};
+
 // ---- Exit Game
 
 recomp.AskExit = function (event)
@@ -29,8 +52,7 @@ recomp.AskExit = function (event)
 recomp.Exit = function () { recomp.Ask("exit", "", ""); };
 
 // ---- Mods: EA's recruiting board, with our mods as its rows. The program keeps the list (menus.cpp) and answers for a row.
-// The board's picture (HubArt) asks for its script when it starts. For a board that we open it gets ours, MakeBoard. A dynasty's
-// board is left alone.
+// A dynasty's board is left alone.
 
 recomp.Mod = function (i, what) { return recomp.Ask("mod", "" + i, what); };
 
@@ -42,23 +64,7 @@ recomp.ShowMods = function (event)
         none.Open();
         return;
     }
-    var base = ncaa.art.dynamo.screen.BaseScreen.prototype;
-    if (!base.__recompInit) {
-        base.__recompInit = base.BaseInit;
-        base.BaseInit = function (framework, info)
-        {
-            var given = info.GetInitParams();
-            if (given.Recomp == "board") this.MakeLogicModifier = recomp.MakeBoard;
-            this.__recompInit(framework, info);
-            if (given.Recomp == "about" || given.ExtraInfo.Recomp == "about") {
-                var text = this.mParams.VisualModifiers[0];
-                text.__recompInit = text.Init;
-                text.Init = recomp.AboutInit;
-            }
-        };
-    }
-    ncaa.Global.Game.GetMetaScreenManager().GoToScreenByEnum(ncaa.common.enum.adapterenums.FrontEnd.FrontEndScreen_FRONTENDSCREEN_RECRUITINGBOARD,
-        {Recomp: "board"}, ncaa.logic.enum.HistoryPolicy.ADD);
+    recomp.Open(ncaa.common.enum.adapterenums.FrontEnd.FrontEndScreen_FRONTENDSCREEN_RECRUITINGBOARD, "board");
 };
 
 recomp.MakeBoard = function (screenEnum)
@@ -239,21 +245,154 @@ recomp.BoardLeave = function ()
 };
 recomp.Restart = function () { recomp.Ask("restart", "", ""); };
 
-// ---- the main menu
+// ---- PC Settings: EA's System Settings screen with pages of our own. A page is EA's list of settings, which takes its rows, their choices
+// and what to do after a change from functions. Ours ask the program (options.cpp), which has the launcher's options and files.
 
-recomp.AddTile = function (provider, key, text, action)
+recomp.Setting = function (i, what) { return recomp.Ask("setting", "" + i, what); };
+
+recomp.ShowSettings = function (event)
 {
-    var item = provider.mGetTemplateItemCallback(ncaa.common.enum.ArtEvent.TEMPLATE_ITEM, ncaa.common.enum.MainMenuOptions.SETTINGS);
+    recomp.Ask("settings", "", "");
+    recomp.Open(ncaa.common.enum.adapterenums.FrontEnd.FrontEndScreen_FRONTENDSCREEN_SYSTEMSETTINGS, "settings");
+};
+
+recomp.MakeSettings = function (screenEnum)
+{
+    var logic = new ncaa.logic.screen.settings.SystemSettings();
+    logic._SetupData = recomp.SettingsPages;
+    logic.HandleInput = recomp.SettingsInput;
+    logic.GetScreenName = recomp.SettingsName;
+    return logic;
+};
+recomp.SettingsName = function () { return "PC Settings"; };
+
+recomp.SettingsPages = function ()
+{
+    recomp.settings = this;
+    this.asked = false;
+    this.mDataProvider = new ncaa.logic.provider.DataProvider();
+    this.mDataProvider.Init();
+    var i = 0;
+    var name = recomp.Ask("settings-page", "0", "");
+    while (name != "") {
+        var item = new widget.struct.WidgetData();
+        item.display = name;
+        item.key = ncaa.common.enum.adapterenums.FrontEnd.FrontEndScreen_FRONTENDPANEL_USERSETTINGS;
+        item.ExtraInfo = {SettingsInitParams: {recompPage: name, AddNotifyListenerCallback: recomp.SettingsListen, RemoveNotifyListenerCallback: recomp.BoardNothing,
+            InitializeCategoryCallback: recomp.SettingsReady, ShutdownCategoryCallback: recomp.BoardNothing, GetSettingsListCallback: recomp.SettingsRows,
+            GetToggleDetailsCallback: recomp.SettingsChoices, GetSliderDetailsCallback: recomp.SettingsRange,
+            AdjustToggleCallback: recomp.SettingsChange, AdjustSliderCallback: recomp.SettingsChange,
+            SaveToggleCallback: recomp.BoardNothing, SaveSliderCallback: recomp.BoardNothing}};
+        this.mDataProvider.AddItem(item);
+        i++;
+        name = recomp.Ask("settings-page", "" + i, "");
+    }
+    this.mPrimaryDataDisplay.SetDataProvider(this.mDataProvider, true);
+};
+
+// The functions of a page. this: the page's own list of them. EA's settings answer later, with a message; ours are there at once.
+recomp.SettingsListen = function (listener) { this.recompListener = listener; };
+recomp.SettingsReady = function (given) { this.recompListener.Notify(this.NotifyModuleName, this.NotifyInitializedEventName); };
+recomp.SettingsRows = function ()
+{
+    var rows = [];
+    var i = 0;
+    var page = recomp.Setting(0, "page");
+    while (page != "") {
+        if (page == this.recompPage) rows.push({type: recomp.Setting(i, "kind") - 0, key: i, display: recomp.Setting(i, "name"), description: recomp.Setting(i, "about")});
+        i++;
+        page = recomp.Setting(i, "page");
+    }
+    return rows;
+};
+recomp.SettingsChoices = function (i)
+{
+    var choices = [];
+    var value = recomp.Setting(i, "value") - 0;
+    var n = 0;
+    var name = recomp.Ask("setting-choice", "" + i, "0");
+    while (name != "") {
+        choices.push({key: n, value: n, display: name, isDefault: n == value, isResetOption: n == 0});
+        n++;
+        name = recomp.Ask("setting-choice", "" + i, "" + n);
+    }
+    return choices;
+};
+// EA's bar stops at 100, and so showed half for a brightness of 110. The number beside it was always right.
+recomp.LongBar = function (bar)
+{
+    if (!bar || bar.__recompSetValue) return;
+    bar.__recompSetValue = bar.SetValue;
+    bar.SetValue = function (value)
+    {
+        this.__recompSetValue(value);
+        if (value > 100 && value <= this.mData.ExtraInfo.Max) {
+            this.mData.value = value;
+            this.Invalidate();
+        }
+    };
+};
+recomp.SettingsRange = function (i)
+{
+    recomp.LongBar(ncaa.art.dynamo.part.SliderBar.SliderBarGeneric.prototype);
+    recomp.LongBar(ncaa.art.dynamo.part.SliderBar.SolidBoxedSlider.prototype);
+    var low = recomp.Setting(i, "low") - 0;
+    var high = recomp.Setting(i, "high") - 0;
+    return {minValue: low, maxValue: high, Min: low, Max: high, Increment: recomp.Setting(i, "step") - 0, value: recomp.Setting(i, "value") - 0, resetValue: recomp.Setting(i, "original") - 0};
+};
+recomp.SettingsChange = function (i, value) { recomp.Ask("setting-set", "" + i, "" + value); return []; };
+
+recomp.SettingsInput = function (input)
+{
+    if (input.KeyCode == ncaa.common.enum.Input.CODE_BACK_SCREEN) {
+        recomp.SettingsDone();
+        return true;
+    }
+    return this.mPrimaryDataDisplay.HandleInput(input);
+};
+recomp.SettingsDone = function ()
+{
+    var answer = recomp.Ask("settings-done", "", "");
+    if (answer == "" || recomp.settings.asked) {
+        recomp.SettingsLeave();
+        return;
+    }
+    var popup;
+    if (answer == "restart") {
+        popup = recomp.Popup("RecompSettings", "PC Settings", "Your changes are saved. They show after the game starts again, which takes about half a minute.");
+        popup.AddButton("Restart Now", recomp.OnPress(recomp.Restart));
+        popup.AddButton("Later", recomp.OnPress(recomp.SettingsLeave));
+    } else {
+        popup = recomp.Popup("RecompSettings", "PC Settings", "Your changes could not be saved: the files in the folder run cannot be written.");
+        popup.AddButton("OK", recomp.OnPress(recomp.SettingsLeave));
+    }
+    recomp.settings.asked = true;
+    popup.Open();
+};
+recomp.SettingsLeave = function () { recomp.settings.GoBackNumberOfScreens(1); };
+
+// ---- tiles
+
+// like: the tile of EA's whose picture and colours ours gets.
+recomp.AddTile = function (provider, like, key, text, action)
+{
+    var item = provider.mGetTemplateItemCallback(ncaa.common.enum.ArtEvent.TEMPLATE_ITEM, like);
     item.display = text;
     item.key = key;
+    item.ExtraInfo.SelectedCallback = action;
+    provider.AddItem(item);
+    return item;
+};
+recomp.AddSmallTile = function (provider, key, text, action)
+{
+    var item = recomp.AddTile(provider, ncaa.common.enum.MainMenuOptions.SETTINGS, key, text, action);
     item.Width = 232;
     item.Height = 170;
     item.ExtraInfo.CustomArtData.ExtraInfo.Offset = new widget.struct.Vector(66, 12);
-    item.ExtraInfo.SelectedCallback = action;
-    provider.AddItem(item);
 };
 
-// The layout of the main menu has nine places. More tiles get more places, two in a column, to the right of the last one.
+// The layout of the main menu has nine places. More tiles get more places, two in a column, to the right of the last one. That of the
+// Settings menu has thirteen, and gets one more column for our tile.
 recomp.AddPlaces = function ()
 {
     var layout = widget.itemscontrol.layout.SlotLayout.prototype;
@@ -265,6 +404,7 @@ recomp.AddPlaces = function ()
         if (n >= 9 && index >= n && this.mParams.LockSlotIndexToFocusIndex) {
             var x = 1210;
             var y = 0;
+            if (recomp.inSettings) { x = 1936; n = 8; }
             for (var i = 8; i < n; i++) { if (y == 0) { y = 180; } else { y = 0; x += 242; } }
             this.GetSlotProvider().AddItemsByItemArray([{Loc: new widget.struct.Vector(x, y)}]);
         }
@@ -277,7 +417,16 @@ recomp.menu.__recompMainMenu = recomp.menu._GetMainMenuDataProvider;
 recomp.menu._GetMainMenuDataProvider = function ()
 {
     this.__recompMainMenu();
+    recomp.inSettings = false;
     recomp.AddPlaces();
-    recomp.AddTile(this, 200, "Mods", recomp.ShowMods);
-    recomp.AddTile(this, 201, "Exit Game", recomp.AskExit);
+    recomp.AddSmallTile(this, 200, "Mods", recomp.ShowMods);
+    recomp.AddSmallTile(this, 201, "Exit Game", recomp.AskExit);
+};
+recomp.menu.__recompSettingsMenu = recomp.menu._GetSettingsDataProvider;
+recomp.menu._GetSettingsDataProvider = function ()
+{
+    this.__recompSettingsMenu();
+    recomp.inSettings = true;
+    recomp.AddPlaces();
+    recomp.AddTile(this, ncaa.common.enum.MainMenuOptions.VISUAL_SETTINGS, 202, "PC Settings", recomp.ShowSettings);
 };

@@ -200,6 +200,7 @@ add_executable(${PROJECT_NAME}
     perf_log.cpp        # performance log for other hardware (run/perf, docs/perf-test.md)
     mods.cpp            # the mod loader (docs/mods.md)
     menus.cpp           # our entries in the game's menus (docs/menus.md)
+    options.cpp         # the PC options in run\\, for those menus
     shader_programs.cpp # the disc's shader programs, for pipelines built ahead of time (tools/pipelines.txt)
     reflections.cpp     # no reflection rebuilds that would draw the same picture again
     ncaa_debug.c        # NCAA14 watchdog helpers (separate TU: header clash with ppu_recomp.h)
@@ -405,7 +406,7 @@ if(WIN32)
     add_executable(rsx_replay EXCLUDE_FROM_ALL
         rsx_replay.c perf_log.cpp "${PS3RECOMP_DIR}/runtime/host/host_stubs.c")
     target_include_directories(rsx_replay PRIVATE "${PS3RECOMP_DIR}/include" "${PS3RECOMP_DIR}/runtime/ppu" "${PS3RECOMP_DIR}/libs/video")
-    target_compile_definitions(rsx_replay PRIVATE _CRT_SECURE_NO_WARNINGS)
+    target_compile_definitions(rsx_replay PRIVATE _CRT_SECURE_NO_WARNINGS NCAA_NO_MODS)      # the log names no mods
     target_link_libraries(rsx_replay PRIVATE ps3recomp_runtime dbghelp winmm ws2_32 bcrypt user32 gdi32)
     set_target_properties(rsx_replay PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/replay")
 endif()

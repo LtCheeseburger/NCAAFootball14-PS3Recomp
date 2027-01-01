@@ -49,6 +49,8 @@ rem Performance log, one text file per start: run\perf (docs\perf-test.md). Noth
 if not defined NCAA_PERF_DIR set "NCAA_PERF_DIR=%ROOT%\run\perf"
 rem Mods: the folders in mods\ that mods\mods.txt switches on (game/mods.cpp). NCAA_MODS=0: none.
 if not defined NCAA_MODS set "NCAA_MODS=%ROOT%\mods"
+rem Where the game's own PC Settings screen reads and writes the two files of options below (game/options.cpp).
+if not defined NCAA_OPTIONS set "NCAA_OPTIONS=%ROOT%\run"
 set "PS3_TITLE=BLUS31159"
 rem 1 is for the toolkit's other renderer, which this game never starts. It only sent every graphics command word
 rem down a slow diagnostic path (5% of a heavy frame's graphics time) for the same picture.
@@ -76,15 +78,15 @@ if defined NCAA_RT_BY_SIZE set "RT_DISPLAY_BY_SIZE=1"
 rem Picture options (docs\picture-options.md): NAME=VALUE lines the launcher's Picture screen writes. No file: the original
 rem PS3 picture. A variable that is set already wins over the file. NCAA_PICTURE=0 leaves the file alone.
 if "%NCAA_PICTURE%"=="0" goto picture_set
-if not exist "%ROOT%\run\picture.txt" goto picture_set
-for /f "usebackq tokens=1,2 delims== " %%a in ("%ROOT%\run\picture.txt") do for %%n in (RSX_SCALE RSX_ASPECT RSX_FULLSCREEN RSX_UPSCALE RSX_AA RSX_ANISO RSX_SHARPEN RSX_SHADOWS RSX_AO RSX_VOLUMETRIC RSX_GRASS RSX_BLOOM RSX_GLARE RSX_DOF RSX_BRIGHTNESS RSX_CONTRAST RSX_SATURATION RSX_HDR RSX_HDR_WHITE RSX_HDR_PEAK RSX_FPS) do if "%%a"=="%%n" if not defined %%n set "%%n=%%b"
+if not exist "%NCAA_OPTIONS%\picture.txt" goto picture_set
+for /f "usebackq tokens=1,2 delims== " %%a in ("%NCAA_OPTIONS%\picture.txt") do for %%n in (RSX_SCALE RSX_ASPECT RSX_FULLSCREEN RSX_UPSCALE RSX_AA RSX_ANISO RSX_SHARPEN RSX_SHADOWS RSX_AO RSX_VOLUMETRIC RSX_GRASS RSX_BLOOM RSX_GLARE RSX_DOF RSX_BRIGHTNESS RSX_CONTRAST RSX_SATURATION RSX_HDR RSX_HDR_WHITE RSX_HDR_PEAK RSX_FPS) do if "%%a"=="%%n" if not defined %%n set "%%n=%%b"
 :picture_set
 rem Performance options (docs\older-pcs.md): NAME=VALUE lines the launcher's Performance screen writes. No file: the game as it is.
 rem A variable that is set already wins over the file. NCAA_PERFORMANCE=0 leaves the file alone.
 rem NCAA_PLAY_FPS=30: plays at a steady 30, as cutscenes are; auto: only once this PC keeps missing 60. NCAA_PRIORITY=high: ahead of other programs.
 if "%NCAA_PERFORMANCE%"=="0" goto performance_set
-if not exist "%ROOT%\run\performance.txt" goto performance_set
-for /f "usebackq tokens=1,2 delims== " %%a in ("%ROOT%\run\performance.txt") do for %%n in (NCAA_PLAY_FPS NCAA_PRIORITY) do if "%%a"=="%%n" if not defined %%n set "%%n=%%b"
+if not exist "%NCAA_OPTIONS%\performance.txt" goto performance_set
+for /f "usebackq tokens=1,2 delims== " %%a in ("%NCAA_OPTIONS%\performance.txt") do for %%n in (NCAA_PLAY_FPS NCAA_PRIORITY) do if "%%a"=="%%n" if not defined %%n set "%%n=%%b"
 :performance_set
 rem After the intro NCAA moves its command stream into a main-memory ring whose
 rem segments are never linked by JUMPs (patch 0007): continue the walker at each new

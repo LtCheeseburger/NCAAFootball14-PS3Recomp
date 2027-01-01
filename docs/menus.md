@@ -1,9 +1,10 @@
 # Our entries in the game's menus
 
-The main menu has two tiles of ours: **Mods** and **Exit Game**. `NCAA_MENUS=0` leaves the menus as they are.
+The main menu has two tiles of ours, **Mods** and **Exit Game**, and the Settings menu has **PC Settings**. `NCAA_MENUS=0` leaves the menus as they are.
 
-Seen in the running game on January 1, 2027, on the original game and with CFBR V21: both tiles in their places, Exit Game with its question (Cancel, asked again,
-and the game closing after it), and the Mods screen with a restart from it. Not tried: a dynasty's own recruiting board after the Mods screen was open.
+Seen in the running game on January 1, 2027, on the original game and with CFBR V21: the tiles in their places, Exit Game with its question (Cancel, asked again,
+and the game closing after it), the Mods screen with a restart from it, and PC Settings with changes that show at once, its reset, and a restart into 1080p.
+Not tried: a dynasty's own recruiting board after the Mods screen was open, and a match after a change in PC Settings.
 
 ## The Mods screen
 
@@ -15,6 +16,24 @@ with CFBR. "Later" keeps the change for the next start.
   `BaseScreen.BaseInit` gives a board with that mark our script (`recomp.MakeBoard`). A dynasty's board has no mark and keeps its own.
 - The list is the program's (`ncaa_mods_list`). The script asks: `mods`, `mods-on`, `mod` (name, on, version, about), `mod-switch`, `mod-move`, `mods-done`, `restart`.
 - To restart, the program ends with exit code 75, and `tools/run_game.bat` starts itself again.
+
+## PC Settings
+
+EA's System Settings screen with four pages of ours: Display, Graphics, Picture and Performance. They have the launcher's options, and both use the same two files,
+`run\picture.txt` and `run\performance.txt` (`NCAA_OPTIONS` names another folder). The list is `game/menus/options.inc`; a test of the launcher fails when its
+own list says something else. What a file does not name is the original, as in the program.
+
+- At once: brightness, contrast, color, HDR white and upscaling (when the picture goes through our output pass, which it does with more than 60 pictures a second,
+  a higher resolution or a full screen start), edge smoothing, sharpening, glow, light flares, background blur, contact shadows, full screen.
+  `rsx_d3d12_backend_option` takes them ([upstream.md](upstream.md#picture-options-that-change-while-the-title-runs)).
+- After a new start: all others. Circle saves, and asks for the start only when one of these changed and is not what the game runs with.
+- Square resets the page to the original PS3 picture, after EA's own question.
+- A variable that is set by hand wins over the file, so the screen can then show another value than the running one.
+
+How the screen gets them: `recomp.MakeSettings` makes EA's own script for the screen and replaces the function that fills in its pages. A page is EA's list of
+settings (`FRONTENDPANEL_USERSETTINGS`), which takes its rows, their choices and what to do after a change from functions in `SettingsInitParams`; ours ask the
+program (`settings`, `settings-page`, `setting`, `setting-choice`, `setting-set`, `settings-done`). EA's slider draws nothing above 100, so `recomp.LongBar`
+changes its bar.
 
 ## How it works
 
@@ -29,7 +48,7 @@ not change it, so one way fits both.
    [mods.md](mods.md#how-it-works).
 3. The script changes classes of the game that are already there. The main menu's list of tiles is
    `FEMainMenuProvider._GetMainMenuDataProvider`; ours calls the old one and adds two tiles. The layout has nine places, so
-   `SlotLayout._GetSlotForIndex` adds a place when a tile has none.
+   `SlotLayout._GetSlotForIndex` adds a place when a tile has none. The Settings menu is the same with `_GetSettingsDataProvider` and thirteen places.
 
 A file that does not look as expected is left alone, and the log says so.
 

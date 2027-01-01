@@ -909,8 +909,8 @@ Size M; step 6; needs [MENU-1](#menu-1), [CODE-4](#code-4); started; before: PC6
 
 A menu script asks for a function by name. If we answer for a new name, menus can reach our code. Mods get the same ability.
 
-**Today:** Our menu script reaches the program through a call that the game no longer needs, and it can quit the game ([menus.md](menus.md)).
-Settings, and the same for mods, are open.
+**Today:** Our menu script reaches the program through a call that the game no longer needs. It can quit the game, start it again, and read and
+change mods and settings ([menus.md](menus.md)). The same for mods is open.
 
 - Answer calls to our own class: quit, read a setting, change a setting, apply
 - Pass everything else through unchanged
@@ -936,17 +936,17 @@ The clearest sign that this is a PC game.
 
 #### MENU-4: PC settings inside the game
 
-Size L; step 6; needs [MENU-2](#menu-2), [APP-2](#app-2); not started; before: PC8, PC9.
+Size L; step 6; needs [MENU-2](#menu-2), [APP-2](#app-2); started; before: PC8, PC9.
 
 Players look for the resolution in the game's settings, not in a launcher.
 
-- Add a category by answering the settings menu's own questions
-- If the game refuses, build a screen with MENU-5
-- The same page under pause
+**Today:** The Settings menu has PC Settings, with the launcher's display, graphics, picture and performance options and the same files. Most picture
+options show at once, the others after a restart that the screen offers. Seen on the original game and with CFBR V21 ([menus.md](menus.md#pc-settings)).
+
+- Controls
+- The same page under pause, where a restart must not cost the match
 
 **Done when:** Display, graphics, picture and controls can be changed with a controller, and launcher and game always show the same values.
-
-**Risk:** The settings screen may not accept a new category. The existing Visual Settings entry could then hold ours.
 
 <a id="menu-5"></a>
 

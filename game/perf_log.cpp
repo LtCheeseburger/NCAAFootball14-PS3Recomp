@@ -31,6 +31,9 @@
 #include <algorithm>
 #include "rsx_frame_stats.h"
 #include "mods.h"
+#ifdef NCAA_NO_MODS       /* rsx_replay, which has no mod loader */
+const char* ncaa_mods_names(void) { return "none"; }
+#endif
 #pragma comment(lib, "dxgi.lib")
 #pragma comment(lib, "powrprof.lib")
 
