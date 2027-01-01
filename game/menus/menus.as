@@ -119,7 +119,6 @@ recomp.BoardInit = function (finished, given)
         i++;
         name = recomp.Mod(i, "name");
     }
-    this.count = i;
     this.kinds = recomp.BoardList(art, 0);
     this.kinds.AddItem(recomp.BoardItem("All Mods (" + i + ")", 0));
     this.cards = recomp.BoardList(art, 2);
@@ -140,11 +139,14 @@ recomp.BoardInit = function (finished, given)
 recomp.BoardCount = function () { recomp.board.GetNcaaArt().HandleArtEvent(ncaa.common.enum.ArtEvent.UPDATE_DESC, recomp.Ask("mods-on", "", ""), true); };
 
 recomp.BoardLocked = function () { return recomp.Mod(recomp.board.rows.GetCurrentIndex(), "locked") == "1"; };
+// Rows with a lock come last, so the second row tells whether there are two to put in order.
+recomp.BoardOrder = function () { return recomp.Mod(1, "locked") == "0" && !recomp.BoardLocked(); };
 recomp.BoardHints = function ()
 {
     var codes = ncaa.common.enum.Input;
     if (recomp.board.moving) recomp.board.SetHints([new ion.struct.HintData("Finish Re-Order", codes.CODE_PRIMARY_ACTION)]);
     else if (recomp.BoardLocked()) recomp.board.SetHints([new ion.struct.HintData("Back", codes.CODE_BACK_SCREEN)]);
+    else if (!recomp.BoardOrder()) recomp.board.SetHints([new ion.struct.HintData("On / Off", codes.CODE_PRIMARY_ACTION), new ion.struct.HintData("Back", codes.CODE_BACK_SCREEN)]);
     else recomp.board.SetHints([new ion.struct.HintData("On / Off", codes.CODE_PRIMARY_ACTION), new ion.struct.HintData("Re-Order", codes.CODE_SENARY_ACTION),
         new ion.struct.HintData("Back", codes.CODE_BACK_SCREEN)]);
 };
@@ -208,7 +210,7 @@ recomp.BoardInput = function (input)
         return true;
     }
     if (key == codes.CODE_SENARY_ACTION) {
-        if (this.count > 2 && !recomp.BoardLocked()) recomp.BoardDrag(i, true);
+        if (recomp.BoardOrder()) recomp.BoardDrag(i, true);
         return true;
     }
     if (key == codes.CODE_BACK_SCREEN) {

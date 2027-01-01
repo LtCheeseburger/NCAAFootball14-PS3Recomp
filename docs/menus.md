@@ -4,6 +4,7 @@ The main menu has two tiles of ours, **Mods** and **Exit Game**, and the Setting
 
 Seen in the running game on January 1, 2027, on the original game and with CFBR V21: the tiles in their places, Exit Game with its question (Cancel, asked again,
 and the game closing after it), the Mods screen with a restart from it, and PC Settings with changes that show at once, its reset, and a restart into 1080p.
+Ten starts in a row with CFBR V21 all reached the main menu and the Mods screen.
 Not tried: a dynasty's own recruiting board after the Mods screen was open, and a match after a change in PC Settings.
 
 ## The Mods screen
