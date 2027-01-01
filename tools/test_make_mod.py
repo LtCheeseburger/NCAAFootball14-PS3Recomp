@@ -19,6 +19,38 @@ def package(files):
     return whole + hashlib.sha1(whole).digest() + bytes(12)
 
 
+def archive(files):
+    """A small archive, each file with the type of its kind."""
+    table, data, types = b'', b'', list(m.KINDS)
+    for n, b in files.items():
+        kind = {b'BGFA': 0, b'DB\0\x08': 2}.get(b[:4], 1)
+        table += struct.pack('<BBQ', 0, kind, n) + len(data).to_bytes(3, 'little') + len(b).to_bytes(2, 'little') + bytes(2); data += b
+    table = bytearray(b''.join(types) + table)
+    for i in range(len(files)): at = 12 + 17 * i + 10; table[at:at + 3] = (int.from_bytes(table[at:at + 3], 'little') + 64 + len(table)).to_bytes(3, 'little')
+    return b'BGFA1.05' + struct.pack('<IIQQ', 0, len(files), 64, len(table)) + bytes([0, 1, 8, 3, 2, 2, 0, 0]) + struct.pack('<II', 3, 0) + bytes(16) + bytes(table) + data
+
+
+def checks(t):
+    """What the game would leave out is found before the mod is packed."""
+    top = os.path.join(t, 'g'); pack = archive({m.number('S.x'): b'x' * 300})
+    def put(files):
+        for p, b in files.items(): p = os.path.join(top, *p.split('/')); os.makedirs(os.path.dirname(p), exist_ok=True); open(p, 'wb').write(b)
+    lst = lambda *big, team='Home', scene='s': ''.join(['<?xml version="1.0"?><root><officialType name="Home"/>', *(f'<part name="a" type="jersey"><bigfile name="{b}"/><scene name="{scene}"/><official name="{team}"/></part>' for b in big), '</root>']).encode()
+    put({'game/disc/PS3_GAME/USRDIR/qkl_boot.ast': archive({m.number(n + '.x'): b for n, b in {'UGA_MixAndMatch': lst('J1'), 'J1': pack, 'TEXT': b'<a/>', 'TEAMS': b'DB\0\x08..'}.items()}), 'below/assets/J9.ast': pack})
+    kinds, sizes = {}, {}; has = {**m.contents(os.path.join(top, 'game'), kinds, sizes), **m.contents(os.path.join(top, 'below'), kinds, sizes)}
+    assert len(has) == 5 and kinds[m.number('J1.x')] == 'a package' and sizes[m.number('J1.x')] == len(pack) and has[m.number('J9.x')] == ['below']
+    put({'good/assets/' + n: b for n, b in {'UGA_MixAndMatch.xml': lst('J1', 'NEW', 'J9'), 'deep/new.ast': pack, 'TEAMS.ast': b'DB\0\x08new', 'readme.txt': b'', '.DS_Store': b'x', 'UGA_Pack_Me_MixAndMatch.xml': lst('J1')}.items()})
+    assert m.check(os.path.join(top, 'good'), has, kinds, sizes) == ([], [])
+    put({'bad/assets/' + n: b for n, b in {'J1.ast': pack[:-1], 'sub/j1.AST': pack, 'TEXT.ast': pack, 'TEAMS.ast': b'x', 'EMPTY.ast': b'', 'NEW.ast': b'DDS picture', 'LOCKED.ast.edat': b'NPD\0', 'NO_Pack1_MixAndMatch.xml': lst('J1'),
+         'UGA_MixAndMatch.xml': lst('J1', 'GONE', team='Away'), 'J9.ast': b'BGFA'}.items()})
+    wrong, maybe = m.check(os.path.join(top, 'bad'), has, kinds, sizes)
+    put({'model/assets/UGA_MixAndMatch.xml': lst('NEW', scene='OTHER'), 'model/assets/NEW.ast': pack})
+    w = m.check(os.path.join(top, 'model'), has, kinds, sizes); assert len(w[0]) == 1 and 'NEW has no OTHER in it' in w[0][0] and not w[1], w
+    for name, why in {'J1.ast': 'cut off', 'sub/j1.AST': 'twice', 'TEXT.ast': 'not a text', 'TEAMS.ast': 'not a file of tables', 'EMPTY.ast': 'empty', 'NEW.ast': 'neither', 'NO_Pack1_MixAndMatch.xml': 'no team NO'}.items():
+        assert any(w.startswith('assets/' + name) and why in w for w in wrong), (name, wrong)
+    assert len(wrong) == 7 and len(maybe) == 3 and 'encrypted' in maybe[0] and 'GONE' in maybe[1] and 'Away' in maybe[2], (wrong, maybe)
+
+
 def main():
     m.CHUNK = 4096                                  # files cross the pieces
     big = bytes(i * 31 % 251 for i in range(30000))
@@ -49,13 +81,14 @@ def main():
         for p, b in {'disc/PS3_GAME/USRDIR/qkl_boot.AST': b'BGFA1.05' + struct.pack('<IIQQ', 0, 2, 64, len(d)) + bytes([0, 1, 8, 3, 2, 2, 0, 0]) + struct.pack('<II', 1, 0) + bytes(16) + d, 'update/USRDIR/DLC/P1/helmet.ast.edat': b'', 'update/USRDIR/hdcache/hdcache.ast': b''}.items():
             p = os.path.join(game, *p.split('/')); os.makedirs(os.path.dirname(p), exist_ok=True); open(p, 'wb').write(b)
         assert m.contents(game) == {k: ['qkl_boot.ast'], 5: ['qkl_boot.ast'], m.number('HELMET.ast'): ['P1']} and m.number(f'__ASSET__{k:016x}.ast') == k
+        checks(t)
         # A damaged package leaves nothing behind.
         bad = bytearray(pkg); bad[-200] ^= 1
         with open(src, 'wb') as f: f.write(bad)
         os.remove(out)
         try: m.make(src, out, about, 2); raise AssertionError('accepted')
         except SystemExit as e: assert 'checksum' in str(e), e
-        assert sorted(os.listdir(t)) == ['a.pkg', 'f']
+        assert sorted(os.listdir(t)) == ['a.pkg', 'f', 'g']
     print('make_mod: ok')
 
 
