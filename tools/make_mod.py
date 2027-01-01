@@ -1,15 +1,18 @@
 """Make a mod package (.cfbrmod) from a folder or from a PS3 package (.pkg).
 
-  python -I tools/make_mod.py <folder or .pkg> --id cfbr --name "My mod" --version 1.0 [--author NAME] [--out FILE]
+  python -I tools/make_mod.py <folder or .pkg> --id cfbr --name "My mod" --version 1.0 [--author NAME] [--out FILE] [--game FOLDER]
 
-A folder holds any of these three, with only the files the mod changes:
+A folder holds any of these, with only the files the mod changes:
+  assets/...                    single files out of the game's archives, such as one jersey, by their names
   disc/PS3_GAME/USRDIR/...      files of the disc
   update/USRDIR/DLC/...         files of the installed v1.02 update
   saves/BLUS31159-.../...       saves, such as rosters
 
 Programs (EBOOT.BIN, .self, .sprx, .elf) are left out and named: setup makes
 the PC program from the player's own EBOOT.ELF, and the launcher skips them too.
-The format: docs/mod-format.md. Needs nothing but Python.
+--game names the folder game of an installed copy: then each file in assets is looked up there, and the tool says which of
+the game's archives it replaces a file in, or that the game has no file of that name.
+The format: docs/mods.md. Needs nothing but Python.
 """
 import argparse, hashlib, json, multiprocessing, os, re, struct, sys, zipfile
 
@@ -111,8 +114,8 @@ def folder(top):
     for d, _, files in os.walk(top):
         for f in files:
             p = os.path.join(d, f); rel = os.path.relpath(p, top).replace(os.sep, '/')
-            if rel.split('/')[0] in ('disc', 'update', 'saves') and rel.count('/') > 1: out.append((rel, p))
-            elif rel != 'mod.json': print(f'left out, not below disc, update or saves: {rel}')
+            if rel.count('/') > (rel.split('/')[0] != 'assets') and rel.split('/')[0] in ('assets', 'disc', 'update', 'saves'): out.append((rel, p))
+            elif rel != 'mod.json': print(f'left out, not below assets, disc, update or saves: {rel}')
     def read(p):
         with open(p, 'rb') as f:
             while True:
@@ -120,6 +123,39 @@ def folder(top):
                 if not b: return
                 yield b
     for rel, p in sorted(out): yield rel, os.path.getsize(p), read(p)
+
+
+def number(path):
+    """The number that the game finds a file by, made from its name (game/mods.cpp)."""
+    name = re.sub(r'\.edat$', '', path.replace(os.sep, '/').rsplit('/', 1)[-1], flags=re.I).rsplit('.', 1)[0].upper()
+    if re.fullmatch('__ASSET__[0-9A-F]{16}', name): return int(name[9:], 16)
+    n = 0xCBF29CE484222325
+    for c in name.encode('utf-8'): n = (n ^ c) * 0x100000001B3 & (1 << 64) - 1
+    return n
+
+
+def numbers(path):
+    """The numbers of all files in an archive."""
+    with open(path, 'rb') as f:
+        h = f.read(64)
+        if len(h) < 64 or h[:4] != b'BGFA' or h[34] != 8: return []
+        count, at, size = struct.unpack_from('<IQQ', h, 12); tags, name = struct.unpack_from('<II', h, 40)
+        width = 1 + h[33] + h[34] + h[35] + h[36] + h[37] + h[39] + name
+        f.seek(at); d = f.read(size)
+    return [struct.unpack_from('<Q', d, 4 * tags + i * width + 1 + h[33])[0] for i in range(count)]
+
+
+def contents(game):
+    """Number -> where the game has a file with it."""
+    out = {}
+    for d, _, files in os.walk(game):
+        if os.path.basename(d).lower() == 'hdcache': continue
+        for f in files:
+            n, p = f.lower(), os.path.join(d, f)
+            if n.startswith('qkl_') and n.endswith(('.ast', '.ast.edat.dec')):
+                for k in numbers(p): out.setdefault(k, []).append(n.replace('.edat.dec', ''))
+            elif n.endswith(('.ast', '.ast.edat')) and os.path.basename(os.path.dirname(d)).lower() == 'dlc': out.setdefault(number(f), []).append(os.path.basename(d))
+    return out
 
 
 def make(source, out, about, jobs=8):
@@ -148,7 +184,7 @@ def make(source, out, about, jobs=8):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('source'); ap.add_argument('--id', required=True); ap.add_argument('--name', required=True)
-    ap.add_argument('--version', required=True); ap.add_argument('--author'); ap.add_argument('--out'); ap.add_argument('--jobs', type=int, default=8)
+    ap.add_argument('--version', required=True); ap.add_argument('--author'); ap.add_argument('--out'); ap.add_argument('--jobs', type=int, default=8); ap.add_argument('--game')
     a = ap.parse_args()
     if not re.fullmatch(r'[a-z0-9][a-z0-9.-]*', a.id): raise SystemExit('--id: small letters, digits, - and . only')
     out = a.out or f'{a.id}-{a.version.lower()}.cfbrmod'
@@ -157,6 +193,11 @@ def main():
     n, size, left = make(a.source, out, about, a.jobs)
     for p in left: print(f'left out: {p}')
     print(f'{out}: {n} files, {size:,} bytes')
+    if a.game:
+        has = contents(a.game)
+        if not has: raise SystemExit(f'{a.game}: no archives of the game')
+        with zipfile.ZipFile(out) as z: single = [p for p in z.namelist() if p.startswith('assets/')]
+        for p in single: print(f'{p}: ' + (f'replaces the one in {", ".join(sorted(set(has[number(p)])))}' if number(p) in has else 'the game has no file of this name'))
 
 
 if __name__ == '__main__':

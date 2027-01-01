@@ -1,5 +1,10 @@
 # Loose file research
 
+**Tried on January 1, 2027, and not used.** The folder `USRDIR` is set up and listed by the game at the start, and its priority can be raised in the
+program's data (`0175A0EC`, from 1 to 1,000,000). Still, three packages that were put there as exact copies were never opened: the game read all three from
+its archives, and the menu's from its cache `hdcache.ast`. Why is not known. Mods now replace files through the archives' lists of contents instead
+([mods.md](../mods.md#how-it-works)). What follows is the research from before that test.
+
 Researched on 2026-12-30 for v1.02. **Decision: do not unpack the game's archives.** Loose files would not make the game run better,
 and mods do not need them. Nothing was built, and the game was never started with loose files. This page keeps what was found, because the
 mod folder can use some of it.

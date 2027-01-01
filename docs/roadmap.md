@@ -20,7 +20,7 @@ There are 59 items in six areas. Five of them can wait for 1.1 without breaking 
 | Test | Question | Why first |
 |---|---|---|
 | [CODE-1](#code-1) | Can we hook any function? | Replacing one works. Open are the cost of keeping all of them separate, and calling the original afterwards. |
-| [ASSET-3](#asset-3) | Does the game take a file from a loose folder? | First an exact copy, then a changed one, then a slightly larger one. Decides the asset system and the menu work. |
+| [ASSET-3](#asset-3) | Does the game take a file from a loose folder? | Answered on January 1, 2027: no. The archives' lists of contents do it instead, and that works. |
 | [MENU-1](#menu-1) | What do the menus ask for? | One evening. Gives the first page of the public map and shows how settings work inside. |
 
 ## What changed on December 31
@@ -533,24 +533,19 @@ Every mod depends on it, so it has to be right before the first one is published
 
 #### ASSET-3: Replace one file inside an archive
 
-Size L; step 5; needs [ASSET-1](#asset-1), [ASSET-2](#asset-2); not started; before: W7.
+Size L; step 5; needs [ASSET-1](#asset-1), [ASSET-2](#asset-2); partly built; before: W7.
 
 Almost everything lives inside six archives, 6.7 GB in Revamped's version. Revamped ships its own copies, so replacing whole archives would let only one mod win.
 
-**Changed on December 30:** EA's own loose folder mode may do most of the work.
+**Today:** Built on January 1, 2027 ([mods.md](mods.md)). EA's loose folder mode does not serve these files, so the loader changes an archive's list of contents
+while the game reads it. A changed menu package was seen in the game, on the original and with Revamped, also one that grew.
 
-**Today:** There are two ways, and neither has been tried. EA's own loose folder mode is still in the program: one more folder with a priority above the update's 199 should win over every archive, and the game would do the searching. Or our code changes an archive's list of contents while the game reads it.
-
-- Try the loose folder first. Files go in by name, or by key where the name is unknown
-- If the game does not accept it, change the list of contents instead
-- Serve everything else from the untouched original
+- See a replaced uniform and a replaced helmet in a match
 - Find out whether music, films and speech can be replaced this way too
 
 **Done when:** A helmet and a menu picture are replaced and seen in the game, on both discs, and the checksums of all original files are unchanged.
 
-**First test:** Put an exact copy of one file into the loose folder and see in the log that it is the one used. Then a changed one, then a slightly larger one.
-
-**Risk:** Most files are packages, such as one jersey with all its textures. A mod replaces the whole package, and a single texture goes through ASSET-5. A file that grows has never been tried either.
+**Risk:** Most files are packages, such as one jersey with all its textures. A mod replaces the whole package, and a single texture goes through ASSET-5.
 
 <a id="asset-4"></a>
 
@@ -560,10 +555,9 @@ Size M; step 5; needs [ASSET-3](#asset-3); partly built; before: W7.
 
 Two uniform packs for the same team are normal. The player needs to see it and decide.
 
-**Today:** Order and clashes work for whole files: the later mod wins, and the launcher names the two mods and the number of files. The Editor already resolves order, dependencies and declared conflicts for packages.
+**Today:** The later mod wins, file by file, also against a mod that brings whole archives. The launcher names both mods and the file. It does not see yet when a single file clashes with one inside another mod's archive; the game's log does. The Editor already resolves order, dependencies and declared conflicts for packages.
 
-- The later mod wins, entry by entry
-- List every clash with the names of both mods and the file
+- Show clashes with files inside another mod's archive in the launcher too
 - Check dependencies before the game starts
 
 **Done when:** Two mods that change the same jersey are reported before the start, swapping them swaps the result, and the log says who won.

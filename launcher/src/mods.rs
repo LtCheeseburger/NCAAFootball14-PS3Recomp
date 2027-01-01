@@ -1,13 +1,13 @@
 //! The mods: what is installed, in which order, and the installer for .cfbrmod packages (docs/mods.md).
 //!
-//! A mod is a folder in `mods`, with mod.json and the files it brings below `disc`, `update` and `saves`. The game
+//! A mod is a folder in `mods`, with mod.json and the files it brings below `assets`, `disc`, `update` and `saves`. The game
 //! takes them from there (game/mods.cpp), so the player's game files are never changed. `mods/mods.txt` names the
 //! mods, one per line, "on <id>" or "off <id>", and the last one in the list wins. A package is a ZIP of such a
 //! folder. It is unpacked beside its final place and moved there when it was read to its end and every checksum fits.
 
 use flate2::{read::DeflateDecoder, Crc};
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     fs,
     io::{self, BufReader, Read, Seek, SeekFrom, Write},
     os::windows::ffi::OsStrExt,
@@ -65,7 +65,19 @@ fn program(path: &str) -> bool {
 
 fn wanted(path: &str) -> bool {
     let p = path.to_ascii_lowercase();
-    (p.starts_with("disc/ps3_game/") || p.starts_with("update/") || (p.starts_with("saves/blus31159") && p.matches('/').count() > 1)) && !program(path)
+    (["disc/ps3_game/", "update/", "assets/"].iter().any(|t| p.starts_with(t)) || (p.starts_with("saves/blus31159") && p.matches('/').count() > 1)) && !program(path)
+}
+
+/// What a mod's file replaces. A single file of the game goes by a number made from its name (game/mods.cpp), whether the
+/// mod has it in assets or in a folder of DLC. Every other file goes by its place. `path` is in small letters.
+fn replaces(path: &str) -> String {
+    let p = path.strip_suffix(".edat").unwrap_or(path);
+    let name = p.rsplit('/').next().unwrap_or(p);
+    let single = p.starts_with("assets/") || (p.ends_with(".ast") && p.strip_prefix("update/usrdir/dlc/").is_some_and(|r| r.contains('/')));
+    if !single { return path.into(); }
+    let stem = name.rsplit_once('.').map_or(name, |n| n.0).to_ascii_uppercase();
+    let known = stem.strip_prefix("__ASSET__").filter(|h| h.len() == 16).and_then(|h| u64::from_str_radix(h, 16).ok());
+    format!("#{:016x}", known.unwrap_or_else(|| stem.bytes().fold(0xCBF2_9CE4_8422_2325, |h, c| (h ^ c as u64).wrapping_mul(0x0100_0000_01B3))))
 }
 
 struct Entry { path: String, at: u64, packed: u64, size: u64, method: u16, crc: u32 }
@@ -229,16 +241,22 @@ pub fn install(p: &Package, dir: &Path, pr: &Progress) -> Result<PathBuf, String
     Ok(to)
 }
 
-pub struct Mod { pub about: About, pub on: bool, files: HashSet<String>, pub bytes: u64, pub problem: Option<String> }
+/// `files`: what it replaces, and the name to show for that.
+pub struct Mod { pub about: About, pub on: bool, files: HashMap<String, String>, count: usize, pub bytes: u64, pub problem: Option<String> }
 
-impl Mod { pub fn count(&self) -> usize { self.files.len() } }
+impl Mod { pub fn count(&self) -> usize { self.count } }
 
 fn files_below(dir: &Path, at: &str, out: &mut Mod) {
     for f in fs::read_dir(dir).into_iter().flatten().flatten() {
         let path = format!("{at}/{}", f.file_name().to_string_lossy().to_ascii_lowercase());
         match f.metadata() {
             Ok(m) if m.is_dir() => files_below(&f.path(), &path, out),
-            Ok(m) if !path.ends_with(".dec") => { out.bytes += m.len(); out.files.insert(path); }
+            Ok(m) if !path.ends_with(".dec") => {
+                out.bytes += m.len();
+                out.count += 1;
+                let name = path.rsplit('/').next().unwrap_or(&path).to_owned();
+                out.files.insert(replaces(&path), name);
+            }
             _ => {}
         }
     }
@@ -262,8 +280,8 @@ pub fn list(dir: &Path) -> Vec<Mod> {
             Ok(a) => (About { id: id.clone(), ..a }, None),
             Err(e) => (About { name: id.clone(), id, ..About::default() }, Some(e)),
         };
-        let mut m = Mod { about, on: on && problem.is_none(), files: HashSet::new(), bytes: 0, problem };
-        for top in ["disc", "update"] { files_below(&at.join(top), top, &mut m); }
+        let mut m = Mod { about, on: on && problem.is_none(), files: HashMap::new(), count: 0, bytes: 0, problem };
+        for top in ["disc", "update", "assets"] { files_below(&at.join(top), top, &mut m); }
         m
     }).collect()
 }
@@ -291,8 +309,11 @@ pub fn clashes(all: &[Mod]) -> Vec<String> {
     let mut out = vec![];
     for (i, a) in on.iter().enumerate() {
         for b in &on[i + 1..] {
-            let n = a.files.intersection(&b.files).count();
-            if n > 0 { out.push(format!("{} and {} both change {n} file{}. The game uses those of {}, because it is lower in the list.", a.about.name, b.about.name, if n == 1 { "" } else { "s" }, b.about.name)); }
+            let mut same: Vec<&str> = b.files.iter().filter(|f| a.files.contains_key(f.0)).map(|f| f.1.as_str()).collect();
+            if same.is_empty() { continue; }
+            same.sort();
+            let what = if same.len() > 3 { format!("{} files", same.len()) } else { same.join(", ") };
+            out.push(format!("{} and {} both change {what}. The game uses {}, because it is lower in the list.", a.about.name, b.about.name, b.about.name));
         }
     }
     out
@@ -380,7 +401,20 @@ mod tests {
         assert_eq!(all.iter().map(|m| (m.about.id.as_str(), m.on, m.count())).collect::<Vec<_>>(), [("cfbr", true, 3), ("grass", true, 2), ("broken", false, 0), ("byhand", false, 0)]);
         assert!(all[2].problem.is_some() && all[3].problem.is_none());
         let c = clashes(&all);
-        assert!(c.len() == 1 && c[0].contains("both change 1 file.") && c[0].contains("those of Mod grass"), "{c:?}");
+        assert!(c.len() == 1 && c[0].contains("both change a.edat.") && c[0].contains("uses Mod grass"), "{c:?}");
+        /* A single file replaces the same one of an earlier mod, whatever folder that has it in. */
+        let j = json("jersey", "");
+        fs::write(&file, zip(&[("mod.json", &j), ("assets/uga/Uga_Jersey_2016_big.ast", b"x"), ("assets/readme.exe", b"x")], false, false)).unwrap();
+        let p = open(&file).unwrap();
+        assert_eq!((p.count(), p.skipped), (1, 1));
+        install(&p, &dir, &Progress::default()).unwrap();
+        fs::create_dir_all(dir.join("cfbr/update/USRDIR/DLC/PACK")).unwrap();
+        fs::write(dir.join("cfbr/update/USRDIR/DLC/PACK/UGA_JERSEY_2016_BIG.ast.edat"), b"x").unwrap();
+        let c = clashes(&list(&dir));
+        assert!(c.len() == 2 && c.iter().any(|c| c.contains("Mod cfbr and Mod jersey both change uga_jersey_2016_big.ast.")), "{c:?}");
+        remove(&dir, "jersey").unwrap();
+        assert_eq!(replaces("assets/main_menu.ast"), replaces(&format!("assets/x/__asset__{}.ast", &replaces("assets/main_menu.ast")[1..])));
+        assert_eq!(replaces("update/usrdir/dlc/qkl_patch.ast.edat"), "update/usrdir/dlc/qkl_patch.ast.edat");
         all.swap(0, 1);
         all[0].on = false;
         save(&dir, &all).unwrap();

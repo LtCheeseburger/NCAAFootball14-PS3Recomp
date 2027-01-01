@@ -48,3 +48,7 @@ installed/
 /game/dev_hdd0/
 /game/copied.json*
 installed.part/
+# installed mods, and a downloaded update, when the program runs from here
+/mods/
+/update/
+*.cfbrmod

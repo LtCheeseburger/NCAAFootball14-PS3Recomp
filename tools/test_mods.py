@@ -1,5 +1,5 @@
 """The mod loader (game/mods.cpp) on made-up folders: which file is opened, and how a folder is listed."""
-import os, shutil, subprocess, sys, tempfile
+import os, shutil, struct, subprocess, sys, tempfile, zlib
 
 HERE = os.path.dirname(os.path.abspath(__file__)); ROOT = os.path.dirname(HERE)
 MSYS = r'C:\msys64\ucrt64\bin'
@@ -10,11 +10,20 @@ MAIN = r'''
 #include "ps3emu/vfs_layer.h"
 #include "mods.h"
 const ps3_vfs_layer* ps3_vfs_over = nullptr;      /* "C" from the header */
-int main(int n, char** a)            /* disc update, then "path" or "list:folder" */
+int main(int n, char** a)            /* disc update, then "path", "list:folder" or "read:file" */
 {
     ncaa_mods_start(a[1], a[2]);
     printf("%s\n", ncaa_mods_names());
     for (int i = 3; i < n; i++) {
+        if (!strncmp(a[i], "read:", 5)) {      /* the file as the game sees it, in pieces of 7 bytes, as hex */
+            char p[1024]; snprintf(p, sizeof p, "%s", a[i] + 5); ps3_vfs_over->path(p, sizeof p);
+            FILE* f = fopen(p, "rb"); void* v = ps3_vfs_over->file(p); fseek(f, 0, SEEK_END); const uint64_t size = v ? ps3_vfs_over->size(v) : ftell(f);
+            for (uint64_t at = 0; at < size; at += 7) {
+                unsigned char b[7]; fseek(f, (long)at, SEEK_SET); size_t got = fread(b, 1, 7, f); if (v) got = ps3_vfs_over->read(v, at, b, 7, got);
+                for (size_t k = 0; k < got; k++) printf("%02x", b[k]);
+            }
+            puts(""); continue;
+        }
         if (strncmp(a[i], "list:", 5)) { char p[1024]; snprintf(p, sizeof p, "%s", a[i]); if (ps3_vfs_over) ps3_vfs_over->path(p, sizeof p); puts(p); continue; }
         char p[1024]; snprintf(p, sizeof p, "%s", a[i] + 5); if (ps3_vfs_over) ps3_vfs_over->path(p, sizeof p);
         void* l = ps3_vfs_over ? ps3_vfs_over->open(p) : nullptr;
@@ -24,6 +33,32 @@ int main(int n, char** a)            /* disc update, then "path" or "list:folder
     }
 }
 '''
+
+
+def number(name):
+    h = 0xCBF29CE484222325
+    for c in name.upper().encode(): h = (h ^ c) * 0x100000001B3 & 0xFFFFFFFFFFFFFFFF
+    return h
+
+
+def archive(files, shift=0):
+    """An archive with these files: number -> bytes, all packed."""
+    at, data, d = 64 + 17 * len(files) + 4, b'', b'type'
+    at += -at % (1 << shift)
+    for n, c in files.items():
+        z = zlib.compress(c); z += bytes(-len(z) % (1 << shift))
+        d += struct.pack('<BBQ', 17, 0, n) + ((at + len(data)) >> shift).to_bytes(3, 'little') + len(z).to_bytes(2, 'little') + (len(c) & 0xFFFF).to_bytes(2, 'little'); data += z
+    h = b'BGFA1.05' + struct.pack('<IIQQ', 0, len(files), 64, len(d)) + bytes([0, 1, 8, 3, 2, 2, shift, 0]) + struct.pack('<II', 1, 0) + bytes(16)
+    return (h + d).ljust(at, b'\0') + data
+
+
+def files_in(data):
+    """Number -> bytes, as the game would read them."""
+    out, shift = {}, data[38]
+    for i in range(struct.unpack_from('<I', data, 12)[0]):
+        e = data[68 + 17 * i:][:17]; at, size = int.from_bytes(e[10:13], 'little') << shift, int.from_bytes(e[13:15], 'little'); c = data[at:at + size]
+        out[struct.unpack_from('<Q', e, 2)[0]] = zlib.decompress(c) if e[0] & 1 else c
+    return out
 
 
 def main():
@@ -63,6 +98,55 @@ def main():
         assert 'gone is in mods.txt' in err and 'hdd' not in err, err
         # The last one wins.
         got, _ = run('on small\non big\n', *asked); assert got[4] == b + '/UNIF/meta.edat', got
+
+        # Single files, by the number made from their names.
+        def write(path, data): put(path); open(os.path.join(t, *path.split('/')), 'wb').write(data)
+        A, B, C, D, N = (number(n) for n in ('jersey_a', 'JERSEY_B', 'JERSEY_C', 'deep', 'JERSEY_OTHER'))
+        game = {n: b'game %d ' % i * 30 for i, n in enumerate((A, B, C, D, N))}; big = os.urandom(40000)
+        usr, upd = 'disc/PS3_GAME/USRDIR', 'hdd/game/BLUS31159/USRDIR/DLC/qkl_patch.ast.edat'
+        for shift in (0, 4):
+            write(usr + '/qkl_boot.AST', archive(game, shift)); write(usr + '/qkl_misc.AST', archive({N: game[N]})); write(upd + '.dec', archive({D: game[D], A: game[A]}))
+            for name, data in (('JERSEY_A.ast', b'low a'), ('JERSEY_B.ast', big), ('JERSEY_C.xpr', b'low c'), ('uniforms/2014/DEEP.ast', b'low d'), ('NEW.ast', b'in no archive'), ('note.txt', b'x'), ('EMPTY.ast', b'')): write('mods/low/assets/' + name, data)
+            write(f'mods/high/assets/__ASSET__{A:016x}.ast', b'high a')
+            # This one brings whole archives: B is different in them, the others are the game's own.
+            write('mods/mid/disc/PS3_GAME/USRDIR/qkl_boot.ast', archive({**game, B: b'mid b'}, shift)); write('mods/mid/update/USRDIR/DLC/qkl_patch.ast.edat', b'NPD'); write('mods/mid/update/USRDIR/DLC/qkl_patch.ast.edat.dec', archive({D: b'mid d', A: game[A]}))
+            ask = ['read:' + disc + '/PS3_GAME/USRDIR/qkl_boot.AST', 'read:' + update + '/USRDIR/DLC/qkl_patch.ast.edat.dec', 'read:' + disc + '/PS3_GAME/USRDIR/qkl_misc.AST']
+            def seen(listed):
+                got, err = run(listed, *ask); return [files_in(bytes.fromhex(g)) for g in got[1:]], err
+            low = {A: b'low a', B: big, C: b'low c', D: b'low d', N: game[N]}
+            got, err = seen('on low\n'); assert got == [low, {D: b'low d', A: b'low a'}, {N: game[N]}], got
+            assert '5 single files, 0 of them' in err and 'qkl_boot.ast: 4 files come from mods' in err and 'misc' not in err, err
+            # A later mod replaces them: with a file of its own, or with an archive in which the file is not the game's.
+            got, err = seen('on low\non mid\non high\n'); assert got[0] == {A: b'high a', B: b'mid b', C: b'low c', D: game[D], N: game[N]}, got
+            assert '5 single files, 3 of them' in err and '1 single files, 0 of them' in err, err
+            # An earlier one does not.
+            got, err = seen('on high\non mid\non low\n'); assert got[0] == low and '1 single files, 1 of them' in err, (got, err)
+        # A uniform in a DLC folder is a file of its own. Its name gives the number.
+        dlc = 'update/USRDIR/DLC/PACK_1/'; ours = 'mods/low/assets/Uga_Jersey_2016_big.ast'; write(ours, b'low uga')
+        for n in ('UGA_JERSEY_2016_big.ast.edat', 'UGA_HELMET_2016_big.AST'): write('mods/mid/' + dlc + n, b'mid')
+        at = ['hdd/game/BLUS31159/USRDIR/DLC/PACK_1/' + n for n in ('UGA_JERSEY_2016_big.ast.edat', 'UGA_HELMET_2016_big.AST')]
+        for listed, jersey in (('on mid\non low\n', '/' + ours), ('on low\non mid\n', '/mods/mid/' + dlc + 'UGA_JERSEY_2016_big.ast.edat')):
+            got, _ = run(listed, *(os.path.join(t, a) for a in at)); assert got[1:] == [jersey, '/mods/mid/' + dlc + 'UGA_HELMET_2016_big.AST'], got
+        os.remove(os.path.join(t, *ours.split('/')))
+        # The update archive of a mod that was just installed is not unpacked yet: that is said, and the cache of that start is not kept.
+        dec = os.path.join(mods, 'mid', 'update', 'USRDIR', 'DLC', 'qkl_patch.ast.edat.dec'); c = update + '/USRDIR/hdcache/hdcache.ast'
+        write('mods/low/assets/deep.ast', b'low d'); known, err = run('on low\non mid\n', c); assert 'not unpacked' not in err, err
+        os.rename(dec, dec + '.off'); fresh, err = run('on low\non mid\n', c); os.rename(dec + '.off', dec); assert 'not unpacked yet' in err and fresh[1] != known[1], (err, fresh, known)
+        # No single files: the archive is read as it is.
+        got, _ = run('on mid\n', ask[0]); assert bytes.fromhex(got[1]) == open(os.path.join(mods, 'mid', *usr.split('/'), 'qkl_boot.ast'), 'rb').read()
+        # Each list of mods has a cache of its own, and it starts from the one that the mod with the archives brings.
+        mine = {D: b'only in the cache', N: game[N]}; write('mods/mid/update/USRDIR/hdcache/hdcache.ast', archive(mine).replace(b'\x11\x00', b'\x10\x00')); own = open(os.path.join(t, 'mods/mid/update/USRDIR/hdcache/hdcache.ast'), 'rb').read(); c = update + '/USRDIR/hdcache/hdcache.ast'
+        def cached(listed):
+            got, _ = run(listed, c); at = os.path.join(t, *got[1].strip('/').split('/')); assert got[1].startswith('/mods/.cache/'), got
+            assert len([n for n in os.listdir(os.path.join(mods, '.cache'))]) == 1; return got[1], open(at, 'rb').read() if os.path.exists(at) else None
+        one, two = cached('on mid\n'), cached('on low\n'); assert one[1] == own and two[1] is None and one[0] != two[0], (one, two)
+        assert cached('on high\non mid\n')[1] == own and cached('on mid\n') == one
+        # A single file that belongs in that cache: the game builds a new one, from what the two mods have.
+        assert cached('on mid\non low\n')[1] is None
+        write('mods/high/assets/deep.ast', b'high d'); got, _ = run('on mid\non high\n', *ask); got = files_in(bytes.fromhex(got[1]))
+        assert got[D] == b'high d' and zlib.decompress(got[N]) == game[N] and got[B] == b'mid b', got
+        write('mods/low/assets/JERSEY_A.ast', b'another'); assert cached('on low\n')[0] != two[0]
+        got, _ = run('off low\n', c); assert got[1].startswith('/hdd/'), got
     print('mods: ok')
 
 

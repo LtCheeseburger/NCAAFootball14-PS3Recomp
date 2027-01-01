@@ -38,11 +38,17 @@ def main():
         want = {'disc/PS3_GAME/USRDIR/qkl_boot.ast': big, 'update/USRDIR/hdcache/__v': b'', 'update/USRDIR/DLC/a.edat': b'seventeen bytes!!', 'saves/BLUS31159-R/USR-DATA': b'roster'}
         assert got == want, got.keys()
         # The same files from a folder give the same package, apart from their order.
+        want['assets/a/Jersey.ast'] = b'jersey'
         for p, b in {**want, 'update/USRDIR/EBOOT.BIN': b'program', 'notes.txt': b'x'}.items():
             p = os.path.join(t, 'f', *p.split('/')); os.makedirs(os.path.dirname(p), exist_ok=True)
             with open(p, 'wb') as f: f.write(b)
         n, _, left = m.make(os.path.join(t, 'f'), out, about)
         with zipfile.ZipFile(out) as z: assert {i: z.read(i) for i in z.namelist()[1:]} == want and left == ['update/USRDIR/EBOOT.BIN']
+        # What a single file replaces: by the number made from its name, in an archive or in a DLC folder.
+        game = os.path.join(t, 'f', 'game'); k = m.number('assets/a/JERSEY.ast'); d = b'type' + b''.join(struct.pack('<BBQ', 0, 0, n) + bytes(7) for n in (k, 5))
+        for p, b in {'disc/PS3_GAME/USRDIR/qkl_boot.AST': b'BGFA1.05' + struct.pack('<IIQQ', 0, 2, 64, len(d)) + bytes([0, 1, 8, 3, 2, 2, 0, 0]) + struct.pack('<II', 1, 0) + bytes(16) + d, 'update/USRDIR/DLC/P1/helmet.ast.edat': b'', 'update/USRDIR/hdcache/hdcache.ast': b''}.items():
+            p = os.path.join(game, *p.split('/')); os.makedirs(os.path.dirname(p), exist_ok=True); open(p, 'wb').write(b)
+        assert m.contents(game) == {k: ['qkl_boot.ast'], 5: ['qkl_boot.ast'], m.number('HELMET.ast'): ['P1']} and m.number(f'__ASSET__{k:016x}.ast') == k
         # A damaged package leaves nothing behind.
         bad = bytearray(pkg); bad[-200] ^= 1
         with open(src, 'wb') as f: f.write(bad)
