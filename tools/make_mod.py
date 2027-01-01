@@ -11,7 +11,7 @@ A folder holds any of these, with only the files the mod changes:
 Programs (EBOOT.BIN, .self, .sprx, .elf) are left out and named: setup makes
 the PC program from the player's own EBOOT.ELF, and the launcher skips them too.
 --game names the folder game of an installed copy: then each file in assets is looked up there, and the tool says which of
-the game's archives it replaces a file in, or that the game has no file of that name.
+the game's archives it replaces a file in, or that it is new.
 The format: docs/mods.md. Needs nothing but Python.
 """
 import argparse, hashlib, json, multiprocessing, os, re, struct, sys, zipfile
@@ -208,7 +208,7 @@ def main():
         has = contents(a.game)
         if not has: raise SystemExit(f'{a.game}: no archives of the game')
         with zipfile.ZipFile(out) as z: single = [p for p in z.namelist() if p.startswith('assets/')]
-        for p in single: print(f'{p}: ' + (f'replaces the one in {", ".join(sorted(set(has[number(p)])))}' if number(p) in has else 'the game has no file of this name'))
+        for p in single: print(f'{p}: ' + (f'replaces the one in {", ".join(sorted(set(has[number(p)])))}' if number(p) in has else 'new, the game has no file of this name'))
 
 
 if __name__ == '__main__':

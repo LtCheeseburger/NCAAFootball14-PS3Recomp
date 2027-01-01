@@ -9,7 +9,8 @@
  * holds a copy of it. So the number says what a mod's file replaces, whichever archive that is in. When the game reads an
  * archive's list of contents, the entry with that number points behind the archive's end, and what it reads there is the
  * mod's file. Uniforms that were added later lie on their own in the folders of USRDIR\\DLC. Their file names give the same
- * numbers, and a mod's file is opened in place of such a file.
+ * numbers, and a mod's file is opened in place of such a file. A number that the game has nowhere is a new file: the update
+ * archive, which the game asks first, is shown with one more entry for it.
  *
  * The game's own copies of 64 common files (update\USRDIR\hdcache) would outlive the mod that they came from. They are
  * switched off (no_disk_cache in main.cpp), so a mod's hdcache is never read either.
@@ -163,13 +164,25 @@ struct Archive {
     uint64_t base = 0, size = 0, at = 0, width = 0;
     uint32_t count = 0;
     int flag = 0, off = 0, stored = 0, diff = 0, shift = 0;
-    std::vector<uint8_t> list;                                   /* the entries, without the types in front of them */
+    std::vector<uint8_t> head, types, list;                      /* the first 64 bytes, the types of files, and the entries */
     uint8_t* entry(uint32_t i) { return list.data() + i * width; }
     uint64_t number(uint32_t i) { uint64_t n; memcpy(&n, entry(i) + 1 + flag, 8); return n; }
     uint64_t get(uint32_t i, int from, int bytes) { uint64_t v = 0; memcpy(&v, entry(i) + from, bytes); return v; }
     int off_at() const { return 9 + flag; }
     uint64_t offset_of(uint32_t i) { return get(i, off_at(), off) << shift; }
     uint64_t stored_of(uint32_t i) { return get(i, off_at() + off, stored); }
+    /* One more entry, for put(). */
+    bool add(uint64_t number, const uint8_t type[4])
+    {
+        size_t t = 0;
+        while (t < types.size() && memcmp(&types[t], type, 4)) t += 4;
+        if (t == types.size() || flag > 1 || (!flag && t)) return false;
+        std::vector<uint8_t> e((size_t)width);
+        e[0] = 0x10; if (flag) e[1] = (uint8_t)(t / 4);
+        memcpy(&e[1 + flag], &number, 8);
+        list.insert(list.end(), e.begin(), e.end()); count++;
+        return true;
+    }
     /* Point an entry to a file that is not packed. */
     void put(uint32_t i, uint64_t place, uint64_t bytes)
     {
@@ -186,16 +199,18 @@ struct Archive {
         flag = b[33]; off = b[35]; stored = b[36]; diff = b[37]; shift = b[38];
         width = 1ull + b[33] + b[34] + b[35] + b[36] + b[37] + b[39] + name; base = from; size = length ? length : (uint64_t)z.QuadPart; at = dir + 4ull * tags;
         if (b[34] != 8 || off > 8 || stored > 8 || diff > 8 || shift > 32 || bytes > 1u << 28 || 4ull * tags + count * width > bytes || dir + bytes > size) return false;
-        list.resize((size_t)(count * width));
-        return read_at(h, base + at, list.data(), list.size()) == list.size();
+        head.assign(b, b + 64); types.resize(4 * (size_t)tags); list.resize((size_t)(count * width));
+        return read_at(h, base + dir, types.data(), types.size()) == types.size() && read_at(h, base + at, list.data(), list.size()) == list.size();
     }
 };
 
-/* What the game is shown of one archive: its list with changed entries, and files behind its end. */
+/* What the game is shown of one archive: its list with changed entries, and files behind its end. A list with more entries
+ * than before has no room at its place. It goes behind the end too, and the archive's head names the new place. */
 struct View {
     struct Piece { uint64_t at, size, from; HANDLE file; };
-    uint64_t real = 0, total = 0, list_at = 0;
-    std::vector<uint8_t> list;
+    struct Part { uint64_t at; std::vector<uint8_t> bytes; };
+    uint64_t real = 0, total = 0;
+    std::vector<Part> parts;
     std::vector<Piece> pieces;                                   /* by place */
 };
 std::mutex views_lock;
@@ -254,6 +269,52 @@ void choose_singles(void)
     }
 }
 
+/* The mods' files that the game has nowhere: not in an archive, and not in a folder of USRDIR\\DLC. */
+std::vector<uint64_t> new_files(void)
+{
+    std::unordered_set<uint64_t> known;
+    for (const char* name : { "boot", "fe2ig", "interface", "misc", "stream" }) {
+        const std::string k = std::string("disc/ps3_game/usrdir/qkl_") + name + ".ast";
+        const auto p = places.find(k);
+        HANDLE h = open_file(p != places.end() ? p->second : game_file(k));
+        Archive a;
+        /* Without one of them nobody can say what is new. */
+        const bool good = a.read(h);
+        if (h != INVALID_HANDLE_VALUE) CloseHandle(h);
+        if (!good) return {};
+        for (uint32_t i = 0; i < a.count; i++) known.insert(a.number(i));
+    }
+    for (const auto& p : places) if (const uint64_t n = dlc_number(p.first)) known.insert(n);
+    WIN32_FIND_DATAA d, f;
+    const std::string dlc = game_file("update/usrdir/dlc");
+    HANDLE h = FindFirstFileA((dlc + "\\*").c_str(), &d);
+    if (h != INVALID_HANDLE_VALUE) {
+        do {
+            if (!(d.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) || d.cFileName[0] == '.') continue;
+            HANDLE l = FindFirstFileA((dlc + "\\" + d.cFileName + "\\*").c_str(), &f);
+            if (l == INVALID_HANDLE_VALUE) continue;
+            do if (const uint64_t n = dlc_number(DLC + key(d.cFileName) + "/" + key(f.cFileName))) known.insert(n); while (FindNextFileA(l, &f));
+            FindClose(l);
+        } while (FindNextFileA(h, &d));
+        FindClose(h);
+    }
+    std::vector<uint64_t> fresh;
+    for (const auto& s : singles) if (!known.count(s.first)) fresh.push_back(s.first);
+    std::sort(fresh.begin(), fresh.end());
+    return fresh;
+}
+
+/* The type that the archives give a file, from how it begins: a package, or a text in XML. */
+const uint8_t* type_of(const Single& s)
+{
+    static const uint8_t package[4] = { 0xE5, 0xD2, 0xC2, 0x57 }, xml[4] = { 0xD9, 0xB6, 0xE5, 0x8F };
+    char b[5] = { 0 };
+    HANDLE h = open_file(s.path);
+    const size_t got = h != INVALID_HANDLE_VALUE ? read_at(h, s.from, b, 5) : 0;
+    if (h != INVALID_HANDLE_VALUE) CloseHandle(h);
+    return got == 5 && !memcmp(b, "BGFA", 4) ? package : got == 5 && !memcmp(b, "<?xml", 5) ? xml : NULL;
+}
+
 /* Asked for each file that the game opens to read. */
 void* file(const char* host)
 {
@@ -276,8 +337,19 @@ void* file(const char* host)
     if (a.read(h)) {
         const uint64_t step = std::max<uint64_t>(0x10000, 1ull << a.shift), room = a.off == 8 ? ~0ull : (1ull << 8 * a.off) << a.shift;
         uint64_t end = (a.size + step - 1) / step * step;
-        int full = 0;
+        int full = 0, unknown = 0;
+        const uint32_t before = a.count;
         v = new View;
+        if (ends(k, "/qkl_patch.ast.edat.dec")) {
+            std::unordered_set<uint64_t> here;
+            for (uint32_t i = 0; i < a.count; i++) here.insert(a.number(i));
+            for (const uint64_t n : new_files()) {
+                if (here.count(n)) continue;
+                const Single& s = singles[n];
+                const uint8_t* const type = type_of(s);
+                if (!type || (a.stored < 8 && s.size >> 8 * a.stored) || !a.add(n, type)) unknown++;
+            }
+        }
         std::unordered_map<uint64_t, uint64_t> put;
         for (uint32_t i = 0; i < a.count; i++) {
             const auto s = singles.find(a.number(i));
@@ -293,10 +365,22 @@ void* file(const char* host)
             a.put(i, at, s->second.size);
         }
         if (full) fprintf(stderr, "[mods] %s has no room for %d more files\n", host, full);
+        if (unknown) fprintf(stderr, "[mods] %d files have a name that the game does not know, and are neither a package nor XML: left out\n", unknown);
         if (v->pieces.empty()) { delete v; v = NULL; }
         else {
             fprintf(stderr, "[mods] %s: %zu files come from mods\n", strrchr(k.c_str(), '/') + 1, v->pieces.size());
-            v->real = a.size; v->total = v->pieces.back().at + v->pieces.back().size; v->list_at = a.at; v->list.swap(a.list);
+            v->real = a.size; v->total = v->pieces.back().at + v->pieces.back().size;
+            if (a.count == before) v->parts.push_back({ a.at, std::move(a.list) });
+            else {
+                fprintf(stderr, "[mods] %s: %u of them are new to the game\n", strrchr(k.c_str(), '/') + 1, a.count - before);
+                std::vector<uint8_t>& all = a.types;
+                all.insert(all.end(), a.list.begin(), a.list.end());
+                const uint64_t bytes = all.size();
+                const uint32_t next = a.count + 1;               /* EA's archives have this number in front of the count */
+                memcpy(&a.head[8], &next, 4); memcpy(&a.head[12], &a.count, 4); memcpy(&a.head[16], &end, 8); memcpy(&a.head[24], &bytes, 8);
+                v->total = end + bytes;
+                v->parts.push_back({ 0, std::move(a.head) }); v->parts.push_back({ end, std::move(all) });
+            }
         }
     }
     if (h != INVALID_HANDLE_VALUE) CloseHandle(h);
@@ -309,10 +393,10 @@ size_t read(void* file, uint64_t at, void* to, size_t size, size_t got)
     uint8_t* const b = (uint8_t*)to;
     auto both = [&](uint64_t from, uint64_t n, uint64_t& a, uint64_t& z) { a = std::max(at, from); z = std::min(at + size, from + n); return a < z; };
     uint64_t a, z;
-    if (both(v.list_at, v.list.size(), a, z)) memcpy(b + (a - at), v.list.data() + (a - v.list_at), (size_t)(z - a));
-    if (at + size <= v.real) return got;
-    const size_t all = at >= v.total ? 0 : (size_t)std::min<uint64_t>(size, v.total - at);
+    const size_t all = at + size <= v.real || at >= v.total ? got : (size_t)std::min<uint64_t>(size, v.total - at);
     if (all > got) memset(b + got, 0, all - got);
+    for (const View::Part& p : v.parts) if (both(p.at, p.bytes.size(), a, z)) memcpy(b + (a - at), p.bytes.data() + (a - p.at), (size_t)(z - a));
+    if (at + size <= v.real) return got;
     for (const View::Piece& p : v.pieces) if (both(p.at, p.size, a, z)) read_at(p.file, p.from + a - p.at, b + (a - at), (size_t)(z - a));
     return std::max(all, got);
 }

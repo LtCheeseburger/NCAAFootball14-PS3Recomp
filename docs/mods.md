@@ -38,7 +38,11 @@ So the name of a mod's file says what it replaces:
 
 It holds for the disc's archives, the update's archive, and uniforms that lie on their own in a folder of `USRDIR\DLC`, as most of Revamped's do.
 The file is the whole package, as OpenCFX Editor saves it, and may be larger than the original. `tools\make_mod.py ... --game <folder game>`
-says for each file which archive it replaces one in, or that the game has no file of that name.
+says for each file which archive it replaces one in, or that it is new.
+
+**New files.** A file whose name the game has nowhere is added to the game's files. It is used once something asks for it by that name: a list of uniform
+parts such as `MONTAN_MixAndMatch.xml`, or a jersey that a changed list names. It can be a package (it begins with `BGFA`) or XML (it begins with `<?xml`).
+Anything else is left out, and the log says so.
 
 **Who wins.** The mod highest in the list that changes the file. A mod that brings whole archives, as Revamped does, counts for the
 files that are different from the game's own in there, and not for the thousands that it only copied.
@@ -99,6 +103,9 @@ a name on the PS3 into a path on the PC (`sys_fs.c`, `cellFs.c`, `ppu_fs.cpp`); 
 - What the game writes to a file that a mod brings is written in the mod's folder.
 - A single file: when the game reads an archive's list of contents, the loader gives it a list in which that entry points behind the end of the
   archive, and serves the mod's file there. The archive on the disk stays as it is. The log says `qkl_boot.ast: 3 files come from mods`.
+- A new file: the update archive, which the game asks first, gets one more entry for it. The longer list has no room at its place, so it lies behind the
+  end too, and the archive's head names that place. The entry has the type that EA's archives give such a file: `E5D2C257` for a package, `D9B6E58F` for
+  XML. All five archives of the disc are read for this, because a file counts as new only if none of them has it. The log says `19 of them are new to the game`.
 - **The game's cache is off.** On the PS3 the game copies 64 common files, the main menu's scripts among them, from the slow disc to the hard
   disk (`USRDIR\hdcache\hdcache.ast`) and then reads them only from there. Here both are the same disk, and the copies would outlive the mod that
   they came from. The game has a switch of its own: this function (`0x00406AC8`) does nothing when byte `0x13E` of the cache's object is set, as
@@ -112,7 +119,10 @@ a name on the PS3 into a path on the PC (`sys_fs.c`, `cellFs.c`, `ppu_fs.cpp`); 
 
 Seen in the running game on January 1, 2027: a menu package with moved tiles, on the original game and with Revamped. The same program and the same game folder
 as the plain original game and, after a restart from the Mods screen, as Revamped, and back. A mod with three single
-files on top of Revamped, without the game's cache. Tested on made-up files only: a
+files on top of Revamped, without the game's cache. New files: Revamped brings 19 lists of uniform parts that the original game does not have, such as
+`MONTAN_MixAndMatch`, for FCS teams that somebody puts into the game by changing its team table. As single files they work like in Revamped's own archive: with Alabama's
+short name changed to `MONTAN` in a test mod, Change Uniform shows Montana's uniforms. In a DLC folder the game does not find such a list, neither as
+`.xml.edat` nor as `.ast.edat`. Tested on made-up files only: a
 uniform in a DLC folder, and a mod below Revamped. Not tried without the game's cache: a match.
 
 Only `ppu_fs.cpp`'s folder listing knows about mods. The game lists folders in no other way.
@@ -120,7 +130,6 @@ Only `ppu_fs.cpp`'s folder listing knows about mods. The game lists folders in n
 ## Not yet
 
 - **One picture inside a package.** A mod replaces a whole package, such as a jersey with all its textures: [ASSET-5](roadmap.md#asset-5).
-- **New files.** A file whose name the game does not have is never asked for. New uniforms go into a folder of their own under `update\USRDIR\DLC`.
 - **Changing mods while the game runs.** The list is read at the start. The [Mods screen](menus.md#the-mods-screen) starts the game again by itself.
 - **Code mods** (`.dll`) and changes to single rows of data: [CODE-3](roadmap.md#code-3), [ASSET-6](roadmap.md#asset-6).
 - **Settings of a mod**, needed other mods, and saves that remember their mods: [ASSET-9](roadmap.md#asset-9).

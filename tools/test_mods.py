@@ -51,22 +51,25 @@ def number(name):
     return h
 
 
-def archive(files, shift=0, packed=True):
+PACKAGE, XML = b'\xe5\xd2\xc2\x57', b'\xd9\xb6\xe5\x8f'
+
+
+def archive(files, shift=0, packed=True, types=b'type'):
     """An archive with these files: number -> bytes."""
-    at, data, d = 64 + 17 * len(files) + 4, b'', b'type'
+    at, data, d = 64 + 17 * len(files) + len(types), b'', types
     at += -at % (1 << shift)
     for n, c in files.items():
         z = zlib.compress(c) if packed else c; z += bytes(-len(z) % (1 << shift))
         d += struct.pack('<BBQ', 16 + packed, 0, n) + ((at + len(data)) >> shift).to_bytes(3, 'little') + len(z).to_bytes(2, 'little') + (len(c) & 0xFFFF).to_bytes(2, 'little'); data += z
-    h = b'BGFA1.05' + struct.pack('<IIQQ', 0, len(files), 64, len(d)) + bytes([0, 1, 8, 3, 2, 2, shift, 0]) + struct.pack('<II', 1, 0) + bytes(16)
+    h = b'BGFA1.05' + struct.pack('<IIQQ', 0, len(files), 64, len(d)) + bytes([0, 1, 8, 3, 2, 2, shift, 0]) + struct.pack('<II', len(types) // 4, 0) + bytes(16)
     return (h + d).ljust(at, b'\0') + data
 
 
 def files_in(data):
     """Number -> bytes, as the game would read them."""
-    out, shift = {}, data[38]
+    out, shift, first = {}, data[38], struct.unpack_from('<Q', data, 16)[0] + 4 * struct.unpack_from('<I', data, 40)[0]
     for i in range(struct.unpack_from('<I', data, 12)[0]):
-        e = data[68 + 17 * i:][:17]; at, size = int.from_bytes(e[10:13], 'little') << shift, int.from_bytes(e[13:15], 'little'); c = data[at:at + size]
+        e = data[first + 17 * i:][:17]; at, size = int.from_bytes(e[10:13], 'little') << shift, int.from_bytes(e[13:15], 'little'); c = data[at:at + size]
         out[struct.unpack_from('<Q', e, 2)[0]] = zlib.decompress(c) if e[0] & 1 else c
     return out
 
@@ -147,6 +150,18 @@ def main():
         # A mod's own copy of the game's cache says nothing: the game does not read one.
         write('mods/mid/update/USRDIR/hdcache/hdcache.ast', archive({D: b'only in the cache', N: b'n'})); put('mods/low/assets/JERSEY_OTHER.ast', 'low n')
         got, err = run('on low\non mid\n', *ask); got = files_in(bytes.fromhex(got[1])); assert got[N] == b'low n' and got[B] == b'mid b' and not os.path.exists(os.path.join(mods, '.cache')), (got, err)
+        # New files: the update archive gets one more entry for each that the game has nowhere. Not for one in a DLC folder, and not for contents of no known type.
+        write(upd, b'NPD'); write(upd + '.dec', archive({D: game[D], A: game[A]}, 2, types=b'type' + PACKAGE + XML)); put('hdd/game/BLUS31159/USRDIR/DLC/PACK_1/UGA_SOCKS_2016_big.ast.edat')
+        xml, package = b'<?xml version="1.0"?><root/>', archive({A: b'inside'}); team, fresh = number('MONTAN_MixAndMatch'), number('MONTAN_JERSEY_big')
+        for name, data in (('qkl_patch/MONTAN_MixAndMatch.xml', xml), ('MONTAN_JERSEY_big.ast', package), ('UGA_SOCKS_2016_big.ast', package), ('deep.ast', b'new d')): write('mods/fresh/assets/' + name, data)
+        write('mods/fresh/assets/other.ast', b'nobody knows this')
+        got, err = run('on fresh\n', ask[1]); assert files_in(bytes.fromhex(got[1])) == {D: b'new d', A: game[A]} and 'new to the game' not in err, (got, err)   # three of the disc's archives are not there
+        for a in ('fe2ig', 'interface', 'stream'): write(f'{usr}/qkl_{a}.ast', archive({N: game[N]}))
+        got, err = run('on fresh\n', *ask); data = bytes.fromhex(got[2])
+        assert files_in(data) == {D: b'new d', A: game[A], team: xml, fresh: package} and files_in(bytes.fromhex(got[1]))[D] == b'new d' and '2 of them are new to the game' in err and '1 files have a name' in err, (got, err)
+        count, first = struct.unpack_from('<I', data, 12)[0], struct.unpack_from('<Q', data, 16)[0] + 12
+        assert struct.unpack_from('<I', data, 8)[0] == count + 1 == 5 and {data[first + 17 * i + 2:][:8]: data[first + 17 * i + 1] for i in (2, 3)} == {struct.pack('<Q', team): 2, struct.pack('<Q', fresh): 1}
+        got, err = run('on fresh\n', ask[2]); assert files_in(bytes.fromhex(got[1])) == {N: game[N]} and 'new to' not in err, err
         # The list of the Mods screen: the order of mods.txt, then folders put there by hand; its names, and what it saves.
         for m in os.listdir(mods):
             if os.path.isfile(os.path.join(mods, m, 'mod.json')): os.remove(os.path.join(mods, m, 'mod.json'))
