@@ -1,6 +1,7 @@
 # The documents
 
-[roadmap.md](roadmap.md) is the one plan. Everything else on this page explains how something works, or keeps what was found.
+The step-by-step pages for players and mod makers are in the [wiki](../wiki/README.md). The pages here explain how something works, or keep what was found.
+[roadmap.md](roadmap.md) is the one plan.
 
 ## Playing and setting up
 

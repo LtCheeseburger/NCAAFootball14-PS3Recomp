@@ -1,5 +1,8 @@
 # Mods
 
+This page is for people who make mods or work on the loader. The steps for players are in the wiki: [install and manage mods](../wiki/Install-and-manage-mods.md),
+[make a mod with ASTra](../wiki/Make-a-mod-with-ASTra.md).
+
 A mod is one file that ends in `.cfbrmod`. The launcher installs it on its **Mods** page, where mods are switched on and off, put in
 order and removed. The player's game files are never changed: a mod stays in its own folder, and the game takes the files from there.
 
@@ -41,7 +44,7 @@ So the name of a mod's file says what it replaces:
 - `__ASSET__EE63A75DD625FE64.ast`: the file with this number, for the many files whose names nobody knows.
 
 It holds for the disc's archives, the update's archive, and uniforms that lie on their own in a folder of `USRDIR\DLC`, as most of Revamped's do.
-The file is the whole package, as OpenCFX Editor saves it, and may be larger than the original. `tools\make_mod.py ... --game <folder game>`
+The file is the whole package, as [ASTra](https://github.com/LtCheeseburger/ASTra-Releases) writes it into a mod, and may be larger than the original. `tools\make_mod.py ... --game <folder game>`
 says for each file which archive it replaces one in, or that it is new.
 
 **New files.** A file whose name the game has nowhere is added to the game's files. It is used once something asks for it by that name: a list of uniform
@@ -125,7 +128,20 @@ install, and the Mods page after the next start. The mod is used all the same.
 
 ## Making one
 
-`python -I tools\make_mod.py <folder or .pkg> --id ... --name ... --version ...` ([tools/make_mod.py](../tools/make_mod.py)) packs a folder
+There are two ways, and both write the same kind of file.
+
+**With ASTra**, the editor for the game's files (0.5.2 or newer): change the game in it, then **Tools > Mods…**, **My mod project**, **Export mod…**. The steps are in the
+[wiki](../wiki/Make-a-mod-with-ASTra.md). What is in such a file:
+
+- `assets` only, whole files: for one changed texture of a jersey, the whole jersey. A file whose name ASTra does not know is called `__ASSET__<number>.ast`.
+- New parts and presets as an extra list, `<TEAM>_Pack_<project>_MixAndMatch.xml` ([way 2](#a-new-uniform-with-a-preset-of-its-own)). For teams whose whole list lies in a
+  DLC folder, as Revamped's BYU, it brings that list, `<TEAM>_Pack0_MixAndMatch.XML`.
+- No `needs`: the maker has to say in the description that a mod was made from Revamped's files. Parts that the player's game does not have are [left out](#what-is-left-out).
+
+ASTra also installs `.cfbrmod` files, by changing the game files, for RPCS3 and the PS3. It takes single files only: no whole archives, `texts` or saves. Two mods that change
+different textures of one jersey are combined there. Here the higher one counts. Its older `.astramod` files are not for this loader: export the project again.
+
+**With our tool**, from a folder or a PS3 package: `python -I tools\make_mod.py <folder or .pkg> --id ... --name ... --version ...` ([tools/make_mod.py](../tools/make_mod.py)) packs a folder
 like the one above, or turns the PS3 package (`.pkg`) of a mod installer into a mod. The file is a plain ZIP, so any ZIP tool can make or open one; files
 are stored without compression, because the game's archives are compressed already. Programs (`EBOOT.BIN`, `.self`, `.sprx`, `.elf`, `.dll`) are left out by
 the tool and by the launcher: setup makes the PC program from the player's own `EBOOT.ELF`.
@@ -224,11 +240,17 @@ Later that day, in the running game:
 
 All of it from folders with German and Japanese letters in their names.
 
+- A mod that ASTra 0.5.2's own code wrote in its tests, with a new helmet and a new preset for four teams, on top of Revamped: Buffalo, BYU and California have the preset
+  `Mod Test` with the new helmet, and their other presets are still there. Chattanooga is not in the team list, so it was not looked at.
+  The same mod on the original game: Buffalo's preset shows the new helmet, and the parts that only Revamped has were left out, each with a reason.
+
 Only `ppu_fs.cpp`'s folder listing knows about mods. The game lists folders in no other way.
 
 ## Not yet
 
 - **One picture inside a package.** A mod replaces a whole package, such as a jersey with all its textures: [ASSET-5](roadmap.md#asset-5).
+- **ASTra and the folder `mods`.** ASTra opens `game\disc` and `game\dev_hdd0`. It does not show what the mods bring, so Revamped's own files cannot be changed there while
+  Revamped is a mod. A copy of an RPCS3 folder with Revamped in it can.
 - **Changing mods while the game runs.** The list is read at the start. The [Mods screen](menus.md#the-mods-screen) starts the game again by itself.
 - **Code mods** (`.dll`) and changes to single rows of data: [CODE-3](roadmap.md#code-3), [ASSET-6](roadmap.md#asset-6).
 - **Settings of a mod**, and saves that remember their mods: [ASSET-9](roadmap.md#asset-9).

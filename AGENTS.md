@@ -24,6 +24,7 @@ line per page. Pages in `docs/history/` are old plans and measurements: never ta
 | `external/ps3recomp` | The toolkit: a PS3's system calls, graphics (`libs/video`), sound and SPU (`runtime/spu`). Somebody else's project with our changes in it: [docs/upstream.md](docs/upstream.md) explains each one |
 | `launcher/` | The Rust launcher: setup, settings, saves, mod packages |
 | `tools/` | Translate, build, test, measure and release. [tools/README.md](tools/README.md) groups them |
+| `wiki/` | Step-by-step pages for players and mod makers, in the layout of [ASTra's wiki](https://github.com/LtCheeseburger/ASTra-Releases/blob/main/wiki/README.md) |
 | `docs/` | Reference pages, `research/` for later work, `history/` for old plans |
 
 How a build comes together: `EBOOT.ELF` → `lift_all.py` translates it → `ppu_hotfix.py` and `spu_hotfix.py` put our changes into the game's own
@@ -64,5 +65,8 @@ Run them in PowerShell from the repository root. Builds do not work from Git Bas
 - One branch for one piece of work, started from `main` and named after the work: `mod-loader`, not a random name.
 - Merge it when it is done and tested, then delete the branch and its working copy.
 - Commit before you stop. Work that exists only in a folder gets lost.
+- A button, a message or a step that changes is changed in `wiki/` too, in the same commit. Names there are the ones on the screen, in bold.
+- The mod format is shared with ASTra, the owner's editor (`LtCheeseburger/ASTra-Releases`). A change to it, to the folder `game` or to `run\launcher.txt` needs ASTra's
+  pages and code checked as well.
 - A new finding goes into the page about that subject. A new page gets a line in [docs/README.md](docs/README.md).
 - When a roadmap item is done, change it there in the same commit.

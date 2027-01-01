@@ -36,6 +36,9 @@ New on December 31
   - Setup says about how long is left.
   - "Install mod" installs a mod package such as CFBR's without RPCS3.
 
+Every step with more detail, and what to do if one does not work:
+  https://github.com/LtCheeseburger/NCAAFootball14-PS3Recomp/blob/main/wiki/README.md
+
 You need
   - Windows 10 or 11, 64-bit, and a graphics card that supports Direct3D 12
   - 8 GB of memory (16 is better) and 5 GB of free space for the setup, and
@@ -87,6 +90,9 @@ Mods
       --name "College Football Revamped" --version V21
       --texts tools\cfbr_v21_texts.json
   The last part brings the words that V21 changes, such as CFP for BCS.
+  Make your own mods with ASTra 0.5.2 or newer, the editor for the game's
+  files. It opens this folder by itself and writes .cfbrmod files:
+  https://github.com/LtCheeseburger/ASTra-Releases
   Did you use "Install mod" in the release of December 31? The mod in the
   folder "installed" keeps working as it is.
 
@@ -126,7 +132,8 @@ in plays can run them at a steady 30, at the game's own speed.
 Saves are in your user folder, under
 Saved Games\NCAA Football 14 Recompiled. A new release, or a deleted one,
 keeps them. "Saves" in the launcher puts an older version back, deleted ones
-included, and brings saves in from RPCS3.
+included, and brings saves in from RPCS3: "Bring saves in...", then choose
+the folder with rpcs3.exe. Then load your roster in the game.
 
 If you have a PerfTest-Dev release from before December 30:
   Extract this ZIP to a new folder and set up again, once: the game is made

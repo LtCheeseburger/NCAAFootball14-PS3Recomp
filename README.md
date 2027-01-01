@@ -8,6 +8,9 @@ built on [ps3recomp](https://github.com/sp00nznet/ps3recomp) with a D3D12 backen
 > official v1.02 update. Do not open issues or PRs containing game files, decrypted
 > executables, generated code, keys, or captures.
 
+**New here? The [wiki](wiki/README.md) shows each step:** [set up the game](wiki/Set-up-the-game.md), [bring in your saves](wiki/Bring-in-your-saves.md),
+[install mods](wiki/Install-and-manage-mods.md), [play with College Football Revamped](wiki/Play-with-College-Football-Revamped.md) and [make a mod with ASTra](wiki/Make-a-mod-with-ASTra.md).
+
 ## Status
 
 **January 1, 2027 · [ModTest-Alpha](https://github.com/LtCheeseburger/NCAAFootball14-PS3Recomp/releases/tag/ModTest-Alpha) · Windows x64**
@@ -31,8 +34,8 @@ from your own copy: [how that works](docs/setup-program.md).
 |---|---|
 | Boot and menus | Official v1.02 gets past the intro. Menus run at 60 FPS. |
 | Performance | One full game on a Ryzen 9 9900X and RTX 4070 at 1280x720 on December 30: plays average 59.9 FPS (slowest 1%: 56), cutscenes 30.0 (slowest 1%: 27, six frames over 0.1 s at scene cuts). Plays keep about 1.7 processor cores busy, and hold 60 on three cores that are shared with another program: [measurements](docs/performance-baseline.md). One other PC has been measured, a Ryzen 5 2600X with a Radeon RX 5500 XT: plays 23 FPS and cutscenes 26 before patches 0078 and 0079, which nearly halve the graphics work. **Not measured there since.** A Ryzen 9 5900X with an RTX 3070 averages 59 in plays and 30 in cutscenes, with dips while new shaders are prepared. |
-| Saves | The last 10 versions of each save are kept. **Saves** in the launcher puts one back, deleted ones included. |
-| Mods and menus | Mods are `.cfbrmod` files that replace or add files without changing yours: whole archives, single files, new uniforms with their own presets. Several work together, and broken files are left out with a reason. The game's main menu has **Mods** and **Exit Game**, its Settings menu **PC Settings**: [mods](docs/mods.md), [menus](docs/menus.md). |
+| Saves | The last 10 versions of each save are kept. **Saves** in the launcher puts one back, deleted ones included, and [brings saves in](wiki/Bring-in-your-saves.md) from RPCS3 or a PS3. |
+| Mods and menus | Mods are `.cfbrmod` files that replace or add files without changing yours: whole archives, single files, new uniforms with their own presets. Several work together, and broken files are left out with a reason. [ASTra](https://github.com/LtCheeseburger/ASTra-Releases), the editor for the game's files, makes them. The game's main menu has **Mods** and **Exit Game**, its Settings menu **PC Settings**: [steps](wiki/Install-and-manage-mods.md), [mods](docs/mods.md), [menus](docs/menus.md). |
 | Picture options | 1080p to 8K, FSR 1, FXAA or SMAA, sharpening, a 16x turf filter, sharper shadows, contact shadows, light beams, better grass, HDR, color, less glow, flares or blur, and more than 60 pictures a second [at the same game speed](docs/in-between-pictures.md). **Picture** in the launcher. A new copy gets its first settings from the graphics card, the display and the processor, never below 720p; the steps for other cards are estimates from one RTX 4070: [how they are chosen](docs/history/performance-launcher.md), [what the options do and cost](docs/picture-options.md). |
 | Older PCs | **Performance** in the launcher shows what limits this PC and offers a steady 30 FPS in plays for a processor that cannot hold 60, at the game's own speed. [How it works](docs/older-pcs.md). No PC of 2013 has been measured. |
 | Gameplay | The game and play clocks keep real time. Kicks, movement and animation speed are not compared with a console yet. |
@@ -51,6 +54,8 @@ a limit is chosen, shows pictures in between: as many as the PC manages. v0.1.0-
 
 ## Play it (no build tools needed)
 
+This is the short form. [The same with every click](wiki/Set-up-the-game.md), and [what to do if something goes wrong](wiki/If-something-goes-wrong.md), are in the wiki.
+
 You need Windows 10 or 11 x64, a Direct3D 12 graphics card, 8 GB of memory (16 is better), 5 GB of free space for the
 setup, your own disc dump (BLUS31159), the official v1.02 update, and RPCS3 to decrypt the update's program once.
 
@@ -67,7 +72,8 @@ Your own dump of the original game is all it needs: the disc and EA's official v
 switch on and off. A copy that has it installed already, as people use it in RPCS3, works too: setup sees that, and it stays a fixed part of your
 game. [How setup tells](docs/setup-program.md#which-edition-the-files-are).
 
-**Mods** in the launcher installs mods (`.cfbrmod`) and switches them on and off. Your game files are not changed: [how](docs/mods.md).
+**Mods** in the launcher installs mods (`.cfbrmod`) and switches them on and off. Your game files are not changed: [how](wiki/Install-and-manage-mods.md).
+To make your own, use [ASTra](https://github.com/LtCheeseburger/ASTra-Releases) 0.5.2 or newer: [how](wiki/Make-a-mod-with-ASTra.md).
 The launcher also says when there is a newer release and installs it if you want.
 
 Never pass on `game.dll` or `EBOOT.ELF`: they contain the game.
@@ -112,7 +118,7 @@ A port SDL has no pad on falls back to the runtime's XInput backend, and port 0 
 ## Layout
 
 [AGENTS.md](AGENTS.md) shows where everything is, the commands, and what to know before changing something. It is written for
-people and for AI assistants. [docs/README.md](docs/README.md) lists every document, [tools/README.md](tools/README.md) every script.
+people and for AI assistants. [wiki/README.md](wiki/README.md) has the pages for players, [docs/README.md](docs/README.md) lists every document, [tools/README.md](tools/README.md) every script.
 
 ## License
 

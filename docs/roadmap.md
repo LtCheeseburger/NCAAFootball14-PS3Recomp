@@ -30,7 +30,7 @@ The merge, a cleanup step, and your first four decisions.
 - **The speed work is in the main version.** A fresh copy takes all 127 patches and ends up with exactly the tested toolkit. The loose pieces are committed, each on a branch of its own. ([GAME-10](#game-10))
 - **Cleaning up is a step of its own.** It comes right after the merge. Our own code turned out small, about 19,000 lines. The weight was in the 127 toolkit patches and nine overlapping plans, and still is in 224 switches. ([GAME-11](#game-11))
 - **All PC menus are part of 1.0.** You want mouse, sharp letters and PC wording in the first full release. That is three more items, and 1.0 comes later because of them. ([MENU-8](#menu-8))
-- **Mods get a format of their own.** You chose a new format over extending .cfxmod. OpenCFX Editor needs an export for it. ([ASSET-2](#asset-2))
+- **Mods get a format of their own.** You chose a new format over extending .cfxmod. ASTra has the export for it since January 1. ([ASSET-2](#asset-2))
 - **Road to Glory no longer holds up 1.0.** One evening shows what works, and a label says so. ([GAME-7](#game-7))
 - **One more setup run is coming.** The December 30 release already asked for one. The build that accepts hooks needs another, so every other change of that kind waits for it. ([CODE-2](#code-2))
 
@@ -517,16 +517,17 @@ Size L; step 4; needs nothing; partly built; before: W7, .cfxmod.
 
 Every mod depends on it, so it has to be right before the first one is published.
 
-**Changed on December 31:** You chose a new format over extending .cfxmod. That adds the design and an export for the Editor, so the item grew from medium to large.
+**Changed on December 31:** You chose a new format over extending .cfxmod. That added the design and an export for the editor, so the item grew from medium to large.
 
-**Today:** The format is called `.cfbrmod`: a ZIP with `mod.json` and the files below `disc`, `update` and `saves` ([mods.md](mods.md)). It works for whole files. Archive entries, settings, dependencies and a DLL are not in it yet, and the Editor has no export. OpenCFX Editor already builds .cfxmod packages: a zip with a manifest, checksums, dependencies and declared conflicts. Those ideas are worth keeping. Names are known for 8,189 of the 12,785 different files in the game's archives. The rest can be addressed by their key.
+**Today:** The format is called `.cfbrmod`: a ZIP with `mod.json` and the files below `disc`, `update` and `saves` ([mods.md](mods.md)). It works for whole files and for single files out of the archives, which are addressed by name or key, and a mod can name the mods that it needs. ASTra 0.5.2 exports and installs it, and a mod that ASTra wrote was seen in the game on January 1, 2027. Settings and a DLL are not in it yet. The .cfxmod packages of the older OpenCFX Editor also have checksums and declared conflicts. Those ideas are worth keeping. Names are known for 8,189 of the 12,785 different files in the game's archives. The rest can be addressed by their key.
 
 - Point at an archive entry by its name key, not its position. Revamped's archives can hold the same entry in another place
 - Hold the game version, API version, what the mod affects (picture, data, gameplay), its settings and its DLL
 - Read it as a plain folder while someone is working on it, and as one file for sharing
-- Write an export for OpenCFX Editor, so that authors do not have to learn two formats
+- Done: an export in ASTra, so that authors do not have to learn two formats
+- Let ASTra write `needs` for a mod that was made from Revamped's files
 
-**Done when:** A package exported from the Editor loads in the game. One made for the original disc works on Revamped, or says exactly which file does not match.
+**Done when:** A package exported from ASTra loads in the game. One made for the original disc works on Revamped, or says exactly which file does not match.
 
 **Risk:** Two formats can split a small community. The export is what prevents that.
 
@@ -556,7 +557,7 @@ Size M; step 5; needs [ASSET-3](#asset-3); partly built; before: W7.
 
 Two uniform packs for the same team are normal. The player needs to see it and decide.
 
-**Today:** The later mod wins, file by file, also against a mod that brings whole archives. The launcher names both mods and the file. It does not see yet when a single file clashes with one inside another mod's archive; the game's log does. The Editor already resolves order, dependencies and declared conflicts for packages.
+**Today:** The later mod wins, file by file, also against a mod that brings whole archives. The launcher names both mods and the file. It does not see yet when a single file clashes with one inside another mod's archive; the game's log does. The older OpenCFX Editor already resolves order, dependencies and declared conflicts for packages.
 
 - Show clashes with files inside another mod's archive in the launcher too
 - Check dependencies before the game starts
@@ -959,7 +960,7 @@ Size L; step 6; needs [ASSET-3](#asset-3); not started; before: PC10.
 
 Needed for every new button or screen, ours and everyone else's.
 
-**Today:** OpenCFX Editor changes texts, colours and positions, and can swap Play and Stop. `tools/menu_script.py` and `game/menus.cpp` add
+**Today:** ASTra's Menu Editor moves, scales and turns the objects of a menu and changes depth, masks and colors. The older OpenCFX Editor also changes texts and can swap Play and Stop. `tools/menu_script.py` and `game/menus.cpp` add
 a script of ours to a menu file on the player's own PC, and the game takes a file that grew ([menus.md](menus.md)). It is for our own
 script so far, and cannot add layout.
 
@@ -1250,7 +1251,7 @@ NCAA_MOD_EXPORT int ncaa_mod_load(const ncaa_api *api, ncaa_mod *self)
 
 ## Already decided
 
-- Mods get a new format. OpenCFX Editor gets an export for it. (December 31)
+- Mods get a new format, and ASTra exports it. (December 31, built in ASTra 0.5.2 on January 1)
 - 1.0 does not wait for Road to Glory. The mode gets a warning label. (December 31)
 - All of the PC menus belong in 1.0: Exit Game, settings, mouse, sharp letters and PC wording. (December 31)
 - An unknown DLL is asked about once, and again when it changes. (December 31)
