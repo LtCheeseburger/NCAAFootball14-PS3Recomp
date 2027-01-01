@@ -137,4 +137,6 @@ rem NCAA_LAUNCHER runs the game through another program, e.g. under RenderDoc:
 rem   set NCAA_LAUNCHER="C:\Program Files\RenderDoc\renderdoccmd.exe" capture
 rem (then F12 also writes a RenderDoc capture of that frame; see tools/rpcs3ref).
 rem On the same line, because cmd reads on after the game ends: a script updated meanwhile started the game again.
-%NCAA_LAUNCHER% "%NCAA_BUILD%\ncaa14.exe" "%NCAA_ELF%" %* & call exit /b %%errorlevel%%
+rem 75: the game's menus ask for a new start (game/menus.cpp). This script then runs again from its beginning, with the
+rem variables as they were before it, so that changed mods and settings count.
+%NCAA_LAUNCHER% "%NCAA_BUILD%\ncaa14.exe" "%NCAA_ELF%" %* & (if errorlevel 75 if not errorlevel 76 endlocal & "%~f0" %*) & call exit /b %%errorlevel%%

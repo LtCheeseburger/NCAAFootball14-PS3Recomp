@@ -14,6 +14,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <algorithm>
 #include <string>
 #include <vector>
 #include "inflate.h"
@@ -93,6 +94,7 @@ void ppu_register_function(uint64_t addr, void (*fn)(ppu_context*));
 void ps3_indirect_call(ppu_context* ctx);
 extern PPU_THREAD_LOCAL void (*g_trampoline_fn)(void*);
 void ps3_host_quit(const char* why);
+extern int ps3_host_exit_code;                                   /* cellSysutil.c */
 void ncaa_report_closing(void);
 }
 
@@ -114,12 +116,30 @@ uint32_t game(ppu_context* ctx, uint32_t fn, uint32_t with)
     return (uint32_t)ctx->gpr[3];
 }
 
-/* What the menus ask for, on the game's thread that runs them. */
+enum { RESTART = 75 };                                           /* exit code: tools/run_game.bat starts the game again */
+std::vector<ncaa_mod_entry> list;                                /* the Mods screen: the first row wins, so the other way round than mods.txt */
+
+/* What the menus ask for, on the game's thread that runs them. a: a row, b: more. */
 std::string command(const std::string& what, const std::string& a, const std::string& b)
 {
-    (void)a; (void)b;
-    fprintf(stderr, "[menus] %s\n", what.c_str());
-    if (what == "exit") { ncaa_report_closing(); ps3_host_quit("Exit Game in the menus"); }
+    if (what != "mod") fprintf(stderr, "[menus] %s %s %s\n", what.c_str(), a.c_str(), b.c_str());
+    const size_t row = strtoul(a.c_str(), NULL, 10);
+    if (what == "exit" || what == "restart") {
+        if (what == "restart") ps3_host_exit_code = RESTART;
+        ncaa_report_closing(); ps3_host_quit(what == "exit" ? "Exit Game in the menus" : "restart for the menus");
+    }
+    else if (what == "mods") { list = ncaa_mods_list(); std::reverse(list.begin(), list.end()); }
+    else if (what == "mod" && row < list.size()) return std::to_string(row + 1) + ".  " + (list[row].on ? "[X]  " : "[   ]  ") + list[row].name;
+    else if (what == "mod-switch" && row < list.size() && list[row].good) list[row].on = !list[row].on;
+    else if (what == "mod-move") {
+        const size_t to = b == "up" ? row - 1 : row + 1;
+        if (row < list.size() && to < list.size()) { std::swap(list[row], list[to]); return "moved"; }
+    }
+    else if (what == "mods-done") {
+        std::vector<ncaa_mod_entry> all(list.rbegin(), list.rend());
+        if (!ncaa_mods_save(all)) return "failed";
+        if (ncaa_mods_changed(all)) return "restart";
+    }
     return std::string();
 }
 

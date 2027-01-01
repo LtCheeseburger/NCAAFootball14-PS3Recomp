@@ -10,11 +10,17 @@ MAIN = r'''
 #include "ps3emu/vfs_layer.h"
 #include "mods.h"
 const ps3_vfs_layer* ps3_vfs_over = nullptr;      /* "C" from the header */
-int main(int n, char** a)            /* disc update, then "path", "list:folder" or "read:file" */
+int main(int n, char** a)            /* disc update, then "path", "list:folder", "read:file", "mods" or "flip:mod": what the Mods screen does */
 {
     ncaa_mods_start(a[1], a[2]);
     printf("%s\n", ncaa_mods_names());
     for (int i = 3; i < n; i++) {
+        if (!strcmp(a[i], "mods") || !strncmp(a[i], "flip:", 5)) {
+            auto all = ncaa_mods_list();
+            for (auto& m : all) { if (m.id == a[i] + 5 && a[i][4] == ':') m.on = !m.on; printf("%s=%s=%d%d|", m.id.c_str(), m.name.c_str(), m.on, m.good); }
+            printf("%s\n", a[i][4] == ':' && !ncaa_mods_save(all) ? "not saved" : ncaa_mods_changed(all) ? "changed" : "same");
+            continue;
+        }
         if (!strncmp(a[i], "read:", 5)) {      /* the file as the game sees it, in pieces of 7 bytes, as hex */
             char p[1024]; snprintf(p, sizeof p, "%s", a[i] + 5); ps3_vfs_over->path(p, sizeof p);
             FILE* f = fopen(p, "rb"); void* v = ps3_vfs_over->file(p); fseek(f, 0, SEEK_END); const uint64_t size = v ? ps3_vfs_over->size(v) : ftell(f);
@@ -82,7 +88,7 @@ def main():
         def run(listed, *asked, **more):
             with open(os.path.join(mods, 'mods.txt'), 'w', newline='') as f: f.write(listed)
             e = {k: v for k, v in os.environ.items() if k != 'NCAA_MODS'}
-            r = subprocess.run([exe, disc, update, *asked], capture_output=True, text=True, env={**e, 'NCAA_MODS': mods, **more})
+            r = subprocess.run([exe, disc, update, *asked], capture_output=True, text=True, encoding='utf-8', env={**e, 'NCAA_MODS': mods, **more})
             assert r.returncode == 0, r
             return [l.replace(t, '').replace('\\', '/') for l in r.stdout.splitlines()], r.stderr
         boot, dlc = disc + '/PS3_GAME/USRDIR/qkl_boot.ast', update + '/USRDIR/DLC'
@@ -160,6 +166,16 @@ def main():
         assert got[D] == b'high d' and got[N] == game[N] and got[B] == b'mid b', got
         write('mods/low/assets/JERSEY_A.ast', b'another'); assert cached('on low\n')[0] != two[0]
         got, _ = run('off low\n', c); assert got[1].startswith('/hdd/'), got
+        # The list of the Mods screen: the order of mods.txt, then folders put there by hand; its names, and what it saves.
+        for m in os.listdir(mods):
+            if os.path.isfile(os.path.join(mods, m, 'mod.json')): os.remove(os.path.join(mods, m, 'mod.json'))
+        for m, text in (('zed', '{"format": 1, "files": [{"name": "no"}], "by": {"name": "no"}, "name" : "Zed \\"Z\\" \\u00e9"}'), ('abc', '{"id": "name", "name": "Abc"}'),
+                        ('bad', '{"files": [{"name": "no"}]}'), ('old.old', '{"name": "Old"}'), ('new.part', '{"name": "New"}')): put(f'mods/{m}/mod.json', text)
+        listed = lambda text, *asked: (run(text, *asked)[0][1:], open(os.path.join(mods, 'mods.txt'), newline='').read())
+        zed = 'zed=Zed "Z" \u00e9=%d1|'
+        got, text = listed('on zed\r\noff gone\non bad\n', 'mods'); assert got == [zed % 1 + 'bad=bad=00|abc=Abc=01|changed'], got     # bad was running: it has no name, so the list switches it off
+        got, text = listed('on zed\n', 'flip:abc'); assert got == [zed % 1 + 'abc=Abc=11|bad=bad=00|changed'] and text == 'on zed\non abc\noff bad\n', (got, text)
+        got, text = listed('on zed\non abc\n', 'flip:zed', 'flip:zed'); assert [g.split('|')[-1] for g in got] == ['changed', 'same'] and text == 'on zed\non abc\noff bad\n', (got, text)
     print('mods: ok')
 
 

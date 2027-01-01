@@ -584,6 +584,98 @@ void ncaa_mods_start(const char* disc, const char* update)
     ps3_vfs_over = &layer;
 }
 
+/* The text in quotes at i. i goes behind it. */
+static std::string quoted(const std::string& j, size_t& i)
+{
+    std::string t;
+    for (i++; i < j.size() && j[i] != '"'; i++) {
+        if (j[i] != '\\') { t += j[i]; continue; }
+        const char c = ++i < j.size() ? j[i] : 0;
+        if (c == 'u') {
+            const unsigned u = (unsigned)strtoul(j.substr(i + 1, 4).c_str(), NULL, 16); i += 4;
+            if (u < 0x80) t += (char)u;
+            else if (u < 0x800) { t += (char)(0xC0 | u >> 6); t += (char)(0x80 | (u & 63)); }
+            else { t += (char)(0xE0 | u >> 12); t += (char)(0x80 | (u >> 6 & 63)); t += (char)(0x80 | (u & 63)); }
+        }
+        else t += c == 'n' || c == 't' || c == 'r' ? ' ' : c;
+    }
+    i++;
+    return t;
+}
+
+/* "name" in a mod.json, or nothing. Names inside its lists and groups do not count. */
+static std::string mod_name(const std::string& path)
+{
+    std::string j;
+    if (FILE* f = fopen(path.c_str(), "rb")) { char b[4096]; for (size_t n; j.size() < 1 << 20 && (n = fread(b, 1, sizeof b, f)) > 0; ) j.append(b, n); fclose(f); }
+    int deep = 0; bool key = false;
+    for (size_t i = 0; i < j.size(); ) {
+        const char c = j[i];
+        if (c == '"') {
+            const std::string k = quoted(j, i);
+            if (deep != 1 || !key || k != "name") { key = false; continue; }
+            i = j.find_first_not_of(" \t\r\n:", i);
+            return i < j.size() && j[i] == '"' ? quoted(j, i) : std::string();
+        }
+        if (c == '{' || c == '[') { deep++; key = true; }
+        else if (c == '}' || c == ']') deep--;
+        else if (c == ',') key = true;
+        i++;
+    }
+    return std::string();
+}
+
+/* As the launcher lists them (launcher/src/mods.rs): a folder that someone put there by hand comes last, switched off. */
+std::vector<ncaa_mod_entry> ncaa_mods_list(void)
+{
+    std::vector<ncaa_mod_entry> all;
+    const char* const e = getenv("NCAA_MODS");
+    if (!e || !*e || !strcmp(e, "0")) return all;
+    const std::string top = e;
+    const auto add = [&](const std::string& id, bool on_) {
+        for (const ncaa_mod_entry& m : all) if (m.id == id) return;
+        if (id.empty() || id.find_first_of("/\\:") != std::string::npos || id == "..") return;
+        if (GetFileAttributesA((top + "\\" + id + "\\mod.json").c_str()) == INVALID_FILE_ATTRIBUTES) return;
+        const std::string name = mod_name(top + "\\" + id + "\\mod.json");
+        all.push_back({ id, name.empty() ? id : name, on_ && !name.empty(), !name.empty() });
+    };
+    if (FILE* f = fopen((top + "\\mods.txt").c_str(), "rb")) {
+        char line[256];
+        while (fgets(line, sizeof line, f)) {
+            line[strcspn(line, "\r\n")] = 0;
+            if (!strncmp(line, "on ", 3)) add(line + 3, true); else if (!strncmp(line, "off ", 4)) add(line + 4, false);
+        }
+        fclose(f);
+    }
+    std::vector<std::string> found;
+    WIN32_FIND_DATAA d;
+    HANDLE l = FindFirstFileA((top + "\\*").c_str(), &d);
+    const auto ends = [](const std::string& s, const char* with) { const size_t n = strlen(with); return s.size() > n && !s.compare(s.size() - n, n, with); };
+    if (l != INVALID_HANDLE_VALUE) { do if (d.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) found.push_back(d.cFileName); while (FindNextFileA(l, &d)); FindClose(l); }
+    std::sort(found.begin(), found.end());
+    for (const std::string& id : found) if (id != "." && !ends(id, ".part") && !ends(id, ".old")) add(id, false);
+    return all;
+}
+
+bool ncaa_mods_save(const std::vector<ncaa_mod_entry>& all)
+{
+    const std::string to = std::string(getenv("NCAA_MODS")) + "\\mods.txt", part = to + ".part";
+    std::string text;
+    for (const ncaa_mod_entry& m : all) text += (m.on ? "on " : "off ") + m.id + "\n";
+    FILE* f = fopen(part.c_str(), "wb");
+    bool good = f && fwrite(text.data(), 1, text.size(), f) == text.size();
+    if (f) good = !fclose(f) && good;
+    return good && MoveFileExA(part.c_str(), to.c_str(), MOVEFILE_REPLACE_EXISTING);
+}
+
+bool ncaa_mods_changed(const std::vector<ncaa_mod_entry>& all)
+{
+    std::vector<std::string> now, then;
+    for (const ncaa_mod_entry& m : all) if (m.on) now.push_back(m.id);
+    for (const Mod& m : mods) then.push_back(m.id);
+    return now != then;
+}
+
 const char* ncaa_mods_names(void) { return names.c_str(); }
 
 std::string ncaa_mod_file(const std::string& path)

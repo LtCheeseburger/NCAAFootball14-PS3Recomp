@@ -16,7 +16,7 @@ CALL = re.compile(r'(?<![\w.>])(fread|fread_s|fgets|_read|ReadFile|ReadFileEx|Re
 # file: calls that fill the program's own memory (or change the protection of memory that is not the game's, or run before it does)
 OWN = {
     'game/main.cpp': {'VirtualAlloc': 2},                    # the arena itself; its first-touch handler, behind the watch's own
-    'game/mods.cpp': {'ReadFile': 1, 'fgets': 1},            # read() runs inside fs_timed_read, whose callers announce; mods.txt
+    'game/mods.cpp': {'ReadFile': 1, 'fgets': 2, 'fread': 1}, # read() runs inside fs_timed_read, whose callers announce; mods.txt twice; mod.json
     'game/perf_log.cpp': {'DeviceIoControl': 1},
     'game/rsx_replay.c': {'fread': 1, 'VirtualAlloc': 4},
     'game/shader_programs.cpp': {'fread': 3, 'ReadFile': 1},
