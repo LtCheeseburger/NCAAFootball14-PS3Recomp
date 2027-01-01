@@ -995,3 +995,15 @@ own thread is starved.
 
 Upstream candidate: yes.
 
+## The write counter rises before the pages open
+
+`runtime/memory/vm_watch.c`, `release()`. After a write to watched pages the handler counted them, made them writable, and only then raised the
+counter for all pages together (`s_epoch`), which is the renderer's first and quickest look. Between the last two, another thread could write to
+the same pages without a fault while the renderer still saw the old counter and took its mesh or texture for unchanged. It was noticed at the
+next look, so at worst a picture used data that was one look old. The counter now rises before the pages open.
+
+Found on December 31, 2026, by `tests/test_vm_watch.c` under load: 1 missed write in 458,536, and rarely enough that most runs pass. The test now
+forces the order with two threads: the old code fails every time, the new one passes. With the released version the fault is there
+(releases of December 30 and 31). No fault in a picture was ever traced to it.
+
+Upstream candidate: yes, with patch 0110.

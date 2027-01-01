@@ -57,10 +57,10 @@ static int release(uint32_t a, uint32_t b)
         if (s_state[q] != WATCHED) { q++; continue; }
         uint32_t r = q;
         while (r <= b && s_state[r] == WATCHED) wrote(r++);
+        InterlockedIncrement64(&s_epoch);                     /* before the pages open: from then on other threads write to them unseen */
         protect(q, r - q, PAGE_READWRITE);
         q = r; any = 1;
     }
-    if (any) InterlockedIncrement64(&s_epoch);
     return any;
 }
 

@@ -2,7 +2,17 @@
  * gcc -O2 test_vm_watch.c -lws2_32 */
 #include <winsock2.h>
 #include <stdio.h>
+/* Stops a thread right after it has opened pages again, on demand (between). */
+static HANDLE s_opened, s_go_on; static volatile LONG s_stop_open;
+static BOOL protect_and_stop(void* p, SIZE_T n, DWORD how, DWORD* old)
+{
+    const BOOL ok = VirtualProtect(p, n, how, old);
+    if (how == PAGE_READWRITE && InterlockedExchange(&s_stop_open, 0)) { SetEvent(s_opened); WaitForSingleObject(s_go_on, 5000); }
+    return ok;
+}
+#define VirtualProtect protect_and_stop
 #include "../vm_watch.c"
+#undef VirtualProtect
 
 uint8_t* vm_base;
 #define ARENA (64u << 20)
@@ -81,6 +91,20 @@ static void one_by_one(void)
     /* Closed by someone else: not ours to open. */
     DWORD old; VirtualProtect(pg(1605), 4096, PAGE_READONLY, &old); OK(!watch(sp(1605, 1605), &m));
     VirtualProtect(pg(1605), 4096, PAGE_READWRITE, &old);
+}
+
+/* One thread's write opens two pages; before it gets any further, another thread writes to the second one, without a fault. */
+static DWORD WINAPI open_both(void* p) { *(volatile uint8_t*)p = 1; return 0; }
+static void between(void)
+{
+    vm_watch_mark m; vm_watch_span s = sp(80, 81); DWORD w;
+    fresh(); memset(pg(80), 0, 0x2000); OK(watch(s, &m) && clean(s, &m));
+    s_opened = CreateEventA(NULL, FALSE, FALSE, NULL); s_go_on = CreateEventA(NULL, FALSE, FALSE, NULL); s_stop_open = 1;
+    HANDLE t = CreateThread(NULL, 0, open_both, pg(80), 0, NULL);
+    w = WaitForSingleObject(s_opened, 5000); OK(w == WAIT_OBJECT_0);
+    pg(81)[0] = 1; OK(!vm_watch_epoch_same(&m) && !clean(s, &m));
+    SetEvent(s_go_on); WaitForSingleObject(t, INFINITE); CloseHandle(t); CloseHandle(s_opened); CloseHandle(s_go_on);
+    fresh();
 }
 
 /* All at once: threads that write, one that has the kernel write, one that touches new memory; this one watches. */
@@ -170,7 +194,7 @@ int main(void)
     for (uint32_t i = 0; i < FILE_BYTES / 4u; i++) { const uint32_t v = i * 2654435761u; fwrite(&v, 4, 1, s_file); }
     fflush(s_file); setvbuf(s_file, NULL, _IONBF, 0);
     if (!vm_base || !vm_watch_start()) { printf("no memory\n"); return 1; }
-    one_by_one(); together();
+    one_by_one(); between(); together();
     fclose(s_file); DeleteFileA(s_path);
     printf("%u failures\n", bad);
     return bad != 0;
