@@ -238,12 +238,21 @@ class Script:
             self.behind += [(head, ''), (head + 12, e[2])]; self.regs = outer
 
 
+def same_names(text, name):
+    """The game's player does not tell capitals from small letters in a name, so recomp.popup = ... would replace recomp.Popup."""
+    seen = {}
+    for m in re.finditer(r'\brecomp\.(\w+)', re.sub(r'//[^\n]*', '', text)):
+        if seen.setdefault(m[1].lower(), m[1]) != m[1]: raise SystemExit(f'{name}: recomp.{m[1]} and recomp.{seen[m[1].lower()]} are one name for the game')
+
+
 def built():
     """The text of menus.inc."""
     out = ['/* Made by tools/menu_script.py from the scripts beside it. Do not change it by hand. */\n']
     for path in sorted(glob.glob(os.path.join(ROOT, 'game', 'menus', '*.as'))):
         name = os.path.splitext(os.path.basename(path))[0]
-        with open(path, encoding='utf-8') as f: s = Script(f.read(), os.path.basename(path))
+        with open(path, encoding='utf-8') as f: text = f.read()
+        same_names(text, os.path.basename(path))
+        s = Script(text, os.path.basename(path))
         quoted = ['"' + t.encode('latin-1').decode('latin-1').replace('\\', '\\\\').replace('"', '\\"').replace('\n', '\\n').replace('\t', '\\t') + '"' for t in s.texts]
         out.append(f'static const unsigned char {name}_code[] = {{')
         out += ['    ' + ','.join(str(b) for b in s.code[i:i + 40]) + ',' for i in range(0, len(s.code), 40)]

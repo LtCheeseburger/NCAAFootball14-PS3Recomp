@@ -11,15 +11,15 @@ as one jersey. What it cannot do yet is at the end.
 1. Launcher, **Mods**, **Install mod**, choose the `.cfbrmod` file.
 2. It is switched on. Press **Back**, then **PLAY**.
 
-If two mods change the same thing, the one lower in the list wins, and the page names the file. So put a jersey of your own below College
-Football Revamped. Saves and rosters that a mod brings go to your saves;
+If two mods change the same thing, the one higher in the list wins, and the page names the file. So put a jersey of your own above College
+Football Revamped. The game has the same list: **Mods** on the main menu. Saves and rosters that a mod brings go to your saves;
 they stay when the mod is removed.
 
 ## The folder `mods`
 
 ```
 mods\
-  mods.txt          one line per mod: "on cfbr" or "off cfbr". The last one in the list wins
+  mods.txt          one line per mod: "on cfbr" or "off cfbr". The last one wins; the lists on screen show it on top
   cfbr\
     mod.json
     assets\...                      single files out of the game's archives, by their names
@@ -40,7 +40,7 @@ It holds for the disc's archives, the update's archive, and uniforms that lie on
 The file is the whole package, as OpenCFX Editor saves it, and may be larger than the original. `tools\make_mod.py ... --game <folder game>`
 says for each file which archive it replaces one in, or that the game has no file of that name.
 
-**Who wins.** The mod lowest in the list that changes the file. A mod that brings whole archives, as Revamped does, counts for the
+**Who wins.** The mod highest in the list that changes the file. A mod that brings whole archives, as Revamped does, counts for the
 files that are different from the game's own in there, and not for the thousands that it only copied.
 
 A folder that you put there yourself shows up in the launcher, switched off. So a mod can be worked on as a plain folder: change a
@@ -70,8 +70,19 @@ are stored without compression, because the game's archives are compressed alrea
 the tool and by the launcher: setup makes the PC program from the player's own `EBOOT.ELF`.
 
 College Football Revamped V21 as a mod: 2,420 files, 7.8 GB, everything of `CFBR_PC_DISC_EASY_INSTALLER_V21.pkg` except its
-`EBOOT.BIN`. That program differs from EA's in ten texts ([inputs.md](inputs.md#pinned-binary)). The three about the ranking are changed by our program for everybody
-(`playoff_labels` in `game/main.cpp`, off with `NCAA_CFP_LABELS=0`); the other seven (AP, NY6 Bowl, QTR, AVG ATTENDANCE) are EA's words again.
+`EBOOT.BIN`. That program differs from EA's in ten texts ([inputs.md](inputs.md#pinned-binary)): CFP Rankings for BCS Rankings, NY6 Bowl, AP and others. The mod
+brings them as [words](#words-in-the-program) (`--texts tools\cfbr_v21_texts.json`), so they are there with the mod and gone without it.
+
+## Words in the program
+
+Some texts are not in a file but in the game's program. A mod lists those it changes in `mod.json`. No DLL is needed for that.
+
+```json
+"texts": [ { "at": "0x01760F44", "from": "BCS Rankings", "to": "CFP Rankings" } ]
+```
+
+`at` is the address in the v1.02 program, `from` the whole text there, and `to` may not be longer. An entry that does not fit is left out, and the log says how many
+were changed. The later mod wins here too.
 
 ## How it works
 
@@ -86,20 +97,21 @@ a name on the PS3 into a path on the PC (`sys_fs.c`, `cellFs.c`, `ppu_fs.cpp`); 
 - What the game writes to a file that a mod brings is written in the mod's folder.
 - A single file: when the game reads an archive's list of contents, the loader gives it a list in which that entry points behind the end of the
   archive, and serves the mod's file there. The archive on the disk stays as it is. The log says `qkl_boot.ast: 3 files come from mods`.
-- **The game's cache.** The game copies 64 common files, the main menu's scripts among them, into `USRDIR\hdcache\hdcache.ast` and then reads them
-  only from there. The cache is a copy of one package in `qkl_interface.ast` (number `5E565F6AAF17EB99`). Copies would outlive their mod, so each list
-  of mods has a cache of its own in `mods\.cache`. Revamped brings a finished one, which is used as it is. When a mod replaces a file that belongs in
-  the cache, the loader puts that file into a copy of it at the first start with that list, and gives the game the same package in `qkl_interface.ast` at
-  every start. Both are needed: with a changed cache alone, the game made it again from the archive and the mod's file was gone.
+- **The game's cache is off.** On the PS3 the game copies 64 common files, the main menu's scripts among them, from the slow disc to the hard
+  disk (`USRDIR\hdcache\hdcache.ast`) and then reads them only from there. Here both are the same disk, and the copies would outlive the mod that
+  they came from. The game has a switch of its own: this function (`0x00406AC8`) does nothing when byte `0x13E` of the cache's object is set, as
+  EA's function at `0x004179C0` does. `no_disk_cache` in `game/main.cpp` sets it while the first videos play. The start takes as long as before (29 seconds to
+  the main menu). `NCAA_HDCACHE=1` brings the cache back; then a mod's single files that belong in it do not show.
 - The update archive of a mod is unpacked when the game first opens it, because the key for it comes from the game. At that first start the loader does
   not know yet what the archive changes, so a single file of an earlier mod may still win over it. The log says so, and the next start is right.
 - The list of shaders to prepare is read from the mod's `qkl_boot.ast` too (`game/shader_programs.cpp`).
 - Crash reports and performance logs name the mods that are on.
 - Off: no mod switched on, or `NCAA_MODS=0`. Then the loader is not in the way at all.
 
-Seen in the running game on January 1, 2027: a menu package with moved tiles, on the original game and with Revamped. A script added to the
-main menu, which the game reads from its cache, with Revamped, on the first start and on later ones. Tested on made-up files only: a
-uniform in a DLC folder, and a mod below Revamped.
+Seen in the running game on January 1, 2027: a menu package with moved tiles, on the original game and with Revamped. The same program and the same game folder
+as the plain original game and, after a restart from the Mods screen, as Revamped, and back. A mod with three single
+files on top of Revamped, without the game's cache. Tested on made-up files only: a
+uniform in a DLC folder, and a mod below Revamped. Not tried without the game's cache: a match.
 
 Only `ppu_fs.cpp`'s folder listing knows about mods. The game lists folders in no other way.
 
@@ -107,6 +119,6 @@ Only `ppu_fs.cpp`'s folder listing knows about mods. The game lists folders in n
 
 - **One picture inside a package.** A mod replaces a whole package, such as a jersey with all its textures: [ASSET-5](roadmap.md#asset-5).
 - **New files.** A file whose name the game does not have is never asked for. New uniforms go into a folder of their own under `update\USRDIR\DLC`.
-- **Changing mods while the game runs.** The list is read at the start.
+- **Changing mods while the game runs.** The list is read at the start. The [Mods screen](menus.md#the-mods-screen) starts the game again by itself.
 - **Code mods** (`.dll`) and changes to single rows of data: [CODE-3](roadmap.md#code-3), [ASSET-6](roadmap.md#asset-6).
 - **Settings of a mod**, needed other mods, and saves that remember their mods: [ASSET-9](roadmap.md#asset-9).

@@ -11,9 +11,8 @@
  * mod's file. Uniforms that were added later lie on their own in the folders of USRDIR\\DLC. Their file names give the same
  * numbers, and a mod's file is opened in place of such a file.
  *
- * The game keeps copies of 64 common files, the main menu's scripts among them, in update\USRDIR\hdcache, and reads them
- * from there only. Those would outlive the mod that they came from, so each list of mods has a cache of its own, in
- * mods\.cache. It starts from the mod's own one if that brings one, and gets the mods' single files that belong in it.
+ * The game's own copies of 64 common files (update\USRDIR\hdcache) would outlive the mod that they came from. They are
+ * switched off (no_disk_cache in main.cpp), so a mod's hdcache is never read either.
  *
  * The folders are read once, before the game starts. A file added while the game runs counts from the next start on. */
 #define NOMINMAX
@@ -43,12 +42,10 @@ std::unordered_map<std::string, std::string> places;             /* key -> file 
 std::unordered_map<std::string, std::map<std::string, std::string>> folders;   /* key of a folder -> what the mods add: name -> path */
 std::string names = "none";
 std::unordered_map<uint64_t, Single> singles;                    /* what the game gets for a number */
-const char CACHE[] = "update/usrdir/hdcache", DLC[] = "update/usrdir/dlc/";
-const char INTERFACE[] = "disc/ps3_game/usrdir/qkl_interface.ast", VERSION[] = "disc/ps3_game/usrdir/data/ps3/__dataversion";
-const uint64_t COMMON = 0x5E565F6AAF17EB99ull;                   /* the package in INTERFACE that the game's cache is a copy of */
+const char DLC[] = "update/usrdir/dlc/";
 const char BOOT[] = "disc/ps3_game/usrdir/qkl_boot.ast";
 const uint64_t MENUS = 0xF0C44154BECCA876ull;                    /* the menus' common classes, in BOOT and others */
-std::string game_root[2], cache;
+std::string game_root[2];
 
 std::string key(const char* path)
 {
@@ -204,17 +201,6 @@ struct View {
 std::mutex views_lock;
 std::unordered_map<std::string, View*> views;
 
-/* The package COMMON in an archive. size 0: there is none. */
-Single common_in(const std::string& path)
-{
-    Single out = { path, 0, 0 };
-    HANDLE h = open_file(path);
-    Archive a;
-    if (a.read(h)) for (uint32_t i = 0; i < a.count; i++) if (a.number(i) == COMMON && !(a.entry(i)[0] & 1)) { out.size = a.stored_of(i); out.from = a.offset_of(i); }
-    if (h != INVALID_HANDLE_VALUE) CloseHandle(h);
-    return out;
-}
-
 /* The files of the game's archives that a mod's archive has in another version. Only those of `ask` are compared. */
 void changed_by(const Single& theirs, const Single& ours, const std::unordered_set<uint64_t>& ask, std::unordered_set<uint64_t>& out)
 {
@@ -258,8 +244,8 @@ void choose_singles(void)
             if (ask.empty()) break;
             if (p.second.compare(0, m.root.size() + 1, m.root + "\\")) continue;
             if (const uint64_t n = dlc_number(p.first)) { if (ask.count(n)) taken.insert(n); continue; }
-            if (ends(p.first, "/hdcache.ast")) changed_by({ p.second, 0, 0 }, common_in(game_file(INTERFACE)), ask, taken);
-            else if (ends(p.first, ".ast")) changed_by({ p.second, 0, 0 }, { game_file(p.first), 0, 0 }, ask, taken);
+            if (ends(p.first, "/hdcache.ast")) continue;           /* never read */
+            if (ends(p.first, ".ast")) changed_by({ p.second, 0, 0 }, { game_file(p.first), 0, 0 }, ask, taken);
             if (!ends(p.first, ".ast.edat")) continue;
             /* The update archive. The toolkit unpacks it when the game first opens it, with the key that the game has. */
             if (GetFileAttributesA((p.second + ".dec").c_str()) != INVALID_FILE_ATTRIBUTES) changed_by({ p.second + ".dec", 0, 0 }, { game_file(p.first) + ".dec", 0, 0 }, ask, taken);
@@ -281,7 +267,6 @@ void* file(const char* host)
     }
     const size_t dlc = k.find("/usrdir/dlc/");                   /* a single file, not an archive of the game */
     if (dlc != std::string::npos && k.find('/', dlc + 12) != std::string::npos) return NULL;
-    if (ends(k, "/hdcache.ast")) return NULL;                     /* it has the mods' files in it: fill_cache() */
     std::lock_guard<std::mutex> hold(views_lock);
     const auto known = views.find(k);
     if (known != views.end()) return known->second;
@@ -333,57 +318,10 @@ size_t read(void* file, uint64_t at, void* to, size_t size, size_t got)
 }
 uint64_t size(void* file) { return ((View*)file)->total; }
 
-/* ---- the game's cache --------------------------------------------------- */
-
-void delete_folder(const std::string& path)
-{
-    WIN32_FIND_DATAA f;
-    HANDLE h = FindFirstFileA((path + "\\*").c_str(), &f);
-    if (h == INVALID_HANDLE_VALUE) return;
-    do if (!(f.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) DeleteFileA((path + "\\" + f.cFileName).c_str()); while (FindNextFileA(h, &f));
-    FindClose(h);
-    RemoveDirectoryA(path.c_str());
-}
+/* ---- our menus ---------------------------------------------------------- */
 
 /* The file that the game gets for a key. */
 std::string active(const char* k) { const auto p = places.find(k); return p != places.end() ? p->second : game_file(k); }
-
-/* The cache of this list of mods. Without files of a mod for it: the mod's own one, or none, and then the game makes it.
- * Otherwise a copy with those files behind its end. The game's archive has to give the same package (choose_cache): with
- * a changed cache alone, the game made it again from the archive. */
-void fill_cache(const std::string& bring, const std::string& made, const std::string& use)
-{
-    const Single from = bring.empty() ? common_in(active(INTERFACE)) : Single{ bring + "\\hdcache.ast", 0, 0 };
-    HANDLE h = open_file(from.path);
-    Archive a;
-    std::vector<uint8_t> all;
-    size_t put = 0;
-    if ((from.size || !bring.empty()) && a.read(h, from.from, from.size) && a.size < 1u << 30) for (uint32_t i = 0; i < a.count; i++) {
-        const auto s = singles.find(a.number(i));
-        if (s == singles.end() || (a.off < 8 && (a.size + (put + 1) * 65536 + s->second.size) >> a.shift >> 8 * a.off) || (a.stored < 8 && s->second.size >> 8 * a.stored)) continue;
-        if (all.empty()) { all.resize((size_t)a.size); if (read_at(h, a.base, all.data(), all.size()) != all.size()) { put = 0; break; } }
-        const size_t step = std::max<size_t>(16, (size_t)1 << a.shift), at = (all.size() + step - 1) / step * step;
-        all.resize(at + (size_t)s->second.size);
-        HANDLE f = open_file(s->second.path);
-        const bool good = f != INVALID_HANDLE_VALUE && read_at(f, s->second.from, all.data() + at, (size_t)s->second.size) == s->second.size;
-        if (f != INVALID_HANDLE_VALUE) CloseHandle(f);
-        if (good) { a.put(i, at, s->second.size); put++; }
-    }
-    if (h != INVALID_HANDLE_VALUE) CloseHandle(h);
-    if (!put) {
-        if (!bring.empty()) for (const char* n : { "__dataversion", "hdcache.ast" }) CopyFileA((bring + "\\" + n).c_str(), (cache + "\\" + n).c_str(), TRUE);
-        return;
-    }
-    memcpy(all.data() + a.at, a.list.data(), a.list.size());
-    const std::string part = made + ".part";                     /* a start that is cut off here leaves no half file under the name */
-    FILE* f = fopen(part.c_str(), "wb");
-    bool good = f && fwrite(all.data(), 1, all.size(), f) == all.size();
-    if (f) good = !fclose(f) && good;
-    if (!good || !MoveFileExA(part.c_str(), made.c_str(), MOVEFILE_REPLACE_EXISTING)) { fprintf(stderr, "[mods] cannot write %s\n", made.c_str()); DeleteFileA(part.c_str()); return; }
-    CopyFileA(made.c_str(), use.c_str(), FALSE);
-    CopyFileA(active(VERSION).c_str(), (cache + "\\__dataversion").c_str(), FALSE);
-    fprintf(stderr, "[mods] the game's cache: %zu files come from mods\n", put);
-}
 
 /* Our entries in the menus (menus.cpp): the file with the menus' classes, a mod's or the game's, with our script in it. It is
  * made at every start, and takes the place of that file like a mod's. */
@@ -440,7 +378,7 @@ void add_menus(const std::string& top)
         memcpy(to + a.off_at(), &place, 4); memcpy(to + a.off_at() + 4, &size, 4); memcpy(to + a.off_at() + 8, &saved, 4);
     }
     all.swap(out);
-    uint64_t sum = 0xCBF29CE484222325ull;                        /* in the name, so that each version has a cache of its own */
+    uint64_t sum = 0xCBF29CE484222325ull;                        /* in the name, so that a program with other menus does not use it */
     for (const uint8_t b : all) { sum ^= b; sum *= 0x100000001B3ull; }
     CreateDirectoryA(top.c_str(), NULL); CreateDirectoryA((top + "\\.cache").c_str(), NULL);
     char name[32]; snprintf(name, sizeof name, "menus-%016llx.ast", (unsigned long long)sum);
@@ -456,57 +394,9 @@ void add_menus(const std::string& top)
     fprintf(stderr, "[menus] our entries are in the main menu\n");
 }
 
-/* One folder in mods\.cache for these mods in this order with these files. The others there are old ones of ours. */
-void choose_cache(const std::string& top)
-{
-    uint64_t h = 0xCBF29CE484222325ull;
-    auto mix = [&](const void* p, size_t n) { for (size_t i = 0; i < n; i++) { h ^= ((const uint8_t*)p)[i]; h *= 0x100000001B3ull; } };
-    auto mix_file = [&](const std::string& path) {
-        WIN32_FILE_ATTRIBUTE_DATA d;
-        if (!GetFileAttributesExA(path.c_str(), GetFileExInfoStandard, &d) || (d.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) return;
-        mix(&d.nFileSizeLow, 4); mix(&d.ftLastWriteTime, 8);
-    };
-    std::string bring;
-    for (const Mod& m : mods) {
-        mix(m.id.c_str(), m.id.size() + 1);
-        bool archives = false, own = false;
-        std::map<std::string, std::string> in_order(places.begin(), places.end());
-        for (const auto& p : in_order) {
-            if (p.second.compare(0, m.root.size() + 1, m.root + "\\")) continue;
-            if (ends(p.first, ".ast") || ends(p.first, ".ast.edat")) archives = true;
-            if (p.first == std::string(CACHE) + "/hdcache.ast") own = true;
-            mix(p.first.c_str(), p.first.size()); mix_file(p.second);
-        }
-        for (const auto& a : m.assets) { mix(&a.first, 8); mix_file(a.second.path); }
-        if (own) bring = m.root + "\\update\\USRDIR\\hdcache"; else if (archives) bring.clear();
-    }
-    for (const auto& one : std::map<uint64_t, Single>(singles.begin(), singles.end())) { mix(&one.first, 8); mix(one.second.path.c_str(), one.second.path.size()); }
-    char name[20]; snprintf(name, sizeof name, "%016llx", (unsigned long long)h);
-    const std::string all = top + "\\.cache";
-    CreateDirectoryA(top.c_str(), NULL); CreateDirectoryA(all.c_str(), NULL);
-    WIN32_FIND_DATAA f;
-    HANDLE l = FindFirstFileA((all + "\\*").c_str(), &f);
-    if (l != INVALID_HANDLE_VALUE) {
-        do if ((f.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) && strlen(f.cFileName) == 16 && strcmp(f.cFileName, name)) delete_folder(all + "\\" + f.cFileName); while (FindNextFileA(l, &f));
-        FindClose(l);
-    }
-    cache = all + "\\" + name;
-    if (!CreateDirectoryA(cache.c_str(), NULL) && GetLastError() != ERROR_ALREADY_EXISTS) { cache.clear(); return; }
-    const std::string made = cache + "\\common.ast", use = cache + "\\hdcache.ast";
-    if (GetFileAttributesA(use.c_str()) == INVALID_FILE_ATTRIBUTES) fill_cache(bring, made, use);
-    /* At every start: the game compares its cache with the archive, and makes it again if the two differ. */
-    WIN32_FILE_ATTRIBUTE_DATA d;
-    if (GetFileAttributesExA(made.c_str(), GetFileExInfoStandard, &d)) singles[COMMON] = Single{ made, d.nFileSizeLow, 0 };
-}
-
 void over(char* host, size_t cap)
 {
     const std::string at = place(host);
-    if (!cache.empty() && !at.compare(0, sizeof CACHE - 1, CACHE) && (at.size() == sizeof CACHE - 1 || at[sizeof CACHE - 1] == '/')) {
-        const std::string c = cache + at.substr(sizeof CACHE - 1);
-        if (c.size() < cap) memcpy(host, c.c_str(), c.size() + 1);
-        return;
-    }
     if (!singles.empty()) {
         const uint64_t n = dlc_number(at);
         const auto one = n ? singles.find(n) : singles.end();
@@ -580,7 +470,6 @@ void ncaa_mods_start(const char* disc, const char* update)
     choose_singles();
     if (ncaa_menus) add_menus(top);
     if (mods.empty() && singles.empty()) return;
-    choose_cache(top);
     ps3_vfs_over = &layer;
 }
 
@@ -603,26 +492,43 @@ static std::string quoted(const std::string& j, size_t& i)
     return t;
 }
 
-/* "name" in a mod.json, or nothing. Names inside its lists and groups do not count. */
-static std::string mod_name(const std::string& path)
+/* The texts at the top level of a mod.json: name, version, author, description. A name further in belongs to something else.
+ * changes: what its list "texts" says, one map of at, from and to for each entry. */
+static std::map<std::string, std::string> mod_texts(const std::string& path, std::vector<std::map<std::string, std::string>>* changes = nullptr)
 {
     std::string j;
     if (FILE* f = fopen(path.c_str(), "rb")) { char b[4096]; for (size_t n; j.size() < 1 << 20 && (n = fread(b, 1, sizeof b, f)) > 0; ) j.append(b, n); fclose(f); }
+    std::map<std::string, std::string> all;
     int deep = 0; bool key = false;
     for (size_t i = 0; i < j.size(); ) {
         const char c = j[i];
         if (c == '"') {
             const std::string k = quoted(j, i);
-            if (deep != 1 || !key || k != "name") { key = false; continue; }
+            if (deep != 1 || !key) { key = false; continue; }
+            key = false;
             i = j.find_first_not_of(" \t\r\n:", i);
-            return i < j.size() && j[i] == '"' ? quoted(j, i) : std::string();
+            if (i >= j.size()) break;
+            if (j[i] == '"') all.emplace(k, quoted(j, i));
+            else if (j[i] == '[' && k == "texts" && changes) {
+                while (++i < j.size() && j[i] != ']') {
+                    if (j[i] == '{') changes->emplace_back();
+                    if (j[i] != '"' || changes->empty()) continue;
+                    const std::string what = quoted(j, i);
+                    i = j.find('"', i);
+                    if (i >= j.size()) return all;
+                    changes->back()[what] = quoted(j, i);
+                    i--;
+                }
+                i++;
+            }
+            continue;
         }
         if (c == '{' || c == '[') { deep++; key = true; }
         else if (c == '}' || c == ']') deep--;
         else if (c == ',') key = true;
         i++;
     }
-    return std::string();
+    return all;
 }
 
 /* As the launcher lists them (launcher/src/mods.rs): a folder that someone put there by hand comes last, switched off. */
@@ -636,8 +542,9 @@ std::vector<ncaa_mod_entry> ncaa_mods_list(void)
         for (const ncaa_mod_entry& m : all) if (m.id == id) return;
         if (id.empty() || id.find_first_of("/\\:") != std::string::npos || id == "..") return;
         if (GetFileAttributesA((top + "\\" + id + "\\mod.json").c_str()) == INVALID_FILE_ATTRIBUTES) return;
-        const std::string name = mod_name(top + "\\" + id + "\\mod.json");
-        all.push_back({ id, name.empty() ? id : name, on_ && !name.empty(), !name.empty() });
+        auto say = mod_texts(top + "\\" + id + "\\mod.json");
+        const std::string name = say["name"];
+        all.push_back({ id, name.empty() ? id : name, on_ && !name.empty(), !name.empty(), say["version"], say["author"], say["description"] });
     };
     if (FILE* f = fopen((top + "\\mods.txt").c_str(), "rb")) {
         char line[256];
@@ -674,6 +581,31 @@ bool ncaa_mods_changed(const std::vector<ncaa_mod_entry>& all)
     for (const ncaa_mod_entry& m : all) if (m.on) now.push_back(m.id);
     for (const Mod& m : mods) then.push_back(m.id);
     return now != then;
+}
+
+/* Words in the game's own program. A text is changed only where EA's words stand, whole, and the new ones have to fit in their
+ * place. A later mod may change the same text again. */
+void ncaa_mods_words(uint8_t* memory, uint32_t size)
+{
+    std::map<uint32_t, std::string> was;
+    for (const Mod& m : mods) {
+        std::vector<std::map<std::string, std::string>> changes;
+        mod_texts(m.root + "\\mod.json", &changes);
+        size_t n = 0;
+        for (auto& c : changes) {
+            const uint32_t at = (uint32_t)strtoul(c["at"].c_str(), NULL, 16);
+            const std::string &from = c["from"], &to = c["to"];
+            if (!at || from.empty() || to.size() > from.size() || at >= size || from.size() >= size - at) continue;
+            char* const p = (char*)memory + at;
+            const auto old = was.find(at);
+            if (old != was.end() ? old->second != from : p[-1] || memcmp(p, from.c_str(), from.size() + 1) != 0) continue;
+            was[at] = from;
+            memset(p, 0, from.size());
+            memcpy(p, to.data(), to.size());
+            n++;
+        }
+        if (!changes.empty()) fprintf(stderr, "[mods] %s: %zu of %zu texts of the program changed\n", m.id.c_str(), n, changes.size());
+    }
 }
 
 const char* ncaa_mods_names(void) { return names.c_str(); }

@@ -1,5 +1,6 @@
 // Our own entries in the game's menus. Translated by tools/menu_script.py, added by game/menus.cpp. How it works: docs/menus.md.
 // Everything here runs after the classes of the menu file are there. Names of ours are in _global.recomp, or start with __recomp.
+// The game's player does not tell capitals from small letters in a name: recomp.popup = ... also replaces recomp.Popup.
 
 _global.recomp = {};
 
@@ -8,10 +9,10 @@ recomp.Ask = function (what, a, b) { return ncaa.Global.Game.GetMiscAdapter().Ga
 
 recomp.Popup = function (name, title, text)
 {
-    recomp.popup = new ncaa.logic.struct.PopupInfo(ncaa.Global.Game.GetPopupManager(), name);
-    recomp.popup.SetTitle(title);
-    recomp.popup.SetMessage(text);
-    return recomp.popup;
+    var popup = new ncaa.logic.struct.PopupInfo(ncaa.Global.Game.GetPopupManager(), name);
+    popup.SetTitle(title);
+    popup.SetMessage(text);
+    return popup;
 };
 
 recomp.OnPress = function (action) { return cafe.utility.Delegate.Create(recomp, action); };
@@ -27,77 +28,214 @@ recomp.AskExit = function (event)
 };
 recomp.Exit = function () { recomp.Ask("exit", "", ""); };
 
-// ---- Mods: a row for each mod. The program keeps the list (menus.cpp) and gives the text of a row.
+// ---- Mods: EA's recruiting board, with our mods as its rows. The program keeps the list (menus.cpp) and answers for a row.
+// The board's picture (HubArt) asks for its script when it starts. For a board that we open it gets ours, MakeBoard. A dynasty's
+// board is left alone.
 
-// EA's popup does not tell which row has the focus, so it is noted here.
-recomp.list = ion.screen.linelook07.popup.Generic.prototype;
-recomp.list.__recompFocus = recomp.list._OnFocusChange;
-recomp.list._OnFocusChange = function (event)
-{
-    this.mPopupInfo.__recompRow = event.Data.NewFocusableIndex;
-    this.__recompFocus(event);
-};
+recomp.Mod = function (i, what) { return recomp.Ask("mod", "" + i, what); };
 
 recomp.ShowMods = function (event)
 {
-    recomp.Ask("mods", "", "");
-    var i = 0;
-    var row = recomp.Ask("mod", "0", "");
-    if (row == "") {
+    if (recomp.Ask("mods", "", "") == "0") {
         var none = recomp.Popup("RecompMods", "Mods", "There are no mods yet. Install one with the launcher: a mod is a file that ends in .cfbrmod.");
         none.AddButton("OK");
         none.Open();
         return;
     }
-    var popup = recomp.Popup("RecompMods", "Mods", "When two mods change the same thing, the one higher up wins.");
-    popup.SetCloseOnButtonPress(false);
-    while (row != "") {
-        popup.AddButton(row, recomp.OnPress(recomp.SwitchMod));
-        i++;
-        row = recomp.Ask("mod", "" + i, "");
+    var base = ncaa.art.dynamo.screen.BaseScreen.prototype;
+    if (!base.__recompInit) {
+        base.__recompInit = base.BaseInit;
+        base.BaseInit = function (framework, info)
+        {
+            var given = info.GetInitParams();
+            if (given.Recomp == "board") this.MakeLogicModifier = recomp.MakeBoard;
+            this.__recompInit(framework, info);
+            if (given.Recomp == "about" || given.ExtraInfo.Recomp == "about") {
+                var text = this.mParams.VisualModifiers[0];
+                text.__recompInit = text.Init;
+                text.Init = recomp.AboutInit;
+            }
+        };
     }
-    popup.__recompRow = 0;
-    popup.AddInputEvent(cafe.enum.Input.CODE_L1, recomp.OnPress(recomp.ModUp));
-    popup.AddInputEvent(cafe.enum.Input.CODE_R1, recomp.OnPress(recomp.ModDown));
-    popup.AddHint({InputCodes: cafe.enum.Input.CODE_L1, Label: "Move Up"});
-    popup.AddHint({InputCodes: cafe.enum.Input.CODE_R1, Label: "Move Down"});
-    popup.SetInitCallback(recomp.OnPress(recomp.ModsOpen));
-    popup.SetCancelCallback(recomp.OnPress(recomp.ModsDone));
-    popup.Open();
+    ncaa.Global.Game.GetMetaScreenManager().GoToScreenByEnum(ncaa.common.enum.adapterenums.FrontEnd.FrontEndScreen_FRONTENDSCREEN_RECRUITINGBOARD,
+        {Recomp: "board"}, ncaa.logic.enum.HistoryPolicy.ADD);
 };
-recomp.ModsOpen = function (screen) { recomp.screen = screen; };
 
-recomp.ShowRow = function (i) { recomp.screen.GetObject(i).SetLabel(recomp.Ask("mod", "" + i, "")); };
-recomp.SwitchMod = function (label, i)
+recomp.MakeBoard = function (screenEnum)
 {
-    recomp.Ask("mod-switch", "" + i, "");
-    recomp.ShowRow(i);
+    var logic = new ncaa.logic.screen.BaseLogicModifier();
+    logic.InitAsync = recomp.BoardInit;
+    logic.HandleInput = recomp.BoardInput;
+    logic.OnSetupPrimaryItem = recomp.BoardRow;
+    logic.OnSetupDataPrimaryItem = recomp.BoardNothing;
+    logic.OnCleanupPrimaryItem = recomp.BoardNothing;
+    logic.GetScreenName = recomp.BoardName;
+    logic.RowChanged = recomp.BoardRowChanged;
+    return logic;
 };
-recomp.ModUp = function () { recomp.MoveMod("up", -1); };
-recomp.ModDown = function () { recomp.MoveMod("down", 1); };
-recomp.MoveMod = function (way, step)
+recomp.BoardNothing = function () { };
+// The panel on the right: EA's large text, made smaller, as it holds more words here.
+recomp.AboutInit = function (given)
 {
-    var i = recomp.popup.__recompRow;
+    this.__recompInit(given);
+    this.txtDesc.SetExtraInfo({fontSize: 30, forceCaps: false, fontColor: ncaa.art.dynamo.style.Color.WHITE, hAlign: ncaa.art.dynamo.style.Font.HALIGN_CENTER,
+        fontFace: ncaa.art.dynamo.style.Font.BLACK, resize: widget.part.Text.Resize.MULTILINE});
+    recomp.about = this;
+    recomp.BoardAbout(recomp.board.rows.GetCurrentIndex());
+};
+recomp.BoardName = function () { return "Mods"; };
+
+// A list for one of the board's three parts. kind: the number by which the picture knows how a row of that part looks.
+recomp.BoardList = function (art, kind)
+{
+    var list = new ncaa.logic.provider.DataProvider();
+    list.Init();
+    list.SetTemplateItem(art.HandleArtEvent(ncaa.common.enum.ArtEvent.TEMPLATE_ITEM, kind));
+    return list;
+};
+recomp.BoardItem = function (text, key, more)
+{
+    var item = new widget.struct.WidgetData();
+    item.display = text;
+    item.key = key;
+    if (more) item.ExtraInfo = more;
+    return item;
+};
+
+recomp.BoardInit = function (finished, given)
+{
+    var art = this.GetNcaaArt();
+    recomp.board = this;
+    this.moving = false;
+    this.asked = false;
+    this.rows = art.GetSecondaryDataDisplay();
+    this.mods = recomp.BoardList(art, 1);
+    var i = 0;
+    var name = recomp.Mod(0, "name");
+    while (name != "") {
+        this.mods.AddItem(recomp.BoardItem(name, i));
+        i++;
+        name = recomp.Mod(i, "name");
+    }
+    this.count = i;
+    this.kinds = recomp.BoardList(art, 0);
+    this.kinds.AddItem(recomp.BoardItem("All Mods (" + i + ")", 0));
+    this.cards = recomp.BoardList(art, 2);
+    this.cards.AddItem(recomp.BoardItem("About", ncaa.common.enum.adapterenums.FrontEnd.FrontEndScreen_FRONTENDPANEL_NODATA,
+        {Recomp: "about", Message: recomp.Mod(0, "about")}));
+    art.HandleArtEvent(ncaa.common.enum.ArtEvent.UPDATE_TITLE, "Mods Turned On");
+    art.HandleArtEvent(ncaa.common.enum.ArtEvent.UPDATE_TEAM, ncaa.Global.Game.GetDynastyAdapter().Global_GetActiveTeamID());
+    recomp.BoardCount();
+    this.rows.AddOnChangeCallback(cafe.utility.Delegate.Create(this, this.RowChanged));
+    art.GetPrimaryDataDisplay().SetDataProvider(this.kinds);
+    this.rows.SetDataProvider(this.mods);
+    art.GetTertiaryDataDisplay().SetDataProvider(this.cards);
+    this.focus = new cafe.focus.FocusManager();
+    this.focus.AddFocusable(this.rows);
+    this.focus.FocusFirst();
+    recomp.BoardHints();
+};
+recomp.BoardCount = function () { recomp.board.GetNcaaArt().HandleArtEvent(ncaa.common.enum.ArtEvent.UPDATE_DESC, recomp.Ask("mods-on", "", ""), true); };
+
+recomp.BoardHints = function ()
+{
+    var codes = ncaa.common.enum.Input;
+    if (recomp.board.moving) recomp.board.SetHints([new ion.struct.HintData("Finish Re-Order", codes.CODE_PRIMARY_ACTION)]);
+    else recomp.board.SetHints([new ion.struct.HintData("On / Off", codes.CODE_PRIMARY_ACTION), new ion.struct.HintData("Re-Order", codes.CODE_SENARY_ACTION),
+        new ion.struct.HintData("Back", codes.CODE_BACK_SCREEN)]);
+};
+
+// The texts of a row. row: EA's clip for a recruit. Its icon is the box with or without a check mark.
+recomp.BoardRow = function (row, data, i)
+{
+    var on = recomp.Mod(i, "on") == "1";
+    row.txt1.SetLabel("" + (i + 1));
+    row.txt2.SetLabel(on ? "On" : "Off");
+    row.txt3.SetLabel(recomp.Mod(i, "version"));
+    var more = row.mcIcon.GetExtraInfo();
+    more.LogoLibrary = ncaa.common.enum.SwappableLibraries.icons;
+    row.mcIcon.SetExtraInfo(more);
+    row.mcIcon.SetValue(on ? ncaa.common.enum.IconEnums.GLOBAL_CHECKBOX_ON : ncaa.common.enum.IconEnums.GLOBAL_CHECKBOX_OFF);
+    row.mIconVisible = true;
+    row.txtValue._visible = false;
+    row.txtBonus._visible = false;
+    row.mcFocus.mcArrowLeft._visible = false;
+    row.mcFocus.mcArrowRight._visible = false;
+};
+recomp.BoardShow = function (i)
+{
+    var item = recomp.board.rows.GetItem(i);
+    if (item.GetVisible()) recomp.BoardRow(item.Movie, undefined, i);
+};
+recomp.BoardRowChanged = function (event) { recomp.BoardAbout(event.Data.Index); };
+recomp.BoardAbout = function (i) { if (recomp.about) recomp.about.txtDesc.SetLabel(recomp.Mod(i, "about")); };
+
+recomp.BoardInput = function (input)
+{
+    var key = input.KeyCode;
+    var codes = ncaa.common.enum.Input;
+    var i = this.rows.GetCurrentIndex();
+    if (this.moving) {
+        if (key == cafe.enum.Input.CODE_UP || key == cafe.enum.Input.CODE_LAS_UP) recomp.BoardMove(i, "up", -1);
+        else if (key == cafe.enum.Input.CODE_DOWN || key == cafe.enum.Input.CODE_LAS_DOWN) recomp.BoardMove(i, "down", 1);
+        else if (key == codes.CODE_PRIMARY_ACTION || key == codes.CODE_BACK_SCREEN || key == codes.CODE_SENARY_ACTION) recomp.BoardDrag(i, false);
+        return true;
+    }
+    if (key == codes.CODE_PRIMARY_ACTION) {
+        recomp.Ask("mod-switch", "" + i, "");
+        recomp.BoardShow(i);
+        recomp.BoardCount();
+        return true;
+    }
+    if (key == codes.CODE_SENARY_ACTION) {
+        if (this.count > 1) recomp.BoardDrag(i, true);
+        return true;
+    }
+    if (key == codes.CODE_BACK_SCREEN) {
+        recomp.BoardDone();
+        return true;
+    }
+    return this.focus.HandleInput(input);
+};
+recomp.BoardDrag = function (i, on)
+{
+    recomp.board.moving = on;
+    widget.utility.VirtualItemAdapter.SetPropertyValue(recomp.board.rows.GetCurrentItem(), "isDragging", on);
+    recomp.board.GetNcaaArt().HandleArtEvent("Dragging", on);
+    recomp.BoardShow(i);
+    recomp.BoardHints();
+};
+recomp.BoardMove = function (i, way, step)
+{
     if (recomp.Ask("mod-move", "" + i, way) != "moved") return;
-    recomp.ShowRow(i);
-    recomp.ShowRow(i + step);
-    recomp.screen.mcList.FocusIndex(i + step);
+    recomp.board.mods.SwapItems(i, i + step);
+    recomp.BoardShow(i);
+    recomp.BoardShow(i + step);
 };
 
-recomp.ModsDone = function (input)
+recomp.BoardDone = function ()
 {
     var answer = recomp.Ask("mods-done", "", "");
-    if (answer == "") return;
+    if (answer == "" || recomp.board.asked) {       // asked, and Back came here again: the question did not show, as with a broken menu mod
+        recomp.BoardLeave();
+        return;
+    }
     var popup;
     if (answer == "restart") {
         popup = recomp.Popup("RecompRestart", "Mods", "The game starts again to load your changes. It takes about half a minute.");
         popup.AddButton("Restart Now", recomp.OnPress(recomp.Restart));
-        popup.AddButton("Later");
+        popup.AddButton("Later", recomp.OnPress(recomp.BoardLeave));
     } else {
         popup = recomp.Popup("RecompRestart", "Mods", "Your changes could not be saved: the file mods.txt in the folder mods cannot be written.");
-        popup.AddButton("OK");
+        popup.AddButton("OK", recomp.OnPress(recomp.BoardLeave));
     }
+    recomp.board.asked = true;
     popup.Open();
+};
+recomp.BoardLeave = function ()
+{
+    recomp.about = undefined;
+    recomp.board.GoBackNumberOfScreens(1);
 };
 recomp.Restart = function () { recomp.Ask("restart", "", ""); };
 

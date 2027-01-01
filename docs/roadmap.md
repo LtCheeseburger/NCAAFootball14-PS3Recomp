@@ -925,8 +925,8 @@ Size M; step 6; needs [MENU-2](#menu-2), [MENU-5](#menu-5); started; before: PC7
 
 The clearest sign that this is a PC game.
 
-**Today:** The main menu has an Exit Game tile that asks and then closes the game properly, seen with CFBR V21 ([menus.md](menus.md)).
-Not tried on the original game.
+**Today:** The main menu has an Exit Game tile that asks and then closes the game properly, seen on the original game and with CFBR V21
+([menus.md](menus.md)).
 
 - Quit to Desktop in the pause menu, with a warning
 

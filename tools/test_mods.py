@@ -15,6 +15,10 @@ int main(int n, char** a)            /* disc update, then "path", "list:folder",
     ncaa_mods_start(a[1], a[2]);
     printf("%s\n", ncaa_mods_names());
     for (int i = 3; i < n; i++) {
+        if (!strcmp(a[i], "words")) {          /* the program's texts, each at 16 bytes */
+            char b[64] = { 0 }; strcpy(b + 16, "BCS Bowl"); strcpy(b + 32, "Media"); strcpy(b + 48, "BCS Rankings");
+            ncaa_mods_words((unsigned char*)b, sizeof b); printf("%s|%s|%s\n", b + 16, b + 32, b + 48); continue;
+        }
         if (!strcmp(a[i], "mods") || !strncmp(a[i], "flip:", 5)) {
             auto all = ncaa_mods_list();
             for (auto& m : all) { if (m.id == a[i] + 5 && a[i][4] == ':') m.on = !m.on; printf("%s=%s=%d%d|", m.id.c_str(), m.name.c_str(), m.on, m.good); }
@@ -134,38 +138,15 @@ def main():
         for listed, jersey in (('on mid\non low\n', '/' + ours), ('on low\non mid\n', '/mods/mid/' + dlc + 'UGA_JERSEY_2016_big.ast.edat')):
             got, _ = run(listed, *(os.path.join(t, a) for a in at)); assert got[1:] == [jersey, '/mods/mid/' + dlc + 'UGA_HELMET_2016_big.AST'], got
         os.remove(os.path.join(t, *ours.split('/')))
-        # The update archive of a mod that was just installed is not unpacked yet: that is said, and the cache of that start is not kept.
-        dec = os.path.join(mods, 'mid', 'update', 'USRDIR', 'DLC', 'qkl_patch.ast.edat.dec'); c = update + '/USRDIR/hdcache/hdcache.ast'
-        write('mods/low/assets/deep.ast', b'low d'); known, err = run('on low\non mid\n', c); assert 'not unpacked' not in err, err
-        os.rename(dec, dec + '.off'); fresh, err = run('on low\non mid\n', c); os.rename(dec + '.off', dec); assert 'not unpacked yet' in err and fresh[1] != known[1], (err, fresh, known)
+        # The update archive of a mod that was just installed is not unpacked yet: that is said.
+        dec = os.path.join(mods, 'mid', 'update', 'USRDIR', 'DLC', 'qkl_patch.ast.edat.dec')
+        write('mods/low/assets/deep.ast', b'low d'); _, err = run('on low\non mid\n'); assert 'not unpacked' not in err, err
+        os.rename(dec, dec + '.off'); _, err = run('on low\non mid\n'); os.rename(dec + '.off', dec); assert 'not unpacked yet' in err, err
         # No single files: the archive is read as it is.
         got, _ = run('on mid\n', ask[0]); assert bytes.fromhex(got[1]) == open(os.path.join(mods, 'mid', *usr.split('/'), 'qkl_boot.ast'), 'rb').read()
-        # Each list of mods has a cache of its own, and it starts from the one that the mod with the archives brings.
-        mine = {D: b'only in the cache', N: game[N]}; write('mods/mid/update/USRDIR/hdcache/hdcache.ast', archive(mine).replace(b'\x11\x00', b'\x10\x00')); own = open(os.path.join(t, 'mods/mid/update/USRDIR/hdcache/hdcache.ast'), 'rb').read(); c = update + '/USRDIR/hdcache/hdcache.ast'
-        def cached(listed):
-            got, _ = run(listed, c); at = os.path.join(t, *got[1].strip('/').split('/')); assert got[1].startswith('/mods/.cache/'), got
-            assert len([n for n in os.listdir(os.path.join(mods, '.cache'))]) == 1; return got[1], open(at, 'rb').read() if os.path.exists(at) else None
-        one, two = cached('on mid\n'), cached('on low\n'); assert one[1] == own and two[1] is None and one[0] != two[0], (one, two)
-        assert cached('on high\non mid\n')[1] == own and cached('on mid\n') == one
-        # A single file that belongs in that cache goes in there. The rest of it stays as the other mod brought it.
-        write('mods/mid/update/USRDIR/hdcache/__dataversion', b'mid'); write('disc/PS3_GAME/USRDIR/data/ps3/__dataversion', b'disc')
-        at, new = cached('on mid\non low\n'); new = files_in(new); assert new[D] == b'low d' and zlib.decompress(new[N]) == game[N] and len(new) == 2, new
-        assert open(os.path.join(t, *at.strip('/').split('/')[:-1], '__dataversion'), 'rb').read() == b'disc'
-        # The other way round the cache is the mod's own one: D is not the game's there.
-        assert cached('on low\non mid\n')[1] == own
-        # Without a mod's cache it is the package in the game's archive, and the game sees the same changes in both places.
-        common = 0x5E565F6AAF17EB99; package = archive({D: b'deep', N: b'other'}, 4, packed=False); i = disc + '/PS3_GAME/USRDIR/qkl_interface.ast'
-        write('disc/PS3_GAME/USRDIR/qkl_interface.ast', archive({common: package, N: b'n'}, 4, packed=False))
-        new = files_in(cached('on low\n')[1]); assert new[D] == b'low d' and new[N].rstrip(b'\0') == b'other' and len(new) == 2, new
-        run('on high\n')                                                     # throws that cache away: the next start is a first one again
-        for start in ('first', 'second'):
-            got, err = run('on low\n', 'read:' + i); got = files_in(bytes.fromhex(got[1])); assert files_in(got[common]) == new and got[N].rstrip(b'\0') == b'n', (start, got)
-            assert ("the game's cache: 1 files" in err) == (start == 'first'), (start, err)
-        two = cached('on low\n')
-        write('mods/high/assets/deep.ast', b'high d'); got, _ = run('on mid\non high\n', *ask); got = files_in(bytes.fromhex(got[1]))
-        assert got[D] == b'high d' and got[N] == game[N] and got[B] == b'mid b', got
-        write('mods/low/assets/JERSEY_A.ast', b'another'); assert cached('on low\n')[0] != two[0]
-        got, _ = run('off low\n', c); assert got[1].startswith('/hdd/'), got
+        # A mod's own copy of the game's cache says nothing: the game does not read one.
+        write('mods/mid/update/USRDIR/hdcache/hdcache.ast', archive({D: b'only in the cache', N: b'n'})); put('mods/low/assets/JERSEY_OTHER.ast', 'low n')
+        got, err = run('on low\non mid\n', *ask); got = files_in(bytes.fromhex(got[1])); assert got[N] == b'low n' and got[B] == b'mid b' and not os.path.exists(os.path.join(mods, '.cache')), (got, err)
         # The list of the Mods screen: the order of mods.txt, then folders put there by hand; its names, and what it saves.
         for m in os.listdir(mods):
             if os.path.isfile(os.path.join(mods, m, 'mod.json')): os.remove(os.path.join(mods, m, 'mod.json'))
@@ -176,6 +157,12 @@ def main():
         got, text = listed('on zed\r\noff gone\non bad\n', 'mods'); assert got == [zed % 1 + 'bad=bad=00|abc=Abc=01|changed'], got     # bad was running: it has no name, so the list switches it off
         got, text = listed('on zed\n', 'flip:abc'); assert got == [zed % 1 + 'abc=Abc=11|bad=bad=00|changed'] and text == 'on zed\non abc\noff bad\n', (got, text)
         got, text = listed('on zed\non abc\n', 'flip:zed', 'flip:zed'); assert [g.split('|')[-1] for g in got] == ['changed', 'same'] and text == 'on zed\non abc\noff bad\n', (got, text)
+        # Words in the game's program: only EA's own, whole, and only where the new ones fit. The later mod wins.
+        put('mods/zed/mod.json', '{"texts": [{"at": "0x10", "from": "BCS Bowl", "to": "NY6 Bowl"}, {"at":"0x20","from":"Media","to":"AP"}, {"at": "0x30", "from": "BCS", "to": "CFP"}, '
+                                 '{"at": "0x3000", "from": "a", "to": "b"}, {"at": "0x31", "from": "CS Rankings", "to": "x"}], "name": "Zed"}')
+        put('mods/abc/mod.json', '{"name": "Abc", "texts": [{"at": "0x10", "from": "BCS Bowl", "to": "Bowl"}, {"at": "0x20", "from": "Media", "to": "Papers"}, {"at": "0x30", "from": "BCS Rankings", "to": "CFP Rankings"}]}')
+        for text, want in (('off zed\n', 'BCS Bowl|Media|BCS Rankings'), ('on zed\n', 'NY6 Bowl|AP|BCS Rankings'), ('on zed\non abc\n', 'Bowl|AP|CFP Rankings'), ('on abc\non zed\n', 'NY6 Bowl|AP|CFP Rankings')):
+            got, err = run(text, 'words', 'mods'); assert got[1] == want and ('zed' not in text[3:] or 'off' in text or 'zed=Zed=' in got[2]), (text, got, err)
     print('mods: ok')
 
 

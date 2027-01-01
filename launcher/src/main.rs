@@ -458,17 +458,17 @@ impl Launcher {
             if cancel { self.package = None; }
             return;
         }
-        note(ui, "The game takes a file from the last mod in the list that has it. Your own game files stay as they are.");
+        note(ui, "When two mods change the same thing, the one higher up wins. Your own game files stay as they are.");
         if busy { ui.label(RichText::new("Close the game to change mods.").color(GOLD)); }
         let (mut change, mut swap, mut remove) = (false, None, None);
         let n = self.mods.len();
         egui::ScrollArea::vertical().max_height((ui.available_height() - 150.).max(80.)).auto_shrink([false, true]).show(ui, |ui| {
             if n == 0 { ui.label("There are none yet. A mod is one file that ends in .cfbrmod."); }
-            for (i, m) in self.mods.iter_mut().enumerate() {
+            for (i, m) in self.mods.iter_mut().enumerate().rev() {       /* as in the game: the one that wins, the last in the file, is on top */
                 ui.add_enabled_ui(!busy, |ui| ui.horizontal(|ui| {
                     change |= ui.add_enabled(m.problem.is_none(), egui::Checkbox::new(&mut m.on, "")).changed();
-                    if ui.add_enabled(i > 0, egui::Button::new("Up")).clicked() { swap = Some(i - 1); }
-                    if ui.add_enabled(i + 1 < n, egui::Button::new("Down")).clicked() { swap = Some(i); }
+                    if ui.add_enabled(i + 1 < n, egui::Button::new("Up")).clicked() { swap = Some(i); }
+                    if ui.add_enabled(i > 0, egui::Button::new("Down")).clicked() { swap = Some(i - 1); }
                     let sure = self.removing.as_deref() == Some(m.about.id.as_str());
                     let b = egui::Button::new(if sure { RichText::new("Delete it?").color(RED) } else { RichText::new("Remove") });
                     if ui.add(b).clicked() { if sure { remove = Some(m.about.clone()); } else { self.removing = Some(m.about.id.clone()); } }

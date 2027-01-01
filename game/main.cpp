@@ -445,21 +445,20 @@ static DWORD WINAPI frame_clock(LPVOID)
     return 0;
 }
 
-/* The ranking labels say CFP, the playoff that took the place of the BCS in 2014: the program's own texts, where EA's file has
- * them. A program that says something else there is left alone. NCAA_CFP_LABELS=0: as EA wrote them. */
-static void playoff_labels(void)
+/* On the PS3 the game copies 64 common files from the slow disc to the hard disk (USRDIR/hdcache) and reads them from there. Here both
+ * are the same disk, and a mod would have to change the copies too. The game has a switch of its own: one routine (0x00406AC8) does nothing
+ * when this byte of the cache's object is set. The object is there seconds before that call, while the first videos play.
+ * NCAA_HDCACHE=1: the cache as on the PS3. */
+static DWORD WINAPI no_disk_cache(void*)
 {
-    static const struct { uint32_t at; const char *from, *to; } text[] = {
-        { 0x01760F44, "BCS Rankings", "CFP Rankings" }, { 0x01706724, "BCS", "CFP" }, { 0x017245F0, "BCS:", "CFP:" },
-    };
-    const char* off = getenv("NCAA_CFP_LABELS");
-    if (off && *off == '0') return;
-    int n = 0;
-    for (const auto& t : text) {
-        char* p = (char*)vm_base + t.at;
-        if (!strcmp(p, t.from)) { memcpy(p, t.to, strlen(t.to)); n++; }
+    for (;; Sleep(1)) {
+        uint32_t at;
+        memcpy(&at, vm_base + 0x01C851F4, 4);
+        if (!(at = _byteswap_ulong(at))) continue;
+        vm_base[at + 0x13E] = 1;
+        fprintf(stderr, "[boot] the game reads its common files from the archives, without a copy in hdcache\n");
+        return 0;
     }
-    printf("[boot] %d ranking labels say CFP\n", n);
 }
 
 /* ---------------------------------------------------------------------------
@@ -653,7 +652,9 @@ int main(int argc, char** argv)
         return 1;
     }
 
-    playoff_labels();
+    ncaa_mods_words(vm_base, 0x10000000);      /* before the game reads them */
+    { const char* e = getenv("NCAA_HDCACHE");
+      if (!(e && *e == '1')) if (HANDLE h = CreateThread(NULL, 0, no_disk_cache, NULL, 0, NULL)) CloseHandle(h); }
     derive_vfs_root(argv[1]);
     printf("[boot] VFS root: %s\n", ppu_vfs_root);
 

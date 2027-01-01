@@ -158,6 +158,15 @@ def contents(game):
     return out
 
 
+def texts(path):
+    """Words that the mod changes in the game's program. The loader skips one that does not fit, so say so here."""
+    with open(path, encoding='utf-8') as f: all_ = json.load(f)
+    for t in all_:
+        if set(t) != {'at', 'from', 'to'} or not re.fullmatch('0x[0-9A-Fa-f]{1,8}', t['at']): raise SystemExit(f'{path}: {t}: at (0x...), from and to are needed')
+        if not t['from'] or len(t['to'].encode()) > len(t['from'].encode()): raise SystemExit(f"{path}: {t['to']!r} is longer than {t['from']!r}")
+    return all_
+
+
 def make(source, out, about, jobs=8):
     """Writes the mod and returns (files, bytes, left out). Nothing is left behind when it fails."""
     part, n, size, left = out + '.part', 0, 0, []
@@ -185,11 +194,13 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('source'); ap.add_argument('--id', required=True); ap.add_argument('--name', required=True)
     ap.add_argument('--version', required=True); ap.add_argument('--author'); ap.add_argument('--out'); ap.add_argument('--jobs', type=int, default=8); ap.add_argument('--game')
+    ap.add_argument('--description'); ap.add_argument('--texts', help='a JSON list of texts to change in the program: at, from, to')
     a = ap.parse_args()
     if not re.fullmatch(r'[a-z0-9][a-z0-9.-]*', a.id): raise SystemExit('--id: small letters, digits, - and . only')
     out = a.out or f'{a.id}-{a.version.lower()}.cfbrmod'
     if os.path.exists(out): raise SystemExit(f'{out} exists')
-    about = dict(id=a.id, name=a.name, version=a.version, **({'author': a.author} if a.author else {}))
+    about = dict(id=a.id, name=a.name, version=a.version, **({'author': a.author} if a.author else {}), **({'description': a.description} if a.description else {}))
+    if a.texts: about['texts'] = texts(a.texts)
     n, size, left = make(a.source, out, about, a.jobs)
     for p in left: print(f'left out: {p}')
     print(f'{out}: {n} files, {size:,} bytes')

@@ -313,7 +313,7 @@ pub fn clashes(all: &[Mod]) -> Vec<String> {
             if same.is_empty() { continue; }
             same.sort();
             let what = if same.len() > 3 { format!("{} files", same.len()) } else { same.join(", ") };
-            out.push(format!("{} and {} both change {what}. The game uses {}, because it is lower in the list.", a.about.name, b.about.name, b.about.name));
+            out.push(format!("{} and {} both change {what}. The game uses {}, because it is higher in the list.", a.about.name, b.about.name, b.about.name));
         }
     }
     out

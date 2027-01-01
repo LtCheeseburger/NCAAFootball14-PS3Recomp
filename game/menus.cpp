@@ -29,9 +29,22 @@ void put(Bytes& b, size_t at, uint32_t v) { for (int i = 0; i < 4; i++) b[at + i
 void more(Bytes& b, uint32_t v) { b.resize(b.size() + 4); put(b, b.size() - 4, v); }
 void even(Bytes& b, size_t step) { b.resize((b.size() + step - 1) / step * step); }
 
+/* Is this thing that a picture does a script of ours? Ours has the text "recomp" in its table. */
+bool ours(const Bytes& consts, const Bytes& movie, uint32_t record)
+{
+    const uint32_t code = get(movie, record + 4), count = get(movie, code + 4), table = get(movie, code + 8), items = get(consts, 0x1C), all = get(consts, 0x18);
+    if (get(movie, record) != 1 || code + 12ull > movie.size() || movie[code] != 0x88 || table + 4ull * count > movie.size()) return false;
+    for (uint32_t i = 0; i < count; i++) {
+        const uint32_t n = get(movie, table + 4 * i), at = n < all ? get(consts, items + 8 * (size_t)n + 4) : 0;
+        if (at && get(consts, items + 8 * (size_t)n) == 1 && at + 7ull <= consts.size() && !memcmp(&consts[at], "recomp", 7)) return true;
+    }
+    return false;
+}
+
 /* Our script as the last thing that the movie's first picture does. consts: its table of numbers and texts ("Apt1"), movie: the
  * rest ("Apt Data"). Places in both count from their starts; what is moved goes to the end, and the old place stays unused.
- * False, and nothing changed: these are not the files that we know. */
+ * False, and nothing changed: these are not the files that we know. A script of ours that is in the file already, because a mod was made from
+ * a changed one, is left out: two of them call each other without end. */
 bool add(Bytes& consts, Bytes& movie)
 {
     if (consts.size() < 0x20 || movie.size() < 0x20 || consts.size() > 1u << 24 || movie.size() > 1u << 24 || memcmp(consts.data(), "Apt1", 4) || memcmp(movie.data(), "Apt Data", 8)) return false;
@@ -60,10 +73,11 @@ bool add(Bytes& consts, Bytes& movie)
     const uint32_t record = (uint32_t)m.size();
     more(m, 1); more(m, code);                                   /* 1: run a script */
     const uint32_t all = (uint32_t)m.size();
-    for (uint32_t i = 0; i < does; i++) more(m, get(movie, table + 4 * i));
+    uint32_t kept = 0;
+    for (uint32_t i = 0; i < does; i++) if (!ours(consts, movie, get(movie, table + 4 * i))) { more(m, get(movie, table + 4 * i)); kept++; }
     more(m, record);
     even(m, 16);
-    put(m, frame, does + 1); put(m, frame + 4, all);
+    put(m, frame, kept + 1); put(m, frame + 4, all);
     consts.swap(c); movie.swap(m);
     return true;
 }
@@ -128,8 +142,15 @@ std::string command(const std::string& what, const std::string& a, const std::st
         if (what == "restart") ps3_host_exit_code = RESTART;
         ncaa_report_closing(); ps3_host_quit(what == "exit" ? "Exit Game in the menus" : "restart for the menus");
     }
-    else if (what == "mods") { list = ncaa_mods_list(); std::reverse(list.begin(), list.end()); }
-    else if (what == "mod" && row < list.size()) return std::to_string(row + 1) + ".  " + (list[row].on ? "[X]  " : "[   ]  ") + list[row].name;
+    else if (what == "mods") { list = ncaa_mods_list(); std::reverse(list.begin(), list.end()); return std::to_string(list.size()); }
+    else if (what == "mods-on") return std::to_string(std::count_if(list.begin(), list.end(), [](const ncaa_mod_entry& m) { return m.on; })) + " of " + std::to_string(list.size()) + " mods";
+    else if (what == "mod" && row < list.size()) {
+        const ncaa_mod_entry& m = list[row];
+        if (b == "name") return m.name;
+        if (b == "on") return m.on ? "1" : "0";
+        if (b == "version") return m.version;
+        if (b == "about") return m.name + (m.version.empty() ? "" : "\n" + m.version) + (m.author.empty() ? "" : "\nby " + m.author) + (m.about.empty() ? "" : "\n\n" + m.about);
+    }
     else if (what == "mod-switch" && row < list.size() && list[row].good) list[row].on = !list[row].on;
     else if (what == "mod-move") {
         const size_t to = b == "up" ? row - 1 : row + 1;

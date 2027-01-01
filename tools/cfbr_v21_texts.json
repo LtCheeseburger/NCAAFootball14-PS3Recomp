@@ -1,0 +1,12 @@
+[
+  {"at": "0x016F9DE4", "from": "Media", "to": "AP:"},
+  {"at": "0x01704B7C", "from": "BCS Bowl", "to": "NY6 Bowl"},
+  {"at": "0x01706724", "from": "BCS", "to": "CFP"},
+  {"at": "0x01710A84", "from": "End of 1st Quarter", "to": "End of 1st QTR"},
+  {"at": "0x01710A9C", "from": "End of 3rd Quarter", "to": "End of 3rd QTR"},
+  {"at": "0x01710AB4", "from": "End of 4th Quarter", "to": "End of 4th QTR"},
+  {"at": "0x01724590", "from": "AVERAGE ATTENDANCE", "to": "AVG ATTENDANCE:"},
+  {"at": "0x017245D8", "from": "MEDIA:", "to": "AP:"},
+  {"at": "0x017245F0", "from": "BCS:", "to": "CFP:"},
+  {"at": "0x01760F44", "from": "BCS Rankings", "to": "CFP Rankings"}
+]
