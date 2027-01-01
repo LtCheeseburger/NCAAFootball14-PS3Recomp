@@ -219,9 +219,8 @@ Later that day, in the running game:
   the original game: all three presets with their jerseys, and nothing of the broken ones.
 - A mod of 1 GB, which puts Alabama's home jersey behind 4 GB.
 - Two starts cut off before the main menu: the third switched the new mod off and said so.
-
-- A match in a uniform that a mod added: Auburn at Alabama, with Alabama in a yellow jersey and a preset of its own, on top of the full Revamped mod and four more mods.
-  The numbers on the jerseys are right.
+- A full game in a uniform that a mod added: Tennessee at Alabama, with Alabama in a yellow jersey and a preset of its own, on top of the full Revamped mod and four more
+  mods. The numbers on the jerseys are right, and the game went back to the main menu afterwards.
 
 All of it from folders with German and Japanese letters in their names.
 

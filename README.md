@@ -19,8 +19,8 @@ built on [ps3recomp](https://github.com/sp00nznet/ps3recomp) with a D3D12 backen
 without a crash, two of them in one 2-hour run, with the official v1.02 executable and CFBR data. A
 Dynasty went through a whole season into its second year, and settings, rosters and Dynasties reload
 after a restart. Those games ran on
-versions up to December 25. The code of this release started ten times in a row and played one full game of 64 minutes
-without a fault, on the same PC. Nobody has played it by hand for long yet. Expect crashes and freezes. Road to Glory and the other
+versions up to December 25. The program of this release started ten times in a row and played one full game with 5-minute
+quarters without a fault, on the same PC, with Revamped and five more mods switched on. Nobody has played it by hand for long yet. Expect crashes and freezes. Road to Glory and the other
 modes need testing.
 
 The [release](https://github.com/LtCheeseburger/NCAAFootball14-PS3Recomp/releases/tag/PerfTest-Dev-2027-01-01) is a ZIP with a

@@ -213,7 +213,7 @@ It is the minimum promise. A mod author also has to know that a crash is theirs 
 
 **Changed on December 30:** A full game with overtime was clean on December 29.
 
-**Today:** The stadium-loading freeze is fixed. The build of December 29 passed ten starts and a full game with overtime, 50 minutes, with Revamped's files. The build of December 30 passed ten starts and a full game of 61 minutes. The original disc has no recent result.
+**Today:** The stadium-loading freeze is fixed. The build of December 29 passed ten starts and a full game with overtime, 50 minutes, with Revamped's files. The build of December 30 passed ten starts and a full game of 61 minutes. The original disc has no recent result. The program of January 1 passed ten starts and a full game with Revamped and five more mods, 42 minutes, without a pause over a quarter second.
 
 - Ten starts on each disc
 - Three full games, one of them on the original disc

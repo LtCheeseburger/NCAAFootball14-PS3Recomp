@@ -152,4 +152,8 @@ python -I tools\make_release.py --host <that build folder> --out <new folder>
 
 The script stops if it finds a game file, generated game code or a path of this PC in the package.
 
+Build our program from scratch for it, with `cmake --build <that build folder> --clean-first`, and then test the files of the package itself. The
+build tool goes by the dates of files: on January 1 a source file that was put back with its old date was not compiled again, and the package
+nearly went out with a part that was only for measuring.
+
 For development keep the one-program build: it has names for the profiler and one debugger target.
