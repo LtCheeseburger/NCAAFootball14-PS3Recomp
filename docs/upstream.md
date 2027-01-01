@@ -1056,3 +1056,11 @@ Seen in the running game: brightness, contrast and color while the slider moves,
 match. Two recordings come out byte for byte as before.
 
 Upstream candidate: yes, for any port with a settings screen.
+
+## Encrypted files in seconds
+
+`libs/filesystem/edat.c`. `edat_resolve` unpacked an EDAT with AES in plain C and went back to the table of blocks for each block. College Football Revamped's update
+archive of 522 MB took about three minutes. Now it uses the processor's AES instructions if `cpuid` names them, and the plain code if not, reads the table in one go and
+the data from front to back. The same file takes 5.8 seconds and comes out byte for byte as before. Places behind 2 GB no longer go through a `long`.
+
+Test: `test_edat_guest_klicensee.c` compares both ways for all lengths, and unpacks without the instructions too. Upstream candidate: yes.

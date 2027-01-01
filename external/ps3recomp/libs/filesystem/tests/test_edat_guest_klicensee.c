@@ -161,6 +161,29 @@ int main(int argc, char** argv)
         check(n == FSIZE && memcmp(got, plain, FSIZE) == 0, what);
     }
 
+    /* The processor's AES instructions and the plain C give the same, whatever the length. */
+    if (aes_fast()) {
+        static uint8_t from[16 * 37], a[sizeof from], b[sizeof from];
+        uint8_t ma[16], mb[16];
+        int same = 1;
+        for (size_t i = 0; i < sizeof from; i++) from[i] = (uint8_t)(i * 151 + (i >> 3));
+        for (size_t n = 0; n <= sizeof from; n += 16) {
+            aes128_cbc_decrypt(KLIC, OTHER, from, a, n); aes128_cmac(KLIC, from, n ? n - 3 : 0, ma);
+            s_aes_fast = 0;
+            aes128_cbc_decrypt(KLIC, OTHER, from, b, n); aes128_cmac(KLIC, from, n ? n - 3 : 0, mb);
+            s_aes_fast = 1;
+            same &= !memcmp(a, b, n) && !memcmp(ma, mb, 16);
+        }
+        check(same, "the AES instructions and the plain C agree");
+        s_aes_fast = 0;
+        rc = edat_decrypt_file(in, out);
+        s_aes_fast = 1;
+        check(rc == 0 && size_of(out) == (long)FSIZE, "a processor without them unpacks the file too");
+        remove(out);
+    } else puts("note: this processor has no AES instructions");
+    rc = edat_decrypt_file(in, out);
+    check(rc == 0, "once more, for what follows");
+
     /* The cache of a process that ended in the middle of it. */
     char part[1100], buf[1200];
     snprintf(part, sizeof part, "%s.part", out);
