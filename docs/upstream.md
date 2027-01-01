@@ -1004,6 +1004,6 @@ next look, so at worst a picture used data that was one look old. The counter no
 
 Found on December 31, 2026, by `tests/test_vm_watch.c` under load: 1 missed write in 458,536, and rarely enough that most runs pass. The test now
 forces the order with two threads: the old code fails every time, the new one passes. With the released version the fault is there
-(releases of December 30 and 31). No fault in a picture was ever traced to it.
+(releases of December 30 and 31; the one of January 1 has the fix). No fault in a picture was ever traced to it.
 
 Upstream candidate: yes, with patch 0110.

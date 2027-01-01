@@ -10,7 +10,7 @@ built on [ps3recomp](https://github.com/sp00nznet/ps3recomp) with a D3D12 backen
 
 ## Status
 
-**December 31, 2026 · [PerfTest-Dev](https://github.com/LtCheeseburger/NCAAFootball14-PS3Recomp/releases/tag/PerfTest-Dev-2026-12-31) · Windows x64 · Patch 0127**
+**January 1, 2027 · [PerfTest-Dev](https://github.com/LtCheeseburger/NCAAFootball14-PS3Recomp/releases/tag/PerfTest-Dev-2027-01-01) · Windows x64**
 
 > **Have a different PC? [Send a performance log](docs/perf-test.md).** The game writes one small text
 > file per run. It shows us what holds the frame rate back on your processor and graphics card.
@@ -19,12 +19,11 @@ built on [ps3recomp](https://github.com/sp00nznet/ps3recomp) with a D3D12 backen
 without a crash, two of them in one 2-hour run, with the official v1.02 executable and CFBR data. A
 Dynasty went through a whole season into its second year, and settings, rosters and Dynasties reload
 after a restart. Those games ran on
-versions up to December 25. The version of December 30 started ten times in a row and played one full game of 61 minutes
-without a fault, on the same PC. The release of December 31 has the same game program with fixes to the setup and
-the launcher. Nobody has played it by hand for long yet. Expect crashes and freezes. Road to Glory and the other
+versions up to December 25. The code of this release started ten times in a row and played one full game of 64 minutes
+without a fault, on the same PC. Nobody has played it by hand for long yet. Expect crashes and freezes. Road to Glory and the other
 modes need testing.
 
-The [release](https://github.com/LtCheeseburger/NCAAFootball14-PS3Recomp/releases/tag/PerfTest-Dev-2026-12-31) is a ZIP with a
+The [release](https://github.com/LtCheeseburger/NCAAFootball14-PS3Recomp/releases/tag/PerfTest-Dev-2027-01-01) is a ZIP with a
 setup program. `ncaa14.exe` holds only our own code. The recompiled game, `game.dll`, is made on your PC
 from your own copy: [how that works](docs/setup-program.md).
 
@@ -39,7 +38,7 @@ from your own copy: [how that works](docs/setup-program.md).
 | Sound | No gaps in a full game on the test PC, once it has loaded. Slower PCs are not measured. |
 | Field, players, score bar | Patches 0047 to 0050 fixed the turf, pink shoulders, torn sleeves and the score bar. |
 | Stadium | Glare, haze and night lighting still need comparison against an independent reference. Crowd and exposure differ slightly from the RPCS3 replay. |
-| Crashes and freezes | The rare freeze while the stadium loads and the stops of 2.5 s on PCs with few cores are fixed in this release. Each writes a report to `run\reports`. Its `.dmp` file holds game memory: do not post it. |
+| Crashes and freezes | The rare freeze while the stadium loads and the stops of 2.5 s on PCs with few cores are fixed since December 30. Each writes a report to `run\reports`. Its `.dmp` file holds game memory: do not post it. |
 
 RPCS3 comparisons replay frames recorded from this build. They check our graphics
 work, not the game memory behind it. No independent RPCS3 gameplay was available.
@@ -55,7 +54,7 @@ You need Windows 10 or 11 x64, a Direct3D 12 graphics card, 8 GB of memory (16 i
 setup, your own disc dump (BLUS31159), the official v1.02 update, and RPCS3 to decrypt the update's program once.
 
 1. Decrypt `USRDIR\EBOOT.BIN` of the v1.02 update with RPCS3: [steps](docs/inputs.md#decrypting-it-yourself).
-2. Download the ZIP from the [release page](https://github.com/LtCheeseburger/NCAAFootball14-PS3Recomp/releases/tag/PerfTest-Dev-2026-12-31)
+2. Download the ZIP from the [release page](https://github.com/LtCheeseburger/NCAAFootball14-PS3Recomp/releases/tag/PerfTest-Dev-2027-01-01)
    and extract all of it to a folder of your own.
 3. Start `NCAA14-Launcher.exe`, choose the disc folder, the update folder and the decrypted `EBOOT.ELF`, and press **SET UP**.
    It runs once and shows about how long is left: 7 minutes on a Ryzen 9 9900X, longer on smaller PCs.
@@ -84,7 +83,7 @@ git clone https://github.com/LtCheeseburger/NCAAFootball14-PS3Recomp.git
 cd NCAAFootball14-PS3Recomp
 ```
 
-The source ZIP from GitHub works as well. For exactly the release, add `--recursive --branch PerfTest-Dev-2026-12-31` and follow the README inside.
+The source ZIP from GitHub works as well. For exactly the release, add `--branch PerfTest-Dev-2027-01-01` and follow the README inside.
 
 0. At any point, `python -I tools\check_setup.py` lists what is still missing or wrong, names the file, and says how to fix it.
 1. Decrypt the v1.02 EBOOT to `inputs\EBOOT.ELF` (steps and expected SHA-256 in [docs/inputs.md](docs/inputs.md)).

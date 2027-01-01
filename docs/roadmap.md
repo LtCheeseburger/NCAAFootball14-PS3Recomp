@@ -13,7 +13,7 @@ This is the one plan. The older ones are in [history/](history/README.md) and no
 
 There are 59 items in six areas. Five of them can wait for 1.1 without breaking a promise. Sizes are relative effort (S, M, L, XL), not dates.
 
-**The speed work is in the main version since December 31**, and every loose piece is committed ([GAME-10](#game-10)). The cleanup is under way: [GAME-11](#game-11), [GAME-12](#game-12) and [GAME-13](#game-13).
+**The speed work is in the main version since December 31**, and every loose piece is committed ([GAME-10](#game-10)). The test release of January 1, 2027 is made from it. What is left of the cleanup waits until after that release: [GAME-11](#game-11), [GAME-12](#game-12) and [GAME-13](#game-13).
 
 **No mod has been loaded into the running game yet.** Two of its parts have been seen working: our program replaces game functions, and it has loaded a DLL beside a live match. Three small tests come right after the cleanup:
 
