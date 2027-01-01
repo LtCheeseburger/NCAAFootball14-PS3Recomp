@@ -25,7 +25,7 @@ New on January 1
     after that. Already set up? Press "Copy the game files here".
   - The launcher says when there is a newer release, and installs it if you
     want. From now on you need not copy files yourself.
-  - The ranking is called CFP instead of BCS.
+  - With College Football Revamped as a mod, the ranking is called CFP.
   If you have the release of December 30 or 31: copy everything in this
   ZIP's folder into your old folder and let Windows replace the files.
   Your setup, settings and saves stay. No new setup is needed.
