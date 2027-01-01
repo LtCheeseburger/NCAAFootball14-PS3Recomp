@@ -33,7 +33,7 @@ the game's own function, and if it has no room, we wait a millisecond and ask ag
 
 **Checked in the running game:** with `NCAA_MEMORY_TEST=400;NCAA_MEMORY_WAIT=0` the start hangs, with the same lines in the log as the real ones. With the wait it gets to the main
 menu, with Revamped and as the original game. With the pool kept full it ends with the message.
-24 starts in a row with Revamped, each beside 14 busy processes and the test suite, all reached the menu. In one of them the real race came up by itself: no room for the 10 MB, and
+38 starts in a row, 24 with Revamped and 14 of the original game, each beside 14 busy processes and the test suite, all reached the menu. In one of them, with Revamped, the real race came up by itself: no room for the 10 MB, and
 there after 16 ms.
 `tools/test_memory.py` checks the same on a made-up pool.
 
