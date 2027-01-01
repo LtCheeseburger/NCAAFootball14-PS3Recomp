@@ -7,9 +7,18 @@ NCAA Football 14 (PS3, BLUS31159) into a PC version, on your PC, once.
 New on January 1
   - In rare moments a shape or texture could be drawn from data that was
     just out of date. That gap is closed.
+  - It works with the original game: your own disc and EA's official v1.02
+    update. Before, setup only took a program changed by College Football
+    Revamped and refused the real one.
+  - "Mods" in the launcher installs mods (.cfbrmod), switches them on and off
+    and removes them. Your game files are not changed. This replaces "Install
+    mod" for .pkg files.
   - Setup copies your game files into the folder "game" beside the program,
     and the game reads them there. Your own folders are no longer needed
     after that. Already set up? Press "Copy the game files here".
+  - The launcher says when there is a newer release, and installs it if you
+    want. From now on you need not copy files yourself.
+  - The ranking is called CFP instead of BCS.
   If you have the release of December 30 or 31: copy everything in this
   ZIP's folder into your old folder and let Windows replace the files.
   Your setup, settings and saves stay. No new setup is needed.
@@ -26,6 +35,7 @@ You need
     7 to 10 GB more for the copy of your game files
   - your disc's files: the folder that contains PS3_GAME
   - the official v1.02 update, as RPCS3 installs it: dev_hdd0\game\BLUS31159
+    The disc alone is not enough: its program is v1.00.
   - EBOOT.ELF: the update's program, decrypted with RPCS3 (next section)
 
 Decrypt the program
@@ -49,23 +59,27 @@ Set up and play
      stays empty and its title shows how far it is. Leave it open. If you
      close it, the next start does that part again.
 
+The launcher asks GitHub for a newer release when it starts. It sends nothing
+about you or your PC, and downloads nothing until you press the button.
+
 Your own game folders are only read, never changed. Setup copies what the
 game needs into the folder "game" beside the program, and the game reads it
 there. Take out the tick above SET UP if you do not want the copy: the game
 then reads your own folders, and they have to stay where they are.
 
 Mods
-  "Install mod" in the launcher asks for a mod package (.pkg), such as the
-  College Football Revamped installer, wherever you keep it, and installs
-  it without RPCS3. Choose your disc folder first. The mod's files go to
-  the folder "installed" beside the launcher (8 GB for CFBR V21, and 1 to
-  2 GB more for the disc files the mod does not bring, which are copied
-  from your disc folder). The launcher's disc folder and update folder
-  then point there, and the rosters in the package are brought into your
-  saves. No new setup is needed. It took 7 minutes on our hard drive. You
-  can also drop the package on NCAA14-Launcher.exe.
-  The disc folder needs no qkl_patch.ast when the update folder has
-  DLC\qkl_patch.ast.edat: that is the one the game opens.
+  Press "Mods" in the launcher, then "Install mod", and choose the .cfbrmod
+  file. You can also drop it on NCAA14-Launcher.exe. The mod goes to its own
+  folder in "mods" and your game files stay as they are. Switch it off there
+  and the next start is the original game again. If two mods bring the same
+  file, the lower one in the list wins. No new setup is needed.
+  You have a mod as a PS3 package (.pkg), such as the College Football
+  Revamped V21 installer? Open a command window in this folder and turn it
+  into a mod, here in one line:
+    python\python.exe -I tools\make_mod.py "D:\path\to\the.pkg" --id cfbr
+      --name "College Football Revamped" --version V21
+  Did you use "Install mod" in the release of December 31? The mod in the
+  folder "installed" keeps working as it is.
 
 Send a performance log: this is what the release is for
   1. Play a few downs of a Play Now game and quit. The first match prepares
@@ -107,8 +121,7 @@ included, and brings saves in from RPCS3.
 
 If you have a PerfTest-Dev release from before December 30:
   Extract this ZIP to a new folder and set up again, once: the game is made
-  differently now. Then delete the old folder. If you installed a mod there,
-  move its "installed" folder to the new one first, or install it again.
+  differently now. Then delete the old folder.
   - From December 25 or later: your saves are in your user folder and stay.
   - From December 24: your saves are in the old release's gamedata folder.
     Press "Saves" and bring them in from there, before you delete it.

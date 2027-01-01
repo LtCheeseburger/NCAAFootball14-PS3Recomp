@@ -9,7 +9,7 @@ Python that runs this script, Visual Studio's redistributable runtime files and
 Cargo's local packages. The package is checked before it is packed: a private
 path, a game file or generated game code in it stops the script.
 """
-import argparse, glob, hashlib, json, os, re, shutil, subprocess, sys, zipfile
+import argparse, glob, hashlib, json, os, re, shutil, subprocess, sys, time, zipfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
@@ -18,7 +18,8 @@ import build_game_dll, setup_game
 
 VC = r'C:\Program Files\Microsoft Visual Studio\2022'
 SCRIPTS = ('run_game.bat', 'setup_game.py', 'build_game_dll.py', 'lift_all.py', 'extract_spu_modules.py', 'lift_spu_modules.py',
-           'lift_spu_elf_segments.py', 'ppu_hotfix.py', 'native_vmx.py', 'spu_hotfix.py', 'ppu_rewrite.py', 'spu_modules.py', 'check_setup.py', 'copy_game.py', 'make_hdd0_view.py', 'perf_report.py')
+           'lift_spu_elf_segments.py', 'ppu_hotfix.py', 'native_vmx.py', 'spu_hotfix.py', 'ppu_rewrite.py', 'spu_modules.py', 'check_setup.py', 'copy_game.py', 'make_hdd0_view.py', 'perf_report.py',
+           'update.py', 'make_mod.py')
 PY_DLLS = ('_ctypes.pyd', 'libffi-7.dll', 'libffi-8.dll', '_multiprocessing.pyd', '_socket.pyd', 'select.pyd', '_queue.pyd', 'unicodedata.pyd')
 PY_SKIP = {'test', 'tests', 'idlelib', 'tkinter', 'turtledemo', 'site-packages', '__pycache__', 'ensurepip', 'lib2to3', 'distutils',
            'sqlite3', 'venv', 'pydoc_data', 'msilib', 'curses', 'dbm', 'wsgiref'}
@@ -161,6 +162,10 @@ def main():
     if got != recipe: raise SystemExit(f'the packaged files differ from the project ({got or "no answer"} instead of {recipe})')
     for d, dirs, _ in os.walk(out):
         if '__pycache__' in dirs: shutil.rmtree(os.path.join(d, '__pycache__'))
+    # For tools/update.py: which release this is, when it was made, and which files belong to it.
+    files = [os.path.relpath(os.path.join(d, f), out).replace(os.sep, '/') for d, _, fs in os.walk(out) for f in fs]
+    with open(os.path.join(out, 'release.json'), 'w', newline='\n') as f:
+        json.dump({'tag': a.name.replace('NCAA14-', '', 1), 'built': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime()), 'files': sorted(files + ['release.json'])}, f, indent=0)
     check(out, (a.host, os.path.dirname(out)))
     size = sum(os.path.getsize(os.path.join(d, f)) for d, _, fs in os.walk(out) for f in fs)
     print(f'{out}: {size / 1e6:.0f} MB, checked: no game code, no private paths')

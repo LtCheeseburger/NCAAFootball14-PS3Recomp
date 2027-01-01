@@ -55,8 +55,7 @@ unplugged, or RPCS3 removed.
 - A file that is there with the same size and date is not copied again: a stopped copy continues. With another source folder
   everything is copied anew, and what came from the old one is removed. Files the player changed or added stay, unless the
   new folder has one of that name.
-- Files inside the program's own folder are never copied. So an installed mod stays in `installed`, and the copy in `game\`
-  stays the unchanged game under it.
+- Files inside the program's own folder are never copied. Mods stay in `mods`, and the copy in `game\` stays the unchanged game under them.
 - Off: the tick in the launcher before SET UP, or `NCAA_COPY_GAME=0`. A copy that was set up without it, or by an older
   release, gets **Copy the game files here** in the launcher (`setup_game.py --copy-only`), without a new setup.
 
@@ -77,29 +76,28 @@ changes much between the start and the compile step, the figure is wrong until t
 high in the first run, where 7 compilers were planned and 16 ran. And the update folder took 90 seconds on a folder's first setup
 but 15 on a repeat; the plan counts 88, as a time of the drive, not of the processor.
 
-## Mod packages
+## Updates
 
-**Install mod** in the launcher installs a PS3 package of mod files, such as the CFBR installers, without RPCS3
-(`launcher/src/pkg.rs`). RPCS3 would unpack such a package into its `dev_hdd0`; the launcher unpacks it into `installed`
-in its own folder, with the same layout: `disc\<name>\PS3_GAME`, `game\BLUS31159` and the saves.
+The launcher asks GitHub once per start whether there is a newer release (`tools/update.py`) and then shows a button. Nothing is downloaded before
+it is pressed.
 
-- Only packages without the console's encryption are read (revision 0, what mod tools make). Their data is XORed with
-  SHA-1 of the header's digest and a counter: no key is involved. An official update or a store download is refused.
-- Entries for other titles and names that leave `dev_hdd0` are left out.
-- The files are unpacked beside their final place and moved there when the whole package has been read. A package
-  that ends with its checksum is checked against it first. A stopped or damaged one changes nothing.
-- A mod brings only the disc files it changes. The others are copied from the player's disc folder, not linked: a file
-  replaced by hand later would be written through a link into the player's own copy. The console's update file
-  (`PS3_UPDATE`) and what lies beside the archives in `USRDIR`, such as backups, stay behind.
-- The launcher's disc folder and update folder then point into `installed`. The game's working copy of the update
-  folder (`run\dev_hdd0`) is removed, because `make_hdd0_view.py` never refreshes a file; the next start makes it anew
-  and checks the folders again. Rosters in the package go through the same check as saves brought in from RPCS3.
-- `game.dll` is made from `EBOOT.ELF` alone, so no new setup is needed.
+- The newest release counts that was published after this one was made. A release folder knows its own name from `release.json`, which
+  `make_release.py` writes. A folder that was built here has none, and no button.
+- The ZIP is compared with the SHA-256 that GitHub shows for it, and unpacked to `update\new`. The launcher then says how many files change and
+  whether setup has to run again (another `recipe.txt`), and asks.
+- Only files that differ are replaced. Windows lets a running program be renamed but not overwritten, so the old file moves to `update\old` first.
+  If one file cannot be moved, all of them go back. The launcher then starts anew and deletes `update`.
+- Never touched, and refused in a package: `game` (except `game\dll`), `mods`, `run`, `build`, `installed`, `gamedata`, `game.dll`. Saves are in the
+  user folder.
+- The requests are made by Windows' own `curl.exe`. They name the repository and nothing else; GitHub sees the address they come from, as with
+  any download. `NCAA_UPDATE_CHECK=0`: it asks only when **Check for updates** is pressed.
+- Releases up to December 31, 2026 have no updater. Their players copy the new files over the old ones by hand once more.
 
-CFBR V21 (7.8 GB, 2,421 files) installed on the test PC gives an update folder identical to RPCS3's own install of
-the same package, file for file, in 6 to 7 minutes on a hard drive that holds both the package and the result
-(5.7 minutes to unpack, one more to copy 14 disc files, 1.6 GB). A package dropped on `NCAA14-Launcher.exe` opens the
-same screen. `cargo test --release real_package -- --ignored --nocapture` repeats the measurement.
+## Mods
+
+The launcher's **Mods** page installs mods and puts them in order: [mods.md](mods.md). The release of December 31, 2026 had **Install mod** for the PS3
+packages (`.pkg`) of mod installers instead, which made a whole second game folder, `installed`. That folder still works when the launcher's two
+folders point to it. A `.pkg` becomes a mod with `tools\make_mod.py`.
 
 The patch archive: the game opens `DLC\qkl_patch.ast.edat` of the update folder (`dlc:\qkl_patch` in the program) and,
 with that one there, never the disc folder's `qkl_patch.ast`, which a disc copy with CFBR need not have.

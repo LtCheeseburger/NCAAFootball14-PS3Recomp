@@ -15,7 +15,7 @@ There are 59 items in six areas. Five of them can wait for 1.1 without breaking 
 
 **The speed work is in the main version since December 31**, and every loose piece is committed ([GAME-10](#game-10)). The test release of January 1, 2027 is made from it. What is left of the cleanup waits until after that release: [GAME-11](#game-11), [GAME-12](#game-12) and [GAME-13](#game-13).
 
-**No mod has been loaded into the running game yet.** Two of its parts have been seen working: our program replaces game functions, and it has loaded a DLL beside a live match. Three small tests come right after the cleanup:
+**Mods that replace whole files load since January 1, 2027** ([mods.md](mods.md)). Files inside an archive and code mods are still to come. Two parts of the second have been seen working: our program replaces game functions, and it has loaded a DLL beside a live match. Three small tests come right after the cleanup:
 
 | Test | Question | Why first |
 |---|---|---|
@@ -48,7 +48,7 @@ Works today:
 Not there yet:
 
 - The function name tools, the web broadcast, the online login and the helmet test are on branches of their own, not in the main version.
-- There is no mod folder and no loader for other people's DLLs. Everything about them below is design, backed by what we found in the code.
+- Mods replace whole files only, and there is no loader for other people's DLLs. Everything about the rest below is design, backed by what we found in the code.
 - Road to Glory, snow and more than one player were never tested.
 - Settings are spread over two text files, and the game's own questions are not shown.
 
@@ -492,13 +492,13 @@ A folder of files changes the game's look and data. The original files are never
 
 #### ASSET-1: One door for every file
 
-Size M; step 3; needs nothing; not started; before: W7.
+Size M; step 3; needs nothing; partly built; before: W7.
 
 A mod folder that only works for some files is worse than none. All file requests have to pass one spot first.
 
 **Changed on December 30:** The game's own search order is known now.
 
-**Today:** The game keeps a list of places to look for a file. Each has a priority, and the highest one that has the file wins. Below that, our code turns names into real paths in several places, each on its own.
+**Today:** Since January 1, 2027 the three places in our code that turn a name into a path all ask the mod loader last, and it lists folders too ([mods.md](mods.md)). Left is the game's own search: it keeps a list of places to look for a file, each with a priority, and the highest one that has the file wins.
 
 - Put one lookup in front of every route
 - Write a log of which file was asked for and which place answered
@@ -512,15 +512,14 @@ A mod folder that only works for some files is worse than none. All file request
 
 #### ASSET-2: One mod format
 
-Size L; step 4; needs nothing; not started; before: W7, .cfxmod.
+Size L; step 4; needs nothing; partly built; before: W7, .cfxmod.
 
 Every mod depends on it, so it has to be right before the first one is published.
 
 **Changed on December 31:** You chose a new format over extending .cfxmod. That adds the design and an export for the Editor, so the item grew from medium to large.
 
-**Today:** Nothing of the new format exists yet. OpenCFX Editor already builds .cfxmod packages: a zip with a manifest, checksums, dependencies and declared conflicts. Those ideas are worth keeping. Names are known for 8,189 of the 12,785 different files in the game's archives. The rest can be addressed by their key.
+**Today:** The format is called `.cfbrmod`: a ZIP with `mod.json` and the files below `disc`, `update` and `saves` ([mods.md](mods.md)). It works for whole files. Archive entries, settings, dependencies and a DLL are not in it yet, and the Editor has no export. OpenCFX Editor already builds .cfxmod packages: a zip with a manifest, checksums, dependencies and declared conflicts. Those ideas are worth keeping. Names are known for 8,189 of the 12,785 different files in the game's archives. The rest can be addressed by their key.
 
-- Choose a name and a file ending
 - Point at an archive entry by its name key, not its position. Revamped's archives can hold the same entry in another place
 - Hold the game version, API version, what the mod affects (picture, data, gameplay), its settings and its DLL
 - Read it as a plain folder while someone is working on it, and as one file for sharing
@@ -557,11 +556,11 @@ Almost everything lives inside six archives, 6.7 GB in Revamped's version. Revam
 
 #### ASSET-4: Load order and conflicts
 
-Size M; step 5; needs [ASSET-3](#asset-3); not started; before: W7.
+Size M; step 5; needs [ASSET-3](#asset-3); partly built; before: W7.
 
 Two uniform packs for the same team are normal. The player needs to see it and decide.
 
-**Today:** The Editor already resolves order, dependencies and declared conflicts for packages.
+**Today:** Order and clashes work for whole files: the later mod wins, and the launcher names the two mods and the number of files. The Editor already resolves order, dependencies and declared conflicts for packages.
 
 - The later mod wins, entry by entry
 - List every clash with the names of both mods and the file
@@ -611,11 +610,11 @@ If each mod ships the whole database, only one data mod can ever be active.
 
 #### ASSET-7: Revamped as a layer
 
-Size L; step 6; needs [ASSET-3](#asset-3), [ASSET-4](#asset-4); not started; before: W7.
+Size L; step 6; needs [ASSET-3](#asset-3), [ASSET-4](#asset-4); partly built; before: W7.
 
 A clean disc with Revamped on top can be switched off, updated and combined. Today it is one or the other.
 
-**Today:** Revamped works today by replacing the disc's files.
+**Today:** Revamped V21 is one mod (`cfbr-v21.cfbrmod`) over the original game, switched on and off in the launcher. A smaller mod on top still has to bring whole archives.
 
 - Accept a full set of replacement archives as one mod below all others
 - Switch between original and Revamped with one choice
@@ -629,9 +628,11 @@ A clean disc with Revamped on top can be switched off, updated and combined. Tod
 
 #### ASSET-8: A Mods page in the launcher
 
-Size M; step 5; needs [ASSET-4](#asset-4), [APP-1](#app-1); not started; before: W8.
+Size M; step 5; needs [ASSET-4](#asset-4), [APP-1](#app-1); partly built; before: W8.
 
 Folders and text files are fine for authors, not for players.
+
+**Today:** The page installs, switches, orders and removes mods and shows clashes. Settings per mod and the way out after failed starts are missing.
 
 - Turn mods on and off, change their order, see clashes
 - Settings per mod, taken from its manifest
@@ -1114,9 +1115,11 @@ Our own test PC is far faster than most.
 
 #### SHIP-5: Update button
 
-Size S; step 8; needs [APP-7](#app-7); not started; before: W16.
+Size S; step 8; needs [APP-7](#app-7); built, needs checking; before: W16.
 
 Without it, half the reports will be about versions that are already fixed.
+
+**Today:** Built on January 1, 2027 ([how](setup-program.md#updates)). It was tested with made-up releases. The first real update can only happen with the release after the one that brings it.
 
 - Shows what is new and asks before it downloads
 - Keeps settings, saves and mods
@@ -1179,7 +1182,7 @@ While you work on it, it is a folder. To share it, pack it into one file. Both h
 }
 ```
 
-This is a draft. On December 31 you chose a new format, so names and the file ending are still open ([ASSET-2](#asset-2)). It keeps what the .cfxmod packages of OpenCFX Editor do well: checksums, dependencies and declared conflicts. Archive entries will be addressed by name key instead of position, because Revamped's archives can hold the same entry in a different place.
+This is a draft of the full format. What works today is the smaller `mod.json` in [mods.md](mods.md) ([ASSET-2](#asset-2)). It keeps what the .cfxmod packages of OpenCFX Editor do well: checksums, dependencies and declared conflicts. Archive entries will be addressed by name key instead of position, because Revamped's archives can hold the same entry in a different place.
 
 ### What happens at the start
 
@@ -1250,7 +1253,7 @@ NCAA_MOD_EXPORT int ncaa_mod_load(const ncaa_api *api, ncaa_mod *self)
 - 1.0 does not wait for Road to Glory. The mode gets a warning label. (December 31)
 - All of the PC menus belong in 1.0: Exit Game, settings, mouse, sharp letters and PC wording. (December 31)
 - An unknown DLL is asked about once, and again when it changes. (December 31)
-- The game program is the official v1.02.
+- The game program is the official v1.02. EA's own file, not the copy with Revamped's texts that we took for it until January 1, 2027.
 - The game's archives stay packed. A mod brings only the files it changes.
 - The picture is never drawn below 720p, and strong PCs can go up to 8K.
 - The frame rate has no limit by default, and the launcher offers one.

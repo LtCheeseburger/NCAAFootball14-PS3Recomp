@@ -7,7 +7,8 @@
 | Page | What is in it |
 |---|---|
 | [inputs.md](inputs.md) | The game files you need, their checksums, and how to decrypt the program |
-| [setup-program.md](setup-program.md) | The setup, `game.dll`, mod packages, building the launcher, making a release |
+| [setup-program.md](setup-program.md) | The setup, `game.dll`, the folder `game`, updates, building the launcher, making a release |
+| [mods.md](mods.md) | Mods: the `.cfbrmod` format, the folder `mods`, how the loader works |
 | [picture-options.md](picture-options.md) | Every picture option and what it costs |
 | [in-between-pictures.md](in-between-pictures.md) | More than 60 pictures a second at the same game speed |
 | [older-pcs.md](older-pcs.md) | What the game needs, steady 30, and the settings a new copy starts with |
