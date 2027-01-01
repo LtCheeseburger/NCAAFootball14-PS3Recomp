@@ -1016,4 +1016,21 @@ path translators hand their finished host path to it, so a mod loader can put an
 Our loader is `game/mods.cpp` ([mods.md](mods.md)). `sys_fs_readdir` and the toolkit's own `cellFsReaddir` in `libs/filesystem` do not ask it: this game lists its
 folders through `ppu_fs.cpp`.
 
+The same pointer can change what is inside a file, without writing to it: `file()` is asked when `cellFsOpen` opens one to read, and
+`read()` then sees every read of it, blocking or not, and may put other bytes over the disk's or add some behind the end. Seek from the end and `cellFsFstat` use its
+size. Only `ppu_fs.cpp` does this. We use it to replace single files inside the game's archives.
+
 Upstream candidate: yes, for any port with mods.
+
+## A file that is not there has no licence, and a file can be renamed
+
+`libs/network/sceNp.c`, `runtime/ppu/ppu_fs.cpp`. The licence check (`sceNpDrmIsAvailable`) said yes to every name. NCAA 14 asks about `<name>.edat`
+before it opens `<name>`, and on a yes it uses the longer name from then on, also for a file that it is about to write. And `cellFsRename` was the toolkit's general
+one, which looked in another folder than this game's files and failed. Together: on a copy of the game without a finished `hdcache.ast`, the game built its
+cache as `hdcache.ast.copying.edat`, could not rename it, and started again for good. The player saw LOADING for ever. People with an RPCS3 folder that
+had been played never met it, because their cache was there.
+
+The check now answers ENOENT for a file that is not there, asked through `ps3_guest_file_there`, and `ppu_fs.cpp` has its own `cellFsRename`, which replaces an
+existing file as the PS3 does. Seen in the running game: the cache is built once, renamed, opened, and the main menu comes up.
+
+Upstream candidate: yes, both.

@@ -6,6 +6,7 @@
  */
 
 #include "sceNp.h"
+#include "ps3emu/vfs_layer.h"
 #include <stdio.h>
 #include <string.h>
 #include <stdint.h>
@@ -411,14 +412,19 @@ s32 sceNpScoreTerm(void)
  * that do not apply here.
  * -----------------------------------------------------------------------*/
 
+int (*ps3_guest_file_there)(const char* guest) = NULL;
+
 static s32 np_drm_is_available(const u8* k_licensee, const char* drm_path)
 {
     const u8* k = GUEST_PTR(k_licensee, const u8*);
     const char* path = GUEST_PTR(drm_path, const char*);
     /* A NULL klicensee is legal for content that needs none; nothing to record. */
     if (k) edat_add_klicensee(k);
-    fprintf(stderr, "[sceNp] DRM availability check: %s\n", path ? path : "(null)");
-    return CELL_OK;
+    /* A file that is not there has no licence either. NCAA 14 asks about "<name>.edat" and, on a yes, uses that name from then
+     * on, also for a file that it is about to write. */
+    const int there = !path || !ps3_guest_file_there || ps3_guest_file_there(path);
+    fprintf(stderr, "[sceNp] DRM availability check: %s%s\n", path ? path : "(null)", there ? "" : " (no such file)");
+    return there ? CELL_OK : (s32)CELL_ENOENT;
 }
 
 s32 sceNpDrmIsAvailable(const u8* k_licensee, const char* drm_path)

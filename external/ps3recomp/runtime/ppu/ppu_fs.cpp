@@ -246,6 +246,7 @@ static void fs_set_dir(int fd, FILE* f, uint8_t dir)
 }
 static char  g_dir_path[FS_MAX][1024];   /* host path per open dir (for readdir stat) */
 static void* g_dir_layer[FS_MAX];        /* the list of a folder that the layer adds to (vfs_layer.h) */
+static void* g_fd_layer[FS_MAX];         /* a file whose contents the layer changes */
 
 /* Guest threads open, read and close concurrently (FIOS media threads, audio
  * streamers). Allocation and release take this lock, so two opens can no longer
@@ -259,6 +260,7 @@ static int fd_alloc_file(FILE* f)
         if (!g_files[i] && !g_dirs[i]) {
             g_fd_dir[i] = 0;
             __atomic_store_n(&g_files[i], f, __ATOMIC_RELEASE);
+            g_fd_layer[i] = nullptr;
             return i;
         }
     return -1;
@@ -336,6 +338,7 @@ static void cellFsOpen(ppu_context* ctx)
     }
     int fd = fd_alloc_file(f);
     if (fd < 0) { fclose(f); ctx->gpr[3] = (uint64_t)(int64_t)CELL_FS_EMFILE; return; }
+    g_fd_layer[fd] = ps3_vfs_over && ps3_vfs_over->file && acc == CELL_FS_O_RDONLY ? ps3_vfs_over->file(hpath) : nullptr;
     if (fd_ptr) vm_write32(fd_ptr, (uint32_t)fd);
     g_fd_usm[fd] = (strstr(gpath, ".usm") != nullptr) ? 1 : 0;
     /* FS_CALLER=1: name the guest function that opened each file. A title whose
@@ -497,7 +500,11 @@ extern "C" { std::atomic<uint64_t> ps3_fs_reads{0}, ps3_fs_bytes{0}, ps3_fs_us{0
 static size_t fs_timed_read(void* to, size_t size, FILE* f, int fd)
 {
     const auto a = std::chrono::steady_clock::now();
-    const size_t n = fread(to, 1, size, f);
+    size_t n = fread(to, 1, size, f);
+    if (void* layer = fd >= 0 && fd < FS_MAX ? g_fd_layer[fd] : nullptr) {
+        const size_t all = ps3_vfs_over->read(layer, (uint64_t)(FS_TELL64(f) - (int64_t)n), to, size, n);
+        if (all > n) { FS_SEEK64(f, (int64_t)(all - n), SEEK_CUR); n = all; }   /* behind the file's own end */
+    }
     const uint64_t us = (uint64_t)std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - a).count();
     ps3_fs_reads.fetch_add(1, std::memory_order_relaxed); ps3_fs_bytes.fetch_add(n, std::memory_order_relaxed);
     ps3_fs_us.fetch_add(us, std::memory_order_relaxed);
@@ -687,6 +694,7 @@ static void cellFsLseek(ppu_context* ctx)
      * stream then reports the OS position, which is past the buffered data,
      * so the old position is put back explicitly. */
     if (wh > CELL_FS_SEEK_END) { ctx->gpr[3] = (uint64_t)(int64_t)CELL_FS_EINVAL; return; }
+    if (wh == CELL_FS_SEEK_END && g_fd_layer[fd]) { off += (int64_t)ps3_vfs_over->size(g_fd_layer[fd]); wh = CELL_FS_SEEK_SET; }
     int worigin = (wh == CELL_FS_SEEK_END) ? SEEK_END : (wh == CELL_FS_SEEK_CUR) ? SEEK_CUR : SEEK_SET;
     const int64_t before = FS_TELL64(f);
     if (FS_SEEK64(f, off, worigin) != 0) {
@@ -754,6 +762,7 @@ static void cellFsFstat(ppu_context* ctx)
     FS_SEEK64(f, 0, SEEK_END);
     int64_t sz = FS_TELL64(f);
     FS_SEEK64(f, cur, SEEK_SET);
+    if (g_fd_layer[fd]) sz = (int64_t)ps3_vfs_over->size(g_fd_layer[fd]);
     /* FS_FSTAT_CAP=<bytes>: DIAGNOSTIC. Report a smaller size than the file
      * has. You Don't Know Jack reads a 100 KB archive whole but only probes
      * (open/fstat/close) its 500 KB and 2.4 MB ones; if that branch is driven
@@ -945,6 +954,30 @@ static void cellFsMkdir(ppu_context* ctx)
 }
 static void cellFsRmdir(ppu_context* ctx)  { ctx->gpr[3] = CELL_OK; }
 static void cellFsUnlink(ppu_context* ctx) { ctx->gpr[3] = CELL_OK; }
+/* (from, to). The libs/filesystem version has a folder table of its own, so what was written through cellFsOpen here was
+ * "not found" there. NCAA 14 builds its HDD cache as hdcache.ast.copying, renames it, opens it and starts over if it is not
+ * there: on a disc without a finished cache it did that for good. An old file of the new name is replaced, because the title
+ * deletes it first and cellFsUnlink above only says so. */
+static void cellFsRename(ppu_context* ctx)
+{
+    char gfrom[1024], gto[1024], from[1100], to[1100];
+    guest_strcpy(gfrom, (uint32_t)ctx->gpr[3], sizeof gfrom); host_path(from, sizeof from, gfrom);
+    guest_strcpy(gto,   (uint32_t)ctx->gpr[4], sizeof gto);   host_path(to,   sizeof to,   gto);
+#ifdef _WIN32
+    const int rc = MoveFileExA(from, to, MOVEFILE_REPLACE_EXISTING) ? 0 : -1;
+#else
+    const int rc = rename(from, to);
+#endif
+    fprintf(stderr, "[fs] rename '%s' -> '%s' %s\n", gfrom, gto, rc == 0 ? "ok" : "FAIL");
+    ctx->gpr[3] = rc == 0 ? CELL_OK : (uint64_t)(int64_t)CELL_FS_ENOENT;
+}
+/* For the calls outside this file that only ask whether a guest file is there (sceNpDrmIsAvailable). */
+static int guest_file_there(const char* guest)
+{
+    char host[1100]; struct stat st;
+    host_path(host, sizeof host, guest);
+    return stat(host, &st) == 0;
+}
 static void cellFsFsync(ppu_context* ctx)
 {
     int fd = (int)(uint32_t)ctx->gpr[3];
@@ -1151,6 +1184,8 @@ extern "C" void ppu_fs_register(void)
     ps3_hle_register_ctx(ps3_compute_nid("cellFsMkdir"),    "cellFsMkdir",    cellFsMkdir);
     ps3_hle_register_ctx(ps3_compute_nid("cellFsRmdir"),    "cellFsRmdir",    cellFsRmdir);
     ps3_hle_register_ctx(ps3_compute_nid("cellFsUnlink"),   "cellFsUnlink",   cellFsUnlink);
+    ps3_hle_register_ctx(ps3_compute_nid("cellFsRename"),   "cellFsRename",   cellFsRename);
+    ps3_guest_file_there = guest_file_there;
     ps3_hle_register_ctx(ps3_compute_nid("cellFsFsync"),    "cellFsFsync",    cellFsFsync);
     ps3_hle_register_ctx(ps3_compute_nid("cellFsFtruncate"), "cellFsFtruncate", cellFsFtruncate);
     ps3_hle_register_ctx(ps3_compute_nid("cellFsGetFreeSize"),   "cellFsGetFreeSize",   cellFsGetFreeSize);
