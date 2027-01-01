@@ -1,6 +1,6 @@
 # More than 60 pictures a second
 
-Card X4 of the [roadmap](roadmap.md), built 2026-12-28. Off in the game itself; since 2026-12-29 the launcher starts a new copy without a limit (`max`), except on a slow processor. The game runs exactly as before; the renderer draws extra pictures
+Card X4 of the [roadmap](history/roadmap-2026-12-27.md), built 2026-12-28. Off in the game itself; since 2026-12-29 the launcher starts a new copy without a limit (`max`), except on a slow processor. The game runs exactly as before; the renderer draws extra pictures
 between the game's own, with every player and the camera moved to where they are at that moment.
 
 ## Using it
@@ -19,7 +19,7 @@ In the launcher: **Picture**, **Frame rate**. Without the launcher, set the vari
 ## Why the game's speed cannot change
 
 The game is not run faster. Its three loops, its physics, its sound and its clocks do not know that this exists: no value goes back into the
-game's memory. The plan of 2026-12-15 ([uncapped-fps-roadmap.md](uncapped-fps-roadmap.md)) asked for this, because the simulation runs in fixed
+game's memory. The plan of 2026-12-15 ([uncapped-fps-roadmap.md](history/uncapped-fps-roadmap.md)) asked for this, because the simulation runs in fixed
 steps of 1/30 s.
 
 **Measured**, `tools/scene_times.py`. The show before the match is the same every time. Seconds from its start to three of its camera cuts:
@@ -124,7 +124,7 @@ The game used 2.6 GB of main memory in the 4K run.
 
 "4 slowed cores" is four of the test PC's cores with a second program keeping each half busy. An i5-4690K is slower still.
 
-All matches of the day, old and new build, also with less processor, memory and graphics memory: [benchmark](benchmark-2026-12-28.md).
+All matches of the day, old and new build, also with less processor, memory and graphics memory: [benchmark](history/benchmark-2026-12-28.md).
 
 ## Limits
 

@@ -1,4 +1,4 @@
-/* Ray tracing test on one recorded frame ("The small test", docs/pc-port-roadmap.md). A program of its own: nothing of it is in
+/* Ray tracing test on one recorded frame ("The small test", docs/history/pc-port-roadmap.md). A program of its own: nothing of it is in
  * the game. Reads a scene file (stadium, moving meshes, camera, sun and depth), builds the two acceleration structures, traces
  * one ray per pixel to the sun and prints the graphics card's time for each step.
  *

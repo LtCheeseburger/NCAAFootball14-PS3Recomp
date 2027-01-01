@@ -1,6 +1,6 @@
 # NCAA Football 14 (PS3, BLUS31159) — Static Recompilation Plan
 
-> **What is done and what comes next is in [docs/roadmap.md](docs/roadmap.md).** This page keeps the technical history. Its
+> **What is done and what comes next is in [docs/roadmap.md](roadmap-2026-12-27.md).** This page keeps the technical history. Its
 > roadmaps, frame rates and "next tasks" describe the dates they carry, not today.
 
 Base tool: **ps3recomp** (https://github.com/sp00nznet/ps3recomp, MIT).
@@ -26,17 +26,17 @@ kickoff and play selection with the refreshed CFBR mirror. Record the executable
 folders for every measurement. Check the local mirror against the installed update
 before diagnosing unexpected menu content as a rendering regression.
 
-See [the December 13 rendering checks](docs/rendering-2026-12-13.md) for the
+See [the December 13 rendering checks](rendering-2026-12-13.md) for the
 kickoff index split, shadow texture bindings and limits of single-frame replays.
 
 **Rule:** the recomp is built against **one pinned executable**. Mods are data and must load on top of that executable, never be baked into it.
 
 ---
 
-> **Current roadmap:** [docs/roadmap.md](docs/roadmap.md) sorts all open work into needs, wants, nice to haves and huge
+> **Current roadmap:** [docs/roadmap.md](roadmap-2026-12-27.md) sorts all open work into needs, wants, nice to haves and huge
 > upside, and says when each need is done. The plans below stay as detail and history.
 >
-> **Forward plan:** [docs/road-to-good.md](docs/road-to-good.md) defines "good", orders the
+> **Forward plan:** [docs/road-to-good.md](road-to-good.md) defines "good", orders the
 > remaining work (M0-M7) and has a goal prompt for an agent session. It supersedes the roadmap below.
 
 ## Roadmap to a full recomp (2026-12-11, replaced by docs/roadmap.md)
@@ -58,7 +58,7 @@ setting fixed while comparing `RT_MIPCHAIN=0` and `1`. Then compare
 `RSX_RRC_RT=0` and `1` with mip sampling fixed. Verify the five levels of
 the 512×512 mask, the 1×1 exposure input and the final composite. Check
 the 320×180 surface separately because a depth-only clear retains colour.
-See [December 13 measurements](docs/rendering-2026-12-13.md).
+See [December 13 measurements](rendering-2026-12-13.md).
 
 1. Mirrored jersey numbers/decals (texture address mode or coordinate flip).
 2. Check remaining skin and helmet shading after the packed normal fix in 0040.
@@ -306,7 +306,7 @@ NCAAFB14/
   All 15 experimental frames passed first-region, full-image and reader checks.
   The full series applied on a clean export of de4f0903. All 26 changed
   runtime files matched the applied toolkit after line-ending normalization.
-- See [renderer handoff](docs/renderer-handoff.md) for evidence, commands,
+- See [renderer handoff](../renderer-handoff.md) for evidence, commands,
   capture limitations, and comparison results. Outstanding work includes
   persistent crowd history, exposure, reproducible night lighting and menu
   startup stability. Keep experimental patches separate from the automatic
@@ -318,7 +318,7 @@ NCAAFB14/
 
 ## Unified roadmap (2026-12-15, replaced by docs/roadmap.md)
 
-**Current order of work and hardware targets: [optimization plan](docs/optimization-plan.md).** It moves idle CPU use to
+**Current order of work and hardware targets: [optimization plan](optimization-plan.md).** It moves idle CPU use to
 the front, because the game keeps 9 cores busy and older or 6-core PCs do not have them. The table below stays as the overview.
 
 Order: correctness, speed, scalability, then enhancements. This replaces the Phase 7 order above.
@@ -326,14 +326,14 @@ On that day only stage 1 was built and stadium frames ran at 13-24 FPS. On 2026-
 
 | Stage | Goal | Plan | Done when |
 |--:|---|---|---|
-| 1 | Field texture and uniforms correct | [Renderer handoff](docs/renderer-handoff.md) | **Done.** Crowd history, exposure and night lighting stay open |
-| 2 | Know where the time goes | [Performance baseline](docs/performance-baseline.md) | **Done**, except GPU time per pass and guest thread time (item M0) |
-| 3 | Stable 30 FPS, the game's own gameplay rate | [60 FPS roadmap](docs/60fps-roadmap.md), M0 to T3 | Every scenario at 30, 1% low at least 27 |
-| 4 | Stable 60 FPS | [60 FPS roadmap](docs/60fps-roadmap.md), A1 to T4 | 16.7 ms in play, and gameplay timing proven unchanged |
-| 5 | Settings, window modes, first enhancements | [Settings design](docs/graphics-settings-design.md), [modern graphics](docs/modern-graphics-roadmap.md) wave 1 | *Original PS3* preset identical to no settings at all |
-| 6 | Internal resolution to 4K | [Resolution scaling](docs/resolution-scaling-roadmap.md) | Full game at 2x and 3x with no new defect |
-| 7 | Above 60 FPS | [Uncapped FPS](docs/uncapped-fps-roadmap.md) | Extra frames drawn between fixed simulation steps |
-| 8 | Depth, UI split, temporal features | [Modern graphics](docs/modern-graphics-roadmap.md) waves 2-4 | Per feature |
+| 1 | Field texture and uniforms correct | [Renderer handoff](../renderer-handoff.md) | **Done.** Crowd history, exposure and night lighting stay open |
+| 2 | Know where the time goes | [Performance baseline](../performance-baseline.md) | **Done**, except GPU time per pass and guest thread time (item M0) |
+| 3 | Stable 30 FPS, the game's own gameplay rate | [60 FPS roadmap](60fps-roadmap.md), M0 to T3 | Every scenario at 30, 1% low at least 27 |
+| 4 | Stable 60 FPS | [60 FPS roadmap](60fps-roadmap.md), A1 to T4 | 16.7 ms in play, and gameplay timing proven unchanged |
+| 5 | Settings, window modes, first enhancements | [Settings design](graphics-settings-design.md), [modern graphics](modern-graphics-roadmap.md) wave 1 | *Original PS3* preset identical to no settings at all |
+| 6 | Internal resolution to 4K | [Resolution scaling](resolution-scaling-roadmap.md) | Full game at 2x and 3x with no new defect |
+| 7 | Above 60 FPS | [Uncapped FPS](uncapped-fps-roadmap.md) | Extra frames drawn between fixed simulation steps |
+| 8 | Depth, UI split, temporal features | [Modern graphics](modern-graphics-roadmap.md) waves 2-4 | Per feature |
 
 ```
 1 correct --> 2 measured --> 3 stable 30 --> 4 stable 60 --> 7 above 60 --+
@@ -356,8 +356,8 @@ Set by the project owner. It decides what to work on next; the stages above keep
 
 | Order | Phase | State |
 |--:|---|---|
-| 1 | Rendering pipeline, synchronization and frame pacing | Pacing and freeze fixes in, see [frame pacing](docs/frame-pacing.md). Ten boots passed on a full build. A full game still to test |
-| 2 | CPU polling, SPU jobs and threading | **In progress**: 9.0 to 5.5 busy cores, 4.6 with the optional sleep switch, see [CPU threads](docs/cpu-threads.md) |
+| 1 | Rendering pipeline, synchronization and frame pacing | Pacing and freeze fixes in, see [frame pacing](../frame-pacing.md). Ten boots passed on a full build. A full game still to test |
+| 2 | CPU polling, SPU jobs and threading | **In progress**: 9.0 to 5.5 busy cores, 4.6 with the optional sleep switch, see [CPU threads](../cpu-threads.md) |
 | 3 | Physics, animation, AI and gameplay timing | |
 | 4 | Stable 30 FPS, then validated 60+ FPS | |
 | 5 | Modern graphics settings and renderer improvements | |
@@ -367,7 +367,7 @@ Set by the project owner. It decides what to work on next; the stages above keep
 
 ### Function map (2026-12-18)
 
-[Naming the game's functions](docs/function-naming.md) covers 28,053 of 96,812 real PPU functions (2026-12-25). 10,693 of those names
+[Naming the game's functions](../function-naming.md) covers 28,053 of 96,812 real PPU functions (2026-12-25). 10,693 of those names
 say what the function is or does. Next: follow the named menu functions into the engine code they call.
 
 **Build finding:** 87.6% of the generated C++ (5.80 of 6.62 GB) is read-only data decoded as code. Stopping the lift at

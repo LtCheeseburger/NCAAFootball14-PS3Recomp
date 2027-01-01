@@ -1,4 +1,4 @@
-# Rendering scoreboard (docs/road-to-good.md M0).
+# Rendering scoreboard (docs/history/road-to-good.md M0).
 #
 #   scoreboard.ps1 [-Build] [-Scenes S1,S6] [-Baseline <summary.json>] [-SetBaseline]
 #

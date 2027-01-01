@@ -1,6 +1,6 @@
 # Ray-traced shadows: the small test
 
-Done 2026-12-27, as planned in the [PC port plan](pc-port-roadmap.md#the-small-test). It is a program of its own, `tools/raytest`; nothing of it is in the game.
+Done 2026-12-27, as planned in the [PC port plan](history/pc-port-roadmap.md#the-small-test). It is a program of its own, `tools/raytest`; nothing of it is in the game.
 
 **Shelved by the owner the same day: it will not be built into the game or shipped.** The program stays here as a record.
 

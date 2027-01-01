@@ -82,7 +82,7 @@ uint32_t guest32(uint32_t a) { uint32_t v; memcpy(&v, vm_base + a, 4); return _b
 
 bool limited_to_30()
 {
-    /* A test, NCAA_CUTSCENE_FPS=60: one tick per frame instead of two (docs/60fps-roadmap.md, T4). The count is
+    /* A test, NCAA_CUTSCENE_FPS=60: one tick per frame instead of two (docs/history/60fps-roadmap.md, T4). The count is
      * read by this thread and by the vblank handler, which it also runs. */
     const uint32_t word = s_cutscene60 ? guest32(LIMIT) : 0;
     if (word && guest32(word) == 2) { const uint32_t one = _byteswap_ulong(1); memcpy(vm_base + word, &one, 4); }

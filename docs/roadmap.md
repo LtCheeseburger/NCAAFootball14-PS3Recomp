@@ -1,191 +1,1366 @@
-# NCAA Football 14 PC recomp: roadmap
+# Roadmap to 1.0
 
-December 27, 2026, checked against the code, the test runs and the release. This is the one list of what to do and why. It replaces the milestones in
-[road-to-good.md](road-to-good.md), the unified roadmap and phase order in [PLAN.md](../PLAN.md), and the order of
-work in [optimization-plan.md](optimization-plan.md). Those pages keep the technical detail.
+December 29, 2026, updated December 31. A plan for a complete PC version of NCAA Football 14 that other people can build on.
 
-What comes after release 2.0, a game that feels made for PC (native menus, Exit Game, 4K), has its own page:
-[pc-port-roadmap.md](pc-port-roadmap.md).
+This is the one plan. The older ones are in [history/](history/README.md) and no longer count. How things work is in the pages listed in [README.md](README.md). Performance is left out on purpose: the speed work is finished for now and in the main version. [Where the old items went](#where-the-old-items-went) shows that nothing got lost.
 
-## The four groups
+## In short
 
-| Group | Test for being in it |
-|---|---|
-| **Needs** | Without it, nobody can rely on this to play a season. Release 1.0 waits for all of them |
-| **Wants** | It makes this clearly better than the console version. Release 2.0 |
-| **Nice to have** | Good, small or optional. Done when convenient, never ahead of a need |
-| **Huge upside** | Uncertain, but could change what the project is. Each gets a small test first, and more only if the test works |
+1.0 is three things: the whole game works, it behaves like a PC program, and it can be modded in two ways.
 
-Size is relative effort: S, M, L, XL.
+- **Asset mods** change files: textures, menus, uniforms, team data. They sit in a folder on top of the original, which is never written to.
+- **Code mods** are DLLs that change what the game does. They use an interface we write and keep stable, and a searchable map of the game that answers "what do I edit?".
 
-## Where we are
+There are 59 items in six areas. Five of them can wait for 1.1 without breaking a promise. Sizes are relative effort (S, M, L, XL), not dates.
 
-| Area | State |
-|---|---|
-| Boot, menus, exhibition plays | Working. Ten boots in a row reached the stadium on an earlier version. One start on December 26 froze while the stadium loaded; the cause is fixed but not released, see N3 |
-| Speed in the stadium | A full game on the test PC (Ryzen 9 9900X, RTX 4070) at 720p on 2026-12-25: plays 59.8 FPS, slowest 1% 45; cutscenes 29.9, slowest 1% 20. The game itself asks for 60 and 30 |
-| What limits speed | One graphics thread, on the first tester's PC. The test PC and a second tester's (Ryzen 9 5900X, RTX 3070) hold the game's 60 and 30 on average; there only the dips are left. It needs 44% less time per recorded frame since 2026-12-26 ([measurements](performance-baseline.md)) |
-| Processor use | Down from 9.0 to 4.8 busy cores in the stadium, now at 60 FPS in plays instead of 29 |
-| Full game | Four finished without a crash, two of them in one 2-hour run, all with patches up to 0077. **The published version (0079) has not played a full game yet** |
-| Saves, Dynasty | Working on the test PC: settings, an edited roster and Dynasties reload after a restart; a Dynasty went through a whole season into its second year. Every save keeps older versions, and a damaged one repairs itself |
-| Road to Glory | **Never verified** |
-| Release | [PerfTest-Dev](https://github.com/LtCheeseburger/NCAAFootball14-PS3Recomp/releases/tag/PerfTest-Dev): setup program and performance log. Two other PCs have reported: see N10 |
-| Audio | Plays through a full game without a gap on the test PC |
-| Picture | Field and uniforms fixed. Crowd, exposure and night lighting still open. Rain works, though the crowd looks too bright in it; snow never checked |
+**The speed work is in the main version since December 31**, and every loose piece is committed ([GAME-10](#game-10)). The cleanup is under way: [GAME-11](#game-11), [GAME-12](#game-12) and [GAME-13](#game-13).
 
-## Needs
+**No mod has been loaded into the running game yet.** Two of its parts have been seen working: our program replaces game functions, and it has loaded a DLL beside a live match. Three small tests come right after the cleanup:
 
-| # | Item | Why | Done when | Size | State |
-|--:|---|---|---|:-:|---|
-| N1 | **Save the work** | Patches 0055-0060, the idle-worker fix, the launcher and the newest documents exist only as uncommitted files on one PC | Committed, pushed, and a fresh clone builds from it | S | Done 2026-12-24: pushed, and a fresh clone lifts, builds (20 minutes with 8 jobs) and reaches live plays. On one PC only, until they pass their checks: the stutter work (W9) and the loading measurements |
-| N2 | **Shorter build** | 87.6% of the generated C++ is data decoded as code. The build takes 45-60 minutes and runs out of memory with many jobs. Every other item pays this cost | The lift stops at 016D9F00, the remaining functions match the current ones, and the game still reaches gameplay | M | Done 2026-12-24: a new lift takes 54 s and a full build 24 minutes. Plays run on it |
-| N3 | **A full game without a crash** | It is the minimum promise. An older build had a render-thread crash after about 10 minutes that was never explained | Three full games and one 2-hour run with no crash, freeze or lost graphics device, one of the games on original disc data. A hang writes a report | M | **Reopened 2026-12-27.** Passed with patches up to 0077, except on original disc data: three full computer-played games on 2026-12-24, two of them back to back in one 2-hour run, the last in heavy rain at night, and one on 2026-12-25. Patches 0078 and 0079 changed how the graphics thread and the card work together, and their longest run here is about 5 minutes. On 2026-12-26 a test build close to the published one froze once while the stadium loaded. **Cause found and fixed 2026-12-27, not released**: the game cleared a shader patch job's finish signal before the job had read it ([stadium-freeze.md](stadium-freeze.md); `NCAA_SLOT_WAIT=0` goes back, for one release). The stop on three cores was no freeze: the test script had closed the window. Freeze reports now name the build, processor, scene, stuck job and last finished jobs. Two boots with the fix passed. Left: ten boots, then full games on the version to be released, one on an unmodified disc copy |
-| N4 | **Saves that survive** | A season is worthless without them. A save used to be written over the only copy | Save, quit, reload and delete work for settings, rosters and Dynasty | M | Done 2026-12-24, rounded off 2026-12-25: all of it checked in the game. A save replaces the old one only when it is complete (patch 0071), carries the right date (0073) and a checksum, and a damaged one gives way to its newest good version when the game starts (0074). Saves live in *Saved Games*, so a new version of the game or a deleted folder does not touch them. The game deletes without asking, but a deleted save is kept |
-| N5 | **Stable 30 FPS** | It is the game's own rate in cutscenes; plays run at 60 by the game's own choice | Every scene at 30, slowest 1% at 27 or better, on the test PC | L | Close. Plays 60, cutscenes 30. The 0.8 s stutter after every cutscene is gone (2026-12-25). Scene cuts stall for less time: over a full game the slowest 1% of cutscene frames is 20 FPS, up from 13, and the worst frame 135 ms instead of 383. Since 2026-12-28 the faces of a cut are built without SPU jobs and the memory for its textures is taken ahead: slowest 1% of cutscene frames 27.0 to 27.2 FPS in three short matches, 23.5 to 24.0 without the second change ([how](cutscene-stalls.md)). What is left is the game's own code building the next scene. The stadium load stopped for up to 3 s at a time on the first start of a day, because Windows read `game.dll` piece by piece. Since 2026-12-27 it is read ahead: no stop over 0.5 s in three first starts from a hard disk ([how](loading-pauses.md)). Ten boots and a full game with these changes are open |
-| N6 | **Correct game speed** | Clocks are right. Running, kicking, animation and AI timing are unproven | The [timing table](60fps-roadmap.md#does-more-fps-change-the-game) measured at 30 and compared with console footage or an emulator | M | Clocks only |
-| N7 | **Dynasty** | The long-term mode, and the reason saves and stability matter | Create, play a game, simulate a full season, recruit, start year two | L | Done 2026-12-24 on the test PC: all five steps, with coach changes and saves in between. The one game played went by Super Sim after the first play |
-| N8 | **Complete audio** | Commentary and crowd carry the presentation | One full game with commentary, crowd, band and music, and no gaps | M | No gap in plays on the test PC since 2026-12-25: the sound job is 3.6 times faster (patch 0076), and a late block is bridged (0075). Checked by counting blocks over a full game. Open: listening for commentary, crowd, band and music in one, and slower PCs |
-| N9 | **Finish the picture** | Crowd, exposure and night games differ from the reference; weather is unknown | Day, night, rain and snow captures reviewed, each difference fixed or explained | L | Partly done |
-| N10 | **Ordinary PCs** | Only one very fast PC has ever run it | Stable 30 on a real 6-core PC | M | First real one measured on 2026-12-26, a Ryzen 5 2600X with a Radeon RX 5500 XT: plays 23 FPS, cutscenes 26, limited by the graphics thread. Patches 0078 and 0079 followed from its log. By the test PC's numbers it should now hold 30 in both; its next [log](perf-test.md) will show. A second PC, a Ryzen 9 5900X with an RTX 3070, averages 59 in plays and 30 in cutscenes, with dips from first-time shaders (from a picture of its summary; the log and its version are not known). It has 12 cores, so it does not settle this item. Since 2026-12-28 the graphics thread and LoopSimulation sleep instead of polling: on four slowed cores of the test PC cutscenes went from 17 to 30 FPS and plays from 33 to about 50 ([how](cpu-threads.md)). Not released |
-| N11 | **Setup that checks itself** | Wrong or outdated game files looked like renderer bugs before | A first-run check names the bad file. One other person builds it from the README alone | S | Done on this PC: the release makes the game on the player's PC, checks the files first and needs no build tools ([how](setup-program.md)). Two other people have played on their own PCs, one of them after help with an unusual update file. A setup known to come from the README alone is open |
+| Test | Question | Why first |
+|---|---|---|
+| [CODE-1](#code-1) | Can we hook any function? | Replacing one works. Open are the cost of keeping all of them separate, and calling the original afterwards. |
+| [ASSET-3](#asset-3) | Does the game take a file from a loose folder? | First an exact copy, then a changed one, then a slightly larger one. Decides the asset system and the menu work. |
+| [MENU-1](#menu-1) | What do the menus ask for? | One evening. Gives the first page of the public map and shows how settings work inside. |
 
-What N5 still lacks is an end to the stalls at scene changes, mostly outside the renderer. Over a full game the graphics thread needs 9 ms
-for a typical stadium frame and 13 ms for the slowest 1% (measured on 2026-12-24). Slower PCs (N10, W10) needed these steps, all done by 2026-12-26:
+## What changed on December 31
 
-1. A replay benchmark: the graphics thread runs on recorded commands without the game, so a change can be judged in about a minute.
-2. Cheaper draws: stop hashing the same programs, copying unchanged constants and rebuilding identical descriptors (Q2, Q3).
-3. Keep meshes that did not change in video memory (M1), and stop waiting for the GPU before each batch (A1).
+The merge, a cleanup step, and your first four decisions.
 
-If a real 6-core PC then falls short of 30 in heavy shots, W1 becomes a need.
+- **The speed work is in the main version.** A fresh copy takes all 127 patches and ends up with exactly the tested toolkit. The loose pieces are committed, each on a branch of its own. ([GAME-10](#game-10))
+- **Cleaning up is a step of its own.** It comes right after the merge. Our own code turned out small, about 19,000 lines. The weight is in the 127 toolkit patches, their 224 switches and nine overlapping plans. ([GAME-11](#game-11))
+- **All PC menus are part of 1.0.** You want mouse, sharp letters and PC wording in the first full release. That is three more items, and 1.0 comes later because of them. ([MENU-8](#menu-8))
+- **Mods get a format of their own.** You chose a new format over extending .cfxmod. OpenCFX Editor needs an export for it. ([ASSET-2](#asset-2))
+- **Road to Glory no longer holds up 1.0.** One evening shows what works, and a label says so. ([GAME-7](#game-7))
+- **One more setup run is coming.** The December 30 release already asked for one. The build that accepts hooks needs another, so every other change of that kind waits for it. ([CODE-2](#code-2))
 
-## Wants
+## The starting line
 
-| # | Item | What the player gets | Needs first | Size | State |
-|--:|---|---|---|:-:|---|
-| W1 | **Graphics on several cores** (A2, A3) | The speed for 60 FPS and for older PCs. The largest and riskiest engineering item | N5 | XL | Begun 2026-12-28, off by default (`RSX_JOBS=3`, `RSX_RECORD_THREAD=1`): helper threads check the textures and a second thread sends the drawing commands. 0.8 to 1.3 ms less of 7 to 11 ms per recorded frame, about 1 ms less in matches, same pictures ([patch 0091](upstream.md)). Next: checksums and conversion of meshes. Ten boots and a full game are open |
-| W2 | **60 FPS in plays** (U2, T4) | Reached on the test PC on 2026-12-24 without changing the game, which asks for 60 itself. Left: the timing table (N6) and slower PCs (W1) | N6 | M | Partly: reached on two fast PCs |
-| W3 | **Settings and window modes** (B1, R1, U1) | Borderless, any window size, VSync, frame limiter, a settings file | N1 | M | Not built, but the frame rate can be chosen since 2026-12-28 (X4). With W4 to W6 on, the picture already follows any window size; their choices are in `run\picture.txt` |
-| W4 | **16x anisotropic filtering** | A sharp field into the distance. Best result for the effort | - | S | Built 2026-12-27, **not released**. Off by default: [picture options](picture-options.md) |
-| W5 | **1080p to 4K rendering** (R2-R4) | The largest visible improvement. The GPU already has room | - | L | Built 2026-12-27, **not released**. Off by default. 4K costs 1.4 to 1.6 ms of GPU time on the test PC. Ten starts up to the kick-off passed. Left: full games at 1440p and 4K, a slower card |
-| W6 | **Edge smoothing** | FXAA first, then SMAA, plus sharpening | - | M | Built 2026-12-27, **not released**. Off by default. About 0.1 ms or less each |
-| W7 | **Mod folders** | Load College Football Revamped and other mods from a folder, without replacing original files | N3 | M | Not built |
-| W8 | **Finished launcher** | Presets, safe start. Folder pickers, file check and setup are done | N11, W3 | M | Partly |
-| W9 | **No first-play stutter** | Shaders and pipelines prepared in the background | N5 | M | Built 2026-12-26, **not released**. In one run each, waiting for shaders fell from 2.6 s to 0.02 s once the list of pipelines was known. Left: a slow card, a true first start, a check of the picture in the game |
-| W10 | **2013-class PCs at 30** | Four-core machines from the year the game came out | N10, W1 | L | Begun 2026-12-28, **not released**. Four slowed cores of the test PC, still faster than those of an i5-4690K: cutscenes 30 FPS, plays about 50, no stop over 0.12 s ([numbers](cpu-threads.md)). A Haswell processor and a GTX 780 or R9 290X have all that the program asks for. Left: a real one |
-| W11 | **Road to Glory** | Create a player, finish a season, reload | N4, N7 | M | Never verified |
-| W12 | **Lower input delay** (U5) | Newest controller state on every step, short presses never lost | W3 | S | Not built |
-| W13 | **Automatic save backups** | The launcher keeps the last copies of every save, so one bad save cannot end a season. **Done 2026-12-25**: the last 10 of each and one per day for 14 days, put back with **Saves** | N4 | S | Done |
-| W14 | **Import RPCS3 saves** | Players bring the Dynasty they already have. **Saves** in the launcher copies them from RPCS3, or from a PS3 once they are unlocked there. A profile and rosters from RPCS3 load in the game (2026-12-25); a Dynasty from there is untested | N4 | M | Built. A Dynasty from RPCS3 is untested |
-| W15 | **60 FPS cutscenes, optional** | The game asks for 30 there (`func_00F32B90` sets the interval). Tested 2026-12-24 with `NCAA_CUTSCENE_FPS=60`: 54 FPS on average, and the one shot seen at both rates has the same length and speed ([T4](60fps-roadmap.md#t4-ask-the-game-for-60)). Open: more sound gaps at 60, more shots to compare, a switch in the launcher. 30 stays the default | N6 | S | Tested. No switch in the launcher |
-| W16 | **Update button in the launcher** | Testers and players stay on the newest version. Asks before it downloads anything | W8 | S | Not built |
-| W17 | **Heaviest jobs as native code** | Lower processor use. The five job workers use about 1.8 cores in plays and the sound job 0.35 (2026-12-25). Rewrite one, compare its results with the generated version on the same input, measure, then decide on the next | N8 | L | Not built |
-| W18 | **A game built for the player's processor** | Setup compiles on the player's PC, so it uses AVX2 and FMA where the processor has them. **Done 2026-12-25**, with the same results to the last bit in the tests | N11 | S | Done |
+Works today:
 
-W3 to W6 mostly use the GPU, so they can run beside the speed work. They must not delay N3 to N5.
-W4 and W5 are the first visible upgrades to do, then W7.
+- Plays hold 60 frames a second on the test PC and use less than two processor cores. This speed work passed ten starts and a full game and is in the main version since December 31. The plan does not repeat it.
+- Setup checks the player's own game files and builds the game on their PC.
+- Menus, exhibition games and a Dynasty season into year two work on the test PC.
+- Saves replace the old one only when complete, repair themselves and keep backups.
+- Field, uniforms and score bar are right. A set of modern picture options, up to 8K and ultrawide, is built and switched off.
+- Our own code can replace a game function, and every one of the 96,812 functions has a name.
 
-## Nice to have
+Not there yet:
 
-| Item | Note | Size |
-|---|---|:-:|
-| Brightness, contrast, saturation | Built 2026-12-27, off by default: [picture options](picture-options.md) | S |
-| Supersampling, FSR 1 upscaling | Built 2026-12-27, off by default | S |
-| Sharper shadows | 2x and 4x shadow maps built 2026-12-27, off by default | M |
-| Bloom, glare and depth-of-field controls | Built 2026-12-27, original by default | M |
-| Ambient occlusion | Built 2026-12-27, off by default | M |
-| Better grass | Turf and 3D blades built 2026-12-27, off by default: [picture options](picture-options.md#grass). Not checked in motion, rain or snow | M |
-| HDR output | Built 2026-12-27, off by default. Still to be judged by eye on more than one display | L |
-| In-game settings overlay | After W3 | M |
-| Button icons for the connected controller | Probably a texture swap, after W7 | S |
-| Local multiplayer check | Up to 4 pads are supported in code; needs a real test | S |
-| Compiler tuning (PGO, LTO) | Gain unknown. After N5 so the profile is right | M |
-| Sending general fixes to ps3recomp | Fewer patches for us to carry. Candidates are marked in [upstream.md](upstream.md) | M |
-| Benchmark page in the launcher | Collects results from other PCs | S |
-| Automatic test player | Plays a match on every new build and reports crashes, freezes and slowdowns. The scripts used for N3 are the start of it | M |
-| Free camera and photo mode | Shares its first step with X4. The camera matrix [is found](camera-and-light.md); moving it is not tried | M |
-| Dynasty exporter | Stats, recruits and schedules in a spreadsheet or web page. Build it with X5 | M |
-| Full function documentation | [29.0% have names](function-naming.md), 11.0% say what the function does. Name what a feature needs, not everything | XL |
+- The function name tools, the web broadcast, the online login and the helmet test are on branches of their own, not in the main version.
+- There is no mod folder and no loader for other people's DLLs. Everything about them below is design, backed by what we found in the code.
+- Road to Glory, snow and more than one player were never tested.
+- Settings are spread over two text files, and the game's own questions are not shown.
 
-## Huge upside
+## What 1.0 means
 
-Run the small test before planning anything larger. Ranked by payoff against cost.
+Each line can be checked by somebody who did not build it. 1.0 is out when all of them are ticked.
 
-| # | Bet | Why it could be big | Why it might work | Small test | Main risk |
-|--:|---|---|---|---|---|
-| X1 | **A modding platform** | New playbooks, AI, sliders, menus and Dynasty rules, changed in code and not only in data files | The menus are scripts that call the game through **one** function, 0056D39C. 2,699 of the functions behind it already have names | Log every menu call, then change the result of one from outside the game | Gameplay code is less mapped than menus. Better since 2026-12-25: the [player states](gameplay-states.md) are listed, from reading the code and not yet from a live play |
-| X2 | **HD texture packs with live reload** | Modern uniforms, fields and helmets, seen in the game seconds after saving | Textures already pass through our decoder with a checksum. Your OpenCFX Editor knows the formats | Replace one helmet texture by its checksum while the game runs | Fields and jerseys are assembled while running, so their parts must be replaced instead |
-| X3 | **Steam Deck and Linux** | A portable NCAA 14 | ps3recomp has a Vulkan backend, and its README reports a game running under Proton | Start the current build under Proton and see how far it gets | Four small cores, so it probably depends on W1 |
-| X4 | **120 FPS and above** | Modern smoothness with the original game speed | Extra pictures are drawn between the game's own, so physics never changes. The same data enables DLSS and FSR | **Built 2026-12-28, not released**, off by default (`RSX_FPS`): [165 a second on a 165 Hz display, 880 uncapped at 720p, 120 at 4K with every option](in-between-pictures.md). Ten starts up to the kick-off passed. Left: full games | Text and the score bar keep the game's rate |
-| X5 | **Live game data** | Stream overlays, league websites and automatic box scores for online leagues | `peek_guest.py` already reads the running game's memory | Show score, clock and down in a browser page | Addresses move, so each value needs a stable route |
-| X6 | **More EA PS3 sports games** | One toolset, several games | Much of the work concerns EA's job system, audio and graphics code, which other titles may share | Run the SPU module extractor on a second game you own and count matches | The sharing is an assumption |
-| X7 | **Online play and shared Dynasty** | Friends in one Dynasty again | 829 classes already have names, and most are messages to EA's servers | List what the game asks for when Dynasty goes online. Research only | Needs a complete replacement server. The hardest item here, with open legal questions |
-
-**Recommended first bets:** X1 and X2. Both build on W7 and on tools you already have. X5 is a cheap third.
+- [ ] It starts, plays and quits on the original disc and on College Football Revamped. ([GAME-2](#game-2), [ASSET-7](#asset-7))
+- [ ] Ten starts, three full games and one two-hour run finish without a crash or a freeze. ([GAME-2](#game-2), [SHIP-3](#ship-3))
+- [ ] A Dynasty goes through a season into its second year, and its saves survive. ([SHIP-3](#ship-3))
+- [ ] Road to Glory was tried, and its label says what does not work. ([GAME-7](#game-7))
+- [ ] Running, kicking, animation and AI timing match the console. ([GAME-4](#game-4))
+- [ ] Day, night, rain and snow were each compared with the reference. ([GAME-6](#game-6))
+- [ ] Every setting can be changed in the launcher and in the game, and none of them can lock a player out. ([APP-1](#app-1), [MENU-4](#menu-4))
+- [ ] A mod folder changes the game's look and data without writing to an original file. Removing it restores the game exactly. ([ASSET-3](#asset-3), [ASSET-6](#asset-6))
+- [ ] A DLL built only from the public kit changes behaviour in a live play. ([CODE-8](#code-8))
+- [ ] Two people outside the project each built a working mod from the guides alone. ([SHIP-1](#ship-1))
+- [ ] A broken mod is named, and the next start works. ([CODE-9](#code-9), [ASSET-8](#asset-8))
+- [ ] Someone who had only the README set the game up. ([SHIP-4](#ship-4))
+- [ ] Every question the game asks appears on screen, and the player answers it. ([APP-8](#app-8), [GAME-8](#game-8))
 
 ## Order of work
 
-| Stage | Do | Beside it | Move on when |
+The areas run side by side. The steps say what has to be finished together. Version numbers are suggestions.
+
+| Step | Version | Result | Items |
 |---|---|---|---|
-| **1. Safe and solid** (N3 is open again) | N3, N4, W13 (N1 and N2 are done) | W15 test | Three full games finish and a save reloads |
-| **2. Playable season** | N5, N7, N8 | N6, N9, W3, W4, W14, automatic test player | Scene changes no longer stall and a Dynasty season completes |
-| **3. Release 1.0** | N10, N11 | W7, W16, W18, trial of W17, small tests for X1, X2 and X5 | Someone else builds it and plays a season on an ordinary PC |
-| **4. Better than console** | W1, W5, W8, W9 | W6, W12, small test for X3 | Graphics work at most 14 ms per frame on the test PC |
-| **5. Release 2.0** | W2, W10, W11 | Nice to have | 60 FPS with unchanged gameplay, or a clear answer that it cannot be done |
-| **6. Release 3.0** | The [PC port](pc-port-roadmap.md) | | Its own page has the steps |
-| **7. Bets that passed their test** | X1 to X7 | | Decided one at a time |
+| 1. Merge | none | One version with everything in it. The speed work is in, the loose pieces are left. | [GAME-10](#game-10) |
+| 2. Clean up | none | Remove dead weight before anything new is built on it. The game must look and run exactly as before. | [GAME-11](#game-11), [GAME-12](#game-12), [GAME-13](#game-13) |
+| 3. First tests | none | Small tests that decide the design of the rest, plus the first tests listed under ASSET-3 and MENU-5. | [GAME-1](#game-1), [APP-1](#app-1), [ASSET-1](#asset-1), [CODE-1](#code-1), [MENU-1](#menu-1) |
+| 4. Steady base | 0.7 | A version people can simply play. Everybody has to run setup again once, and it happens here. | [GAME-2](#game-2), [GAME-3](#game-3), [GAME-4](#game-4), [GAME-5](#game-5), [GAME-9](#game-9), [APP-2](#app-2), [APP-3](#app-3), [APP-6](#app-6), [APP-7](#app-7), [APP-8](#app-8), [ASSET-2](#asset-2), [CODE-2](#code-2) |
+| 5. Asset mods | 0.8 | The first release with a mod folder, for people who want to try it. | [GAME-7](#game-7), [GAME-8](#game-8), [APP-4](#app-4), [APP-5](#app-5), [ASSET-3](#asset-3), [ASSET-4](#asset-4), [ASSET-5](#asset-5), [ASSET-6](#asset-6), [ASSET-8](#asset-8), [CODE-3](#code-3) |
+| 6. Code mods and menus | 0.9 | The kit, the map and our own menus, for testers. The interface may still change. | [GAME-6](#game-6), [ASSET-7](#asset-7), [ASSET-9](#asset-9), [ASSET-10](#asset-10), [ASSET-11](#asset-11), [CODE-4](#code-4), [CODE-5](#code-5), [CODE-6](#code-6), [CODE-7](#code-7), [CODE-8](#code-8), [CODE-9](#code-9), [MENU-2](#menu-2), [MENU-3](#menu-3), [MENU-4](#menu-4), [MENU-5](#menu-5), [MENU-8](#menu-8), [MENU-9](#menu-9), [MENU-10](#menu-10) |
+| 7. Freeze | 0.9.x | Outsiders build with it, we fix what stopped them, then the interface is final. | [CODE-10](#code-10), [MENU-6](#menu-6), [MENU-7](#menu-7), [SHIP-1](#ship-1), [SHIP-2](#ship-2) |
+| 8. Release | 1.0 | Test the exact files, on other people's PCs, and publish. | [SHIP-3](#ship-3), [SHIP-4](#ship-4), [SHIP-5](#ship-5), [SHIP-6](#ship-6), [SHIP-7](#ship-7) |
 
-Done on 2026-12-24: saves with automatic backups (N4, W13), Dynasty (N7), the long runs of N3 except the one on original disc data, and the
-60 FPS cutscene test (W15). Done on 2026-12-25: the stutter after every cutscene, the sound gaps, saves that repair themselves, and a game
-built for the player's processor (W18). Done on 2026-12-26: graphics work nearly halved (patches 0078 and 0079).
+The longest chain is GAME-10, CODE-1, CODE-2, CODE-3, CODE-4, then the game interface, the kit and the freeze. If 1.0 should come sooner, this is where time counts.
 
-**Next, in order** (the owner moved W9 and W1 forward on 2026-12-26):
+## The items
 
-1. The freeze (N3) and the loading pause (N5): both fixed, ten boots and a full game left.
-2. First-play stutter (W9): the remaining checks.
-3. Full games on that build, before it is released (N3).
-4. Graphics on several cores (W1, W10).
-5. Game speed (N6) and the open picture faults (N9).
+*Can wait* marks what may move to 1.1.
 
-A crash or a failed setup in a tester's log goes ahead of all of them.
+### A game you can trust
 
-## Not planned
+Everything the disc offers works, on the original disc and on College Football Revamped, and one command can prove it again after every change.
 
-| Item | Reason |
+**Finished when:** Both discs pass the automatic run, every mode has a written verdict, and the timing table is filled in.
+
+<a id="game-10"></a>
+
+#### GAME-10: One version with everything in it
+
+Size M; step 1; needs nothing; partly built; before: Step 0 of the PC port plan.
+
+Finished work that exists in one uncommitted folder can be lost in a minute. And every item below would otherwise be built on a version nobody else has.
+
+**Changed on December 31:** The speed work is merged, the loose pieces are committed, and the documents and this plan are in the main version.
+
+**Today:** The main version holds the speed work (14 commits with 37 more toolkit changes), ultrawide, sizes up to 8K, the time display in setup, the mod package install, the research on loose files, snow and native parts, and this plan. Four pieces stay on branches of their own, on the owner's PC:
+
+| Branch | What | Before it can be merged |
+|---|---|---|
+| `online-server-testing` | Two test games log in to a community server | Its toolkit change has the number 0100, which is taken |
+| `function-names` | A name for every function | The decision about EA's own names, and two files that quote a few |
+| `web-broadcast` | A match on a website, with its own cameras | A game built with `broadcast/tap/webcast-host.patch` |
+| `helmet-pop-off` | Helmets that come off | [CODE-10](#code-10), once mods can be loaded |
+
+- Done: merge the speed work, commit every loose piece, bring the documents and this plan in
+- Done: a fresh copy builds, its `game.dll` is the tested one, and all tests pass
+- Left: ten starts and one full game on that build
+
+**Done when:** A fresh copy of the main version builds and passes ten starts and a full game, and no finished work exists in only one place.
+
+<a id="game-11"></a>
+
+#### GAME-11: Our own toolkit copy instead of 127 patches
+
+Size L; step 2; needs [GAME-10](#game-10); not started.
+
+This is where most of the weight is. Whoever wants to change the picture has to find out which of 61 patches touched a line, and the mod and menu work will add more.
+
+**Changed on December 31:** New. It comes from your wish to clean up before building on.
+
+**Today:** Our changes to the toolkit are 127 patch files. 61 of them change the same renderer file, which now has almost 13,000 lines. Only 7% of the added lines were replaced by a later patch, so squashing them alone would save little.
+
+- Put the toolkit with our changes into a repository of its own, as ordinary commits
+- Move our features, such as the picture options and the pictures in between, out of the large renderer file into files of their own
+- Point the build and the release tools at it
+- Offer the general fixes to the toolkit's author, on your word
+
+**Done when:** The patch folder is gone. The toolkit was the same, file by file, before the split. After it, recorded frames look identical, all tests pass, and ten starts and a full game are clean.
+
+**First test:** Turn the 127 patches into commits and compare the result with today's toolkit. Nothing may differ.
+
+**Risk:** Updates from the toolkit's author have to be merged by hand, as today. Some toolkit folders belong to the setup recipe. A change there makes every player run setup again, so it waits for CODE-2.
+
+<a id="game-12"></a>
+
+#### GAME-12: Old switches and dead code out
+
+Size M; step 2; needs [GAME-11](#game-11); not started.
+
+Every switch is a second version of the program that nobody tests.
+
+**Changed on December 31:** New. It comes from your wish to clean up before building on.
+
+**Today:** Our own code is small: about 19,000 lines, with almost nothing copied. The toolkit patches add 224 switches, though. 75 are used by our own code, 108 appear only in documents, and 41 are mentioned nowhere else. Many keep an older way of doing something alive. Whether there are functions nobody calls was not checked.
+
+- Start with the 41 switches nobody mentions
+- Remove the old code behind a switch together with the switch
+- Keep what the launcher, the tests and the measuring tools use
+- Keep the off switches of the December 30 release until 0.7 is out
+- Let the compilers list functions nobody calls, and remove ours
+
+**Done when:** Every switch that is left stands in one list with its purpose. Recorded frames look identical, all tests pass, and speed has not dropped.
+
+**Risk:** Some old code is a fallback for a PC we do not own. Anything that depends on the graphics card stays until it was tried on AMD and Intel.
+
+<a id="game-13"></a>
+
+#### GAME-13: One plan and a tidy workshop
+
+Size S; step 2; needs [GAME-10](#game-10); partly built.
+
+Nobody could tell which plan counted, and old copies hid the few that still held unsaved work.
+
+**Changed on December 31:** The documents are sorted.
+
+**Today:** This is the only plan. Eleven older plans and two dated measurements moved to `docs/history/`. [AGENTS.md](../AGENTS.md) is the page to start with, [README.md](README.md) lists every document and [tools/README.md](../tools/README.md) every script. Of the 29 extra working copies on the test PC, most have nothing in them that the main version does not have.
+
+- Done: one plan, one starting page, one list each for documents and scripts
+- Left: remove the finished branches and working copies, on your word
+
+**Done when:** The repository has one plan, and every working copy that is left has open work in it.
+
+<a id="game-1"></a>
+
+#### GAME-1: A test run that plays itself
+
+Size M; step 3; needs [GAME-10](#game-10); partly built; before: Automatic test player.
+
+Every later step changes how files load, how the game is built or how menus work. Each of those needs ten starts and a full game again, and nobody will keep doing that by hand.
+
+**Changed on December 30:** Most of the scripts exist now.
+
+**Today:** Scripts start the game ten times, play a full game, or do a first start with nothing prepared, all without a person. They sit in a private build folder, and somebody still has to look at the pictures.
+
+- Move the scripts into the project
+- One command starts the game, picks two teams and lets the computer play
+- It reports crashes, freezes, a lost graphics device, missing sound and failed memory requests
+- It runs on the original disc, on Revamped, and later with a chosen set of mods
+- It notes which game files it used. The test folder was changed by mods before, which made results impossible to compare
+
+**Done when:** One command does ten starts and one full game unattended, and a build broken on purpose is reported as failed.
+
+**First test:** Run the existing scripts on the merged version and list every step that still needs a person.
+
+<a id="game-2"></a>
+
+#### GAME-2: No crash and no freeze, on both discs
+
+Size M; step 4; needs [GAME-1](#game-1); built, needs checking; before: N3.
+
+It is the minimum promise. A mod author also has to know that a crash is theirs and not ours.
+
+**Changed on December 30:** A full game with overtime was clean on December 29.
+
+**Today:** The stadium-loading freeze is fixed. The build of December 29 passed ten starts and a full game with overtime, 50 minutes, with Revamped's files. The build of December 30 passed ten starts and a full game of 61 minutes. The original disc has no recent result.
+
+- Ten starts on each disc
+- Three full games, one of them on the original disc
+- One two-hour run
+
+**Done when:** All of it without a crash, a freeze or a lost graphics device, and a hang writes a report.
+
+<a id="game-3"></a>
+
+#### GAME-3: Know how much memory is left
+
+Size M; step 4; needs [GAME-1](#game-1); not started; before: Spiky hands fault.
+
+The game still lives inside a PlayStation 3's memory plan. Mods will ask for more than the original did, so this fault gets more likely, not less.
+
+**Today:** One start failed to get 7,480 bytes, and the players' hands were broken for that whole match. Seen once, cause unknown.
+
+- Log every failed request with its size and who asked
+- Record the lowest free amount of each memory pool during a match
+- Find what ran out and fix it
+
+**Done when:** The cause is known and fixed, and a table shows the free memory per pool on both discs. That table becomes the budget we give mod authors.
+
+**Risk:** It may turn out to be a real limit of the original. Then the answer is a larger pool, which the game may or may not accept.
+
+<a id="game-4"></a>
+
+#### GAME-4: Prove the game speed
+
+Size M; step 4; needs [GAME-10](#game-10); partly built; before: N6.
+
+A football game that runs 3% fast is a different game. It also has to be settled before anyone mods sliders on top of it.
+
+**Today:** Clocks are right. Running, kicking, animation and computer-player timing are unproven. The speed work has since changed how nearly all of the game's code is compiled, so measure the merged version.
+
+- 40-yard time, kick hang time and throw distance, 20 tries each
+- Length of fixed animations and cutscenes
+- Kick meter and button-to-action delay
+- Time from snap to pass rush and to throw
+
+**Done when:** Every row of the timing table is measured and compared with console footage or an emulator, and each difference is fixed or explained.
+
+<a id="game-5"></a>
+
+#### GAME-5: Listen to a whole game
+
+Size S; step 4; needs [GAME-10](#game-10); built, needs checking; before: N8.
+
+A counter cannot tell that a commentator names the wrong player or that the band never plays.
+
+**Today:** A counter found no gaps in a full game on the test PC. Nobody has listened to one from start to finish for this.
+
+- One full game with headphones
+- Note commentary, crowd, band, stadium speaker and menu music
+
+**Done when:** All five are heard, and each wrong or missing sound is written down with its time in the game.
+
+<a id="game-6"></a>
+
+#### GAME-6: Day, night, rain and snow
+
+Size L; step 6; needs [GAME-10](#game-10); partly built; before: N9.
+
+Texture mods are judged against the picture. If our picture is off, every modder corrects for our fault, and their work breaks when we fix it.
+
+**Today:** Field and uniforms are right. Open: crowd cards, a small exposure difference, night lighting, helmet reflections, a crowd that is too bright in rain. Snow was never checked.
+
+- Record the same moment in each weather, by day and by night
+- Compare each with the reference
+- Fix it, or write down why it stays
+
+**Done when:** Each combination was reviewed, with no unexplained difference left.
+
+<a id="game-7"></a>
+
+#### GAME-7: Road to Glory
+
+Size S; step 5; needs [GAME-2](#game-2); not started; before: W11.
+
+1.0 does not wait for this mode, but players have to know what to expect before they start a career.
+
+**Changed on December 31:** You decided that 1.0 does not wait for this mode. It gets a warning label.
+
+**Today:** Never verified.
+
+- Create a player, play one game, save, quit and reload
+- Fix what is small, and list the rest
+- Put a warning label on the mode in the launcher and the README
+
+**Done when:** What works and what does not is written down, and the label says so before a player starts a career.
+
+**First test:** Create a player and play one game. It takes an evening.
+
+<a id="game-8"></a>
+
+#### GAME-8: Walk through every menu
+
+Size M; step 5; needs [GAME-2](#game-2); not started; before: Name entry, missing system calls.
+
+One button that hangs the game is enough to lose somebody's Dynasty.
+
+**Today:** Of the 360 system functions the game can call, 91 are missing and 29 are stand-ins. Most of the missing ones belong to online, shopping and voice chat.
+
+- Open every tile and every mode on both discs
+- Check typing a name
+- Check that online tiles, Ultimate Team included, say no and return
+- Look at the play-call screen, replays and the pause menu with the new score bar fix
+
+**Done when:** A list of every screen with working, not available or broken, and nothing on it hangs.
+
+<a id="game-9"></a>
+
+#### GAME-9: Two to four players on one PC
+
+Size S; step 4; needs [APP-3](#app-3); built, needs checking; before: Local multiplayer check.
+
+Friends on one sofa is how this game was played.
+
+**Today:** Four controllers are supported in our code. Never tested.
+
+- Two controllers against each other
+- Four controllers, two per side
+- Pull one out during a play and plug it back in
+
+**Done when:** A full game with two people, and a quarter with four.
+
+### A proper PC program
+
+It behaves like any PC game: windows, monitors, keys, settings that stick, and a useful report when something breaks.
+
+**Finished when:** A new player can set it up, change every setting and come back tomorrow without opening a text file.
+
+<a id="app-1"></a>
+
+#### APP-1: One settings file
+
+Size M; step 3; needs [GAME-10](#game-10); partly built; before: W3.
+
+The launcher, the game's menu and the mods all need one place to read and write settings. Everything in this area waits for it.
+
+**Today:** Designed. Today there are two text files, one for the picture and one for performance, each with its own screen in the launcher.
+
+- One readable file for display, picture, sound, controls and mods
+- Each setting is marked: applies now, after a reload, or after a restart
+- A wrong value falls back to the default and is reported
+
+**Done when:** Settings survive a restart, a damaged file cannot stop the game from starting, and the old picture file is read once and carried over.
+
+<a id="app-2"></a>
+
+#### APP-2: Windows and monitors
+
+Size M; step 4; needs [APP-1](#app-1); partly built; before: W3, PC1, PC3.
+
+Without it, the first five minutes feel like an emulator.
+
+**Changed on December 30:** Borderless full screen is built.
+
+**Today:** Borderless full screen works, with Alt+Enter while you play, and the picture follows when the window is resized. Choosing a monitor, going back after a bad setting and a lost display are open.
+
+- Window, borderless and a choice of monitor, at any size
+- Alt-tab, sleep and an unplugged monitor
+- "Keep these settings?" with a return after 15 seconds
+- Optional mute in the background
+
+**Done when:** The window mode is changed 50 times without a lost graphics device.
+
+<a id="app-3"></a>
+
+#### APP-3: Keys and controllers
+
+Size M; step 4; needs [APP-1](#app-1); partly built; before: PC4.
+
+Not everybody owns a controller, and those who do want their own layout.
+
+**Today:** Controllers and a fixed set of keys work.
+
+- Every action can be put on any key or button
+- A lost controller pauses the game
+- Choose which controller belongs to which player
+
+**Done when:** A full game on the keyboard alone, with a changed layout that survives a restart.
+
+<a id="app-4"></a>
+
+#### APP-4: Finish the picture options
+
+Size M; step 5; needs [APP-1](#app-1), [GAME-2](#game-2); built, needs checking; before: W4, W5, W6, R8, PC17, PC18, PC19, PC24, PC25.
+
+They are written. What is missing is proof, and a choice of which ones players see.
+
+**Changed on December 30:** Ultrawide and sizes up to 8K are built.
+
+**Today:** All built and off by default: sizes up to 8K, ultrawide, sharper distant textures, edge smoothing, shadows, contact shadows, HDR, light beams, better grass. Checked in short runs, on one graphics card. Ultrawide has had one match, at 21:9.
+
+- One full game per preset at 1440p and 4K
+- Grass in motion, rain and snow
+- Ultrawide in menus, replays and other shapes. The title photo has a fix that waits for someone to look at it
+- One AMD and one Intel card
+- HDR judged by eye on two displays
+
+**Done when:** Each option is offered, marked experimental, or hidden, with the test that decided it. The original PS3 look stays one click away.
+
+<a id="app-5"></a>
+
+#### APP-5: Look like a game, not a tool
+
+Size S; step 5; needs [APP-1](#app-1); not started; **can wait**; before: PC2, release polish.
+
+Small things that decide how finished it feels.
+
+- Game title and icon, no frame counter in the title bar
+- A shortcut that starts the game without the launcher
+- Skip the intro videos
+- Trophies as a small message
+
+**Done when:** Double-click to main menu, with nothing on screen that belongs to a developer.
+
+<a id="app-6"></a>
+
+#### APP-6: Bring your saves
+
+Size S; step 4; needs nothing; built, needs checking; before: W14.
+
+People have ten-year Dynasties. They will not start over.
+
+**Today:** Copying from RPCS3 works for a profile and rosters. A Dynasty from there is untested.
+
+- Copy a Dynasty from RPCS3, load it, play a week, save, reload
+
+**Done when:** An imported Dynasty plays a week and reloads. RPCS3's own folder is only read.
+
+<a id="app-7"></a>
+
+#### APP-7: One file for a problem report
+
+Size S; step 4; needs [APP-1](#app-1); partly built; before: Crash reports.
+
+Once mods exist, most reports will be about mods. The first question is always which ones, and the file should answer it.
+
+**Today:** Crash reports and a performance log exist, in separate files.
+
+- One button packs the crash report, log, settings, versions and file check
+- Later it lists the active mods and their order
+- Personal folder names are removed
+
+**Done when:** From the file alone, we can tell which version, which disc and which mods.
+
+<a id="app-8"></a>
+
+#### APP-8: Show the game's questions
+
+Size M; step 4; needs [APP-1](#app-1); not started; before: Levels 1 and 2 of the PC port plan.
+
+A player should see a question before it is answered. This matters most when it is about a save.
+
+**Changed on December 30:** New. The study of the PS3 parts turned this up.
+
+**Today:** System messages have no window. Our code answers them by itself, and a yes or no question normally gets Yes. Where the PS3 would show a list of saves, our code picks one.
+
+- Show the message and wait for an answer, with controller or keys
+- Show the list of saves where the game asks for one
+- Notices without a question still close by themselves
+
+**Done when:** Each message and each save list the game asks for appears on screen, and the player answers it.
+
+**First test:** Log every message during one evening of menus, Dynasty, saving and loading. That shows how large the item is.
+
+### Asset mods
+
+A folder of files changes the game's look and data. The original files are never written to, and removing the folder brings the original game back.
+
+**Finished when:** Three mods that touch the same uniforms, menus and team data load together, in an order the player chose, on both discs.
+
+<a id="asset-1"></a>
+
+#### ASSET-1: One door for every file
+
+Size M; step 3; needs nothing; not started; before: W7.
+
+A mod folder that only works for some files is worse than none. All file requests have to pass one spot first.
+
+**Changed on December 30:** The game's own search order is known now.
+
+**Today:** The game keeps a list of places to look for a file. Each has a priority, and the highest one that has the file wins. Below that, our code turns names into real paths in several places, each on its own.
+
+- Put one lookup in front of every route
+- Write a log of which file was asked for and which place answered
+- With no mods, results stay exactly the same
+
+**Done when:** A test file in the mod folder is found through every route, and with no mods the automatic run gives the same result as before.
+
+**First test:** Log every file request from start to kickoff and check that all of them pass the places we know.
+
+<a id="asset-2"></a>
+
+#### ASSET-2: One mod format
+
+Size L; step 4; needs nothing; not started; before: W7, .cfxmod.
+
+Every mod depends on it, so it has to be right before the first one is published.
+
+**Changed on December 31:** You chose a new format over extending .cfxmod. That adds the design and an export for the Editor, so the item grew from medium to large.
+
+**Today:** Nothing of the new format exists yet. OpenCFX Editor already builds .cfxmod packages: a zip with a manifest, checksums, dependencies and declared conflicts. Those ideas are worth keeping. Names are known for 8,189 of the 12,785 different files in the game's archives. The rest can be addressed by their key.
+
+- Choose a name and a file ending
+- Point at an archive entry by its name key, not its position. Revamped's archives can hold the same entry in another place
+- Hold the game version, API version, what the mod affects (picture, data, gameplay), its settings and its DLL
+- Read it as a plain folder while someone is working on it, and as one file for sharing
+- Write an export for OpenCFX Editor, so that authors do not have to learn two formats
+
+**Done when:** A package exported from the Editor loads in the game. One made for the original disc works on Revamped, or says exactly which file does not match.
+
+**Risk:** Two formats can split a small community. The export is what prevents that.
+
+<a id="asset-3"></a>
+
+#### ASSET-3: Replace one file inside an archive
+
+Size L; step 5; needs [ASSET-1](#asset-1), [ASSET-2](#asset-2); not started; before: W7.
+
+Almost everything lives inside six archives, 6.7 GB in Revamped's version. Revamped ships its own copies, so replacing whole archives would let only one mod win.
+
+**Changed on December 30:** EA's own loose folder mode may do most of the work.
+
+**Today:** There are two ways, and neither has been tried. EA's own loose folder mode is still in the program: one more folder with a priority above the update's 199 should win over every archive, and the game would do the searching. Or our code changes an archive's list of contents while the game reads it.
+
+- Try the loose folder first. Files go in by name, or by key where the name is unknown
+- If the game does not accept it, change the list of contents instead
+- Serve everything else from the untouched original
+- Find out whether music, films and speech can be replaced this way too
+
+**Done when:** A helmet and a menu picture are replaced and seen in the game, on both discs, and the checksums of all original files are unchanged.
+
+**First test:** Put an exact copy of one file into the loose folder and see in the log that it is the one used. Then a changed one, then a slightly larger one.
+
+**Risk:** Most files are packages, such as one jersey with all its textures. A mod replaces the whole package, and a single texture goes through ASSET-5. A file that grows has never been tried either.
+
+<a id="asset-4"></a>
+
+#### ASSET-4: Load order and conflicts
+
+Size M; step 5; needs [ASSET-3](#asset-3); not started; before: W7.
+
+Two uniform packs for the same team are normal. The player needs to see it and decide.
+
+**Today:** The Editor already resolves order, dependencies and declared conflicts for packages.
+
+- The later mod wins, entry by entry
+- List every clash with the names of both mods and the file
+- Check dependencies before the game starts
+
+**Done when:** Two mods that change the same jersey are reported before the start, swapping them swaps the result, and the log says who won.
+
+<a id="asset-5"></a>
+
+#### ASSET-5: Textures as ordinary pictures
+
+Size L; step 5; needs [ASSET-1](#asset-1); not started; before: X2.
+
+Most people who mod this game are artists. They should be able to work in a paint program without knowing what an archive is.
+
+**Changed on December 30:** Copying textures out of a match works in the web broadcast test.
+
+**Today:** Every texture already passes through our decoder, which computes a checksum. The web broadcast test already copies textures out of a running match.
+
+- A capture mode saves the textures of the current scene as pictures, with their names where known
+- A picture with that name in the mod folder replaces the texture
+- Fields and jerseys are assembled while the game runs, so their parts are replaced, never the result
+
+**Done when:** Save a helmet texture, paint on it, put it back, see it in the game. At the original size for 1.0; larger ones come right after.
+
+**First test:** Replace one helmet texture by its checksum.
+
+<a id="asset-6"></a>
+
+#### ASSET-6: Data changes, row by row
+
+Size L; step 5; needs [ASSET-2](#asset-2); not started; before: X1.
+
+If each mod ships the whole database, only one data mod can ever be active.
+
+**Today:** The database's tables are decoded and 673 columns have readable names. Team data exists twice: in the game's files and in every roster save.
+
+- A mod says which table, which row, which column and which value
+- Several mods merge as long as they do not set the same value
+- Decide and document what a roster save overrides
+
+**Done when:** Two mods that change different values of the same team both work, and the same value set twice is reported as a clash.
+
+**First test:** Give Georgia Southern a mascot. By the research it takes two values. It has not been tried.
+
+<a id="asset-7"></a>
+
+#### ASSET-7: Revamped as a layer
+
+Size L; step 6; needs [ASSET-3](#asset-3), [ASSET-4](#asset-4); not started; before: W7.
+
+A clean disc with Revamped on top can be switched off, updated and combined. Today it is one or the other.
+
+**Today:** Revamped works today by replacing the disc's files.
+
+- Accept a full set of replacement archives as one mod below all others
+- Switch between original and Revamped with one choice
+- Smaller mods sit on top of either
+
+**Done when:** One installation starts as the original and as Revamped, and a uniform mod works on both.
+
+**Risk:** Total conversions that also change the game's program cannot bring that part along, because our program is compiled in advance. Those features have to become a code mod.
+
+<a id="asset-8"></a>
+
+#### ASSET-8: A Mods page in the launcher
+
+Size M; step 5; needs [ASSET-4](#asset-4), [APP-1](#app-1); not started; before: W8.
+
+Folders and text files are fine for authors, not for players.
+
+- Turn mods on and off, change their order, see clashes
+- Settings per mod, taken from its manifest
+- Start without mods, once
+- After two failed starts in a row, offer that by itself
+
+**Done when:** A player installs three mods, orders them and solves a clash without opening a folder. A mod that crashes on start cannot lock them out.
+
+<a id="asset-9"></a>
+
+#### ASSET-9: Saves remember their mods
+
+Size S; step 6; needs [ASSET-2](#asset-2), [ASSET-8](#asset-8); not started; before: W13.
+
+A Dynasty started with a gameplay mod and continued without it can break in ways nobody will ever explain.
+
+**Today:** Every save already keeps older versions.
+
+- Note the active data and gameplay mods next to each save
+- Warn when they differ, and make a backup first
+
+**Done when:** Loading a Dynasty with a different set of mods shows what changed and leaves a backup.
+
+<a id="asset-10"></a>
+
+#### ASSET-10: Right button pictures, our first asset mod
+
+Size M; step 6; needs [ASSET-3](#asset-3); not started; **can wait**; before: PC12.
+
+Players with an Xbox controller want it, and it is a real job for the asset system before outsiders use it.
+
+- Xbox, PlayStation and keyboard symbols, drawn by us
+- Chosen from the connected controller, or by hand
+
+**Done when:** Every button hint in the menus and in play matches the device.
+
+<a id="asset-11"></a>
+
+#### ASSET-11: Guide for asset authors
+
+Size S; step 6; needs [ASSET-3](#asset-3), [ASSET-5](#asset-5), [ASSET-6](#asset-6), [GAME-3](#game-3); not started.
+
+An undocumented mod system has one user.
+
+- Three worked examples: a helmet, a team's data, a menu picture
+- The memory budget from GAME-3
+- What a package may not contain: the game's own files
+
+**Done when:** Somebody outside the project follows it and gets a helmet into the game.
+
+### Code mods
+
+A DLL changes what the game does, through an interface we write, document and keep stable, with a searchable map of the game to show people what to edit.
+
+**Finished when:** Someone who has never seen our source builds a DLL from the kit, and it changes behaviour in a live play.
+
+<a id="code-1"></a>
+
+#### CODE-1: Prove that a hook works
+
+Size S; step 3; needs [GAME-10](#game-10); partly built; before: X1.
+
+Everything in this area depends on one question: can we step in front of any game function without slowing the game down?
+
+**Changed on December 30:** Replacing a function works in matches. The cost of keeping all of them separate is still unknown.
+
+**Today:** Half answered. The speed work already replaces up to 13 game functions with our own code when the game starts, by writing a jump over their first bytes. Every call then lands in our code, direct or through a table, and a build that does this passed ten starts and a full game. But those 13 were kept separate one by one, and the original can no longer be called. In today's build, 1,828 of 1,838 very small functions were merged into at least one of their callers.
+
+- Build once with every function kept separate, on top of the rewritten game code
+- Keep the original callable, and let several hooks share one function
+- Hook three functions: a large one, a tiny one, and one that is called through a table
+- Measure the cost of the new build with no hooks, with the replay benchmark and in a match
+
+**Done when:** All three hooks run on every call, the original still runs when asked, and the build without hooks costs less than 2% (a proposed limit, not a measured one).
+
+**First test:** This item is the first test. Do it right after the merge, before anything else in this area is designed in detail.
+
+**Risk:** Keeping every function separate may cost speed. Then only the functions on the public list stay hookable, and the list grows on request.
+
+<a id="code-2"></a>
+
+#### CODE-2: A game build that accepts hooks
+
+Size M; step 4; needs [CODE-1](#code-1); partly built; before: X1.
+
+The game is compiled on each player's PC, so this change goes into the setup recipe.
+
+**Changed on December 31:** The speed work was released on December 30 and already asked for a new setup. This build asks a second time, so all other recipe changes wait for it.
+
+**Today:** The build already keeps a list of the 13 functions our program replaces, and it stops when that list is out of date. Another 18 game functions carry small fixes of ours.
+
+- Put the result of CODE-1 into the recipe and raise its version number
+- Collect every other change to the recipe for the same release, the cleanup included, so that players run setup once more and not several times
+- When a mod hooks one of the 13, switch our replacement off
+- Refuse hooks on the three do-nothing functions that unrelated code shares
+
+**Done when:** Setup makes the new build on a PC without developer tools, and the automatic run gives the same result as before.
+
+**Risk:** Every player has to run setup again.
+
+<a id="code-3"></a>
+
+#### CODE-3: The DLL loader
+
+Size M; step 5; needs [CODE-2](#code-2), [ASSET-2](#asset-2); partly built; before: X1.
+
+Loading before the game starts means that no hook is ever placed while another thread is running the function.
+
+**Changed on December 30:** A first DLL has run beside a live match.
+
+**Today:** The web broadcast test already works this way. The program loads a DLL by name and hands it a table with a version number, and it ran during a live match. That DLL only reads. The right moment to load mods is known too: after the game's functions are registered and before its first instruction.
+
+- Load only DLLs that an enabled mod names in its manifest
+- Check the API version, then call the mod's start function
+- If it refuses or fails, skip that mod, say why, and start the game anyway
+
+**Done when:** A good DLL loads, and a broken one, one for a newer API and one that is missing are each skipped with a clear reason.
+
+<a id="code-4"></a>
+
+#### CODE-4: The core interface
+
+Size L; step 6; needs [CODE-3](#code-3); not started; before: X1.
+
+These are the parts every code mod needs, whatever it does. A plain C interface works from C, C++, Rust, C# and others.
+
+- Read and write game memory, with the byte order handled
+- Hooks: before, after, or instead of a function
+- Call a game function
+- Log, settings, mod folder, version
+
+**Done when:** A sample built with a different compiler than ours does all four in a live play.
+
+**Risk:** The renderer now skips memory that nobody wrote to. It notices ordinary writes by itself, but not Windows writing there, for example a file read straight into game memory. The interface has to cover that case.
+
+<a id="code-5"></a>
+
+#### CODE-5: The game interface
+
+Size XL; step 6; needs [CODE-4](#code-4); partly built; before: X1, X5.
+
+Nobody should need to know that a player's state sits 370 bytes into some structure. They should ask for it by name.
+
+**Changed on December 30:** Tackles, big hits and player positions were read in live matches.
+
+**Today:** Seen in live matches: the camera and lights, where players and their models are, and the messages for a tackle and a big hit. Only read from the code: the one function behind all menu calls, the database's query function, 103 player states, and the message for a hit stick.
+
+- Events: start, frame, match loaded, play started, tackle, big hit, play over
+- Database: read and change a value
+- Players: list, position, state, ratings
+- Menus, camera and light, controllers, drawing on top of the picture
+- Each function is marked confirmed or experimental
+
+**Done when:** For 1.0: events, database, player list and state, menus and reading the camera are confirmed in live play. Everything else may stay experimental.
+
+**First test:** Log the player states during one play and compare them with the video.
+
+**Risk:** The largest item here. If it runs late, 1.0 ships with fewer confirmed groups, not with unconfirmed ones passed off as stable.
+
+<a id="code-6"></a>
+
+#### CODE-6: The map of the game
+
+Size L; step 6; needs nothing; partly built; before: Function documentation.
+
+This is the answer to "what do I edit?". An interface without a map only helps people who already know the game's insides.
+
+**Changed on December 30:** From 28,053 names to all 96,812, and from 10,693 useful ones to 16,758.
+
+**Today:** All 96,812 functions have a name, but only 16,758 of the names (17%) say what the function does. 5,894 are EA's own, matched from an older EA football game that was released with its debug information. That game also describes the layout of its classes. The search tool works for us, not for the public.
+
+- A searchable page: name, what it does, how sure we are, who calls it, its arguments where known, and whether it can be hooked
+- Field names for the classes the interface uses, starting with the player, from the older game's debug information
+- The same for database tables, player states and menu functions
+- People can send in names, and each keeps its evidence
+
+**Done when:** Someone outside the project finds the function behind a given behaviour, and its arguments, with the map alone.
+
+**First test:** Export the current names into one page and let one modder search it.
+
+**Risk:** EA's own names stay out of the project until you decide about them. The map has to work without them.
+
+<a id="code-7"></a>
+
+#### CODE-7: A mod inspector in the game
+
+Size L; step 6; needs [CODE-4](#code-4); not started; **can wait**; before: X1.
+
+The map shows what we know. The inspector finds what nobody knows yet.
+
+**Today:** A tracing build once recorded which functions the menus call, 25,386 different calls in two minutes.
+
+- Record two moments and show which functions ran only in the second
+- Watch a memory value and change it
+- Live list of menu calls, database queries, and files as they load
+- The name of the texture you are looking at
+
+**Done when:** A modder starts from something visible, such as a juke, and ends at the function behind it without reading generated code.
+
+<a id="code-8"></a>
+
+#### CODE-8: The mod kit
+
+Size M; step 6; needs [CODE-4](#code-4), [CODE-6](#code-6); not started; before: X1.
+
+One download that takes a modder from nothing to a loaded DLL.
+
+- Header, project template, build script, the map, the guide
+- Four samples: helmets off, a play-by-play logger, one changed rating, one replaced function
+- A licence that leaves modders free to choose their own
+
+**Done when:** On a PC that has never seen our source, the template builds and loads.
+
+**First test:** Helmets off: one value in memory. By the research it exists. It has not been tried.
+
+<a id="code-10"></a>
+
+#### CODE-10: Helmets that come off, the first gameplay mod
+
+Size M; step 7; needs [CODE-4](#code-4); partly built; **can wait**.
+
+It is a real feature people want, and it uses hooks, events, players and settings at once. If it can be rebuilt with the public interface alone, the interface is good enough.
+
+**Changed on December 30:** New. The test build is from December 30.
+
+**Today:** A test build does it in live matches: on a tackle the right player's helmet comes off, tumbles and comes to rest. In one run it worked on four of five tackles. The code is compiled into an older version of the game, not loaded as a mod.
+
+- Find the cause of the jitter, and the tackle that found no player
+- Then switch from every tackle to big hits and hit sticks
+- The helmet stays off until the next play, and replays show it
+- Rebuild it as a DLL that uses only the public interface
+
+**Done when:** Switched on in the launcher, it runs through a full game, and nothing in it uses an interface that others do not have.
+
+**First test:** Measure the jitter while nothing else runs on the PC. Part of it came from stalls in the old version it was built on.
+
+<a id="code-9"></a>
+
+#### CODE-9: Safe by default
+
+Size M; step 6; needs [CODE-3](#code-3), [ASSET-8](#asset-8); not started; before: Crash reports.
+
+A DLL can do anything on the player's PC that the player can. We cannot prevent that, so we have to be honest about it and make recovery easy.
+
+- Ask once per DLL, and again when the file changed
+- Say plainly that it has full access to the PC
+- A crash report names the active mods and the hook that was running
+- After two failed starts, offer a start without mods
+
+**Done when:** A sample that crashes on purpose is named in the report, and the next start works.
+
+### Our own menus
+
+Exit Game, PC settings, mouse, sharp letters and PC wording inside the game's own menus, built with the same mod system everyone else gets. If it is good enough for us, it is good enough for them.
+
+**Finished when:** With only a controller, a player changes the resolution, keeps it, and exits to the desktop.
+
+<a id="menu-1"></a>
+
+#### MENU-1: Log what the menus ask for
+
+Size S; step 3; needs nothing; not started; before: PC5.
+
+It shows what a list, a toggle and a slider look like in memory, before we build our own.
+
+**Today:** All menu scripts call the game through one function, and 2,699 functions behind it have names.
+
+- Write class, function and arguments of every call
+- Open Settings, move a slider, save
+
+**Done when:** A readable log of one visit to the settings menu.
+
+**First test:** Small and useful on its own, so it can start today.
+
+<a id="menu-2"></a>
+
+#### MENU-2: Menu functions of our own
+
+Size M; step 6; needs [MENU-1](#menu-1), [CODE-4](#code-4); not started; before: PC6.
+
+A menu script asks for a function by name. If we answer for a new name, menus can reach our code. Mods get the same ability.
+
+- Answer calls to our own class: quit, read a setting, change a setting, apply
+- Pass everything else through unchanged
+
+**Done when:** A menu script calls our function and shows its answer.
+
+<a id="menu-3"></a>
+
+#### MENU-3: Exit Game
+
+Size M; step 6; needs [MENU-2](#menu-2), [MENU-5](#menu-5); not started; before: PC7.
+
+The clearest sign that this is a PC game.
+
+**Today:** Closing the window already ends the game properly.
+
+- First: Circle on the main menu asks, and Yes quits
+- Then a real tile, in place of Ultimate Team, which cannot work without EA's servers
+- Quit to Desktop in the pause menu, with a warning
+
+**Done when:** Exit works from the main menu and from pause, on both discs, and never during a save.
+
+<a id="menu-4"></a>
+
+#### MENU-4: PC settings inside the game
+
+Size L; step 6; needs [MENU-2](#menu-2), [APP-2](#app-2); not started; before: PC8, PC9.
+
+Players look for the resolution in the game's settings, not in a launcher.
+
+- Add a category by answering the settings menu's own questions
+- If the game refuses, build a screen with MENU-5
+- The same page under pause
+
+**Done when:** Display, graphics, picture and controls can be changed with a controller, and launcher and game always show the same values.
+
+**Risk:** The settings screen may not accept a new category. The existing Visual Settings entry could then hold ours.
+
+<a id="menu-5"></a>
+
+#### MENU-5: A tool that edits menu files
+
+Size L; step 6; needs [ASSET-3](#asset-3); not started; before: PC10.
+
+Needed for every new button or screen, ours and everyone else's.
+
+**Today:** OpenCFX Editor changes texts, colours and positions, and can swap Play and Stop. It cannot add anything to a script.
+
+- Add script and layout to a menu in the player's own copy
+- Apply the change to whatever version is installed, original or Revamped
+
+**Done when:** One new button on one screen, on both discs.
+
+**First test:** Change one text so that the file grows, and open that menu.
+
+**Risk:** If the game rejects menu files that grew, new screens are out for 1.0. Exit Game then uses the existing exit question.
+
+<a id="menu-6"></a>
+
+#### MENU-6: Mod settings inside the game
+
+Size M; step 7; needs [MENU-4](#menu-4), [MENU-5](#menu-5), [CODE-4](#code-4); not started; **can wait**.
+
+A mod with three options should not need its own window.
+
+- A Mods page that lists the settings from each manifest
+- The mod is told when a value changes
+
+**Done when:** The setting of a sample mod is changed in the pause menu and takes effect.
+
+<a id="menu-7"></a>
+
+#### MENU-7: Ship it as the first official mod
+
+Size S; step 7; needs [MENU-3](#menu-3), [MENU-4](#menu-4), [MENU-8](#menu-8), [MENU-9](#menu-9), [MENU-10](#menu-10), [ASSET-8](#asset-8); not started; before: PC11.
+
+It proves that a large mod can live in the system, and gives authors a real example to read.
+
+- Pack the menus as an ordinary mod, on by default
+- One switch turns it off
+- If it fails to load, the original menus appear
+
+**Done when:** With the mod off, the menus are the original ones. With it on, nothing in it uses an interface that others do not have.
+
+<a id="menu-8"></a>
+
+#### MENU-8: Mouse in the menus
+
+Size L; step 6; needs [MENU-2](#menu-2); not started; before: PC14.
+
+On a PC, people reach for the mouse first.
+
+**Changed on December 31:** Moved here from the list for after 1.0, because you want all of the PC menus in 1.0.
+
+- Point, click and scroll in the game's menus
+- Show the pointer when the mouse moves, and hide it when a controller is used
+
+**Done when:** A player gets from the main menu into a game, through the settings and out again with the mouse alone.
+
+**First test:** Move the selection of one menu with the mouse. That shows whether a menu can be told which entry is under the pointer.
+
+<a id="menu-9"></a>
+
+#### MENU-9: Sharp letters and logos
+
+Size M; step 6; needs [ASSET-5](#asset-5); not started; before: PC15.
+
+At 1440p and 4K, soft letters are the first thing people see.
+
+**Changed on December 31:** Moved here from the list for after 1.0, because you want all of the PC menus in 1.0.
+
+**Today:** Shapes in the menus and the score bar sharpen with the picture size. Letters and logos stay at 720p detail.
+
+- Larger font and logo textures, loaded like any other texture mod
+
+**Done when:** Menus and score bar look sharp at 1440p and 4K, on both discs.
+
+**Risk:** Larger versions of EA's own pictures cannot be shipped. They have to be made on the player's PC or drawn new.
+
+<a id="menu-10"></a>
+
+#### MENU-10: PC wording
+
+Size S; step 6; needs [MENU-5](#menu-5); not started; before: PC13.
+
+A PC game should not talk about the hard disk drive of a PS3.
+
+**Changed on December 31:** Moved here from the list for after 1.0, because you want all of the PC menus in 1.0.
+
+- Replace texts about the PS3, its hard disk drive and PlayStation Network
+
+**Done when:** No menu and no message mentions the PS3, on both discs.
+
+### Release 1.0
+
+Freeze the interface, prove the whole thing on other people's PCs, and publish it.
+
+**Finished when:** Every line of the 1.0 checklist is ticked, and you say go.
+
+<a id="ship-1"></a>
+
+#### SHIP-1: Two outsiders build a mod
+
+Size M; step 7; needs [CODE-8](#code-8), [ASSET-11](#asset-11); not started.
+
+This has to happen before the freeze. Afterwards every awkward function stays forever.
+
+- One person builds an asset mod, another a code mod
+- They get the guides and the kit, and no help from us
+- Fix what stopped them
+
+**Done when:** Both mods work, and every question they had to ask is answered in the guides.
+
+<a id="ship-2"></a>
+
+#### SHIP-2: Freeze the interface
+
+Size S; step 7; needs [SHIP-1](#ship-1), [CODE-5](#code-5), [CODE-9](#code-9), [MENU-7](#menu-7); not started.
+
+The promise that makes modding worthwhile: a mod made for 1.0 works in every 1.x.
+
+- API version 1 and package version 1 are final
+- New functions may be added, none changed or removed
+- A test loads the sample mods on every new build
+
+**Done when:** The rule is written down, and the test fails when someone breaks it.
+
+<a id="ship-3"></a>
+
+#### SHIP-3: Test the release candidate
+
+Size M; step 8; needs [SHIP-2](#ship-2), [APP-6](#app-6), [APP-8](#app-8), [GAME-4](#game-4), [GAME-5](#game-5), [GAME-6](#game-6), [GAME-8](#game-8), [GAME-9](#game-9), [APP-4](#app-4), [ASSET-7](#asset-7), [ASSET-9](#asset-9); not started; before: N3, N7.
+
+Everything tested earlier was tested on another version.
+
+- No mods, sample mods, and Revamped: ten starts and a full game each
+- A two-hour run
+- A Dynasty season into year two, with a save from before
+
+**Done when:** All of it passes on the exact files that will be published.
+
+<a id="ship-4"></a>
+
+#### SHIP-4: Other people's PCs
+
+Size M; step 8; needs [SHIP-3](#ship-3); partly built; before: N10, N11.
+
+Our own test PC is far faster than most.
+
+**Today:** Two other people have played. A third report, from a four-core PC with integrated graphics, says a steady 30 FPS, but probably with another contributor's version. Nobody has set it up with only the README, and a full setup from the December 30 package was timed on our own PC only. A tester played the December 31 release for 24 minutes on a laptop with a GTX 1650 without a crash, most of it at a steady 30 FPS.
+
+- At least five PCs, with NVIDIA, AMD and Intel graphics among them (a proposed number)
+- One four-core PC
+- One person who gets nothing but the README
+
+**Done when:** All of them set it up, play a full game and load one mod.
+
+<a id="ship-5"></a>
+
+#### SHIP-5: Update button
+
+Size S; step 8; needs [APP-7](#app-7); not started; before: W16.
+
+Without it, half the reports will be about versions that are already fixed.
+
+- Shows what is new and asks before it downloads
+- Keeps settings, saves and mods
+- Says so when setup has to run again
+
+**Done when:** An update from the previous version keeps everything.
+
+<a id="ship-6"></a>
+
+#### SHIP-6: Guides, licences and known faults
+
+Size S; step 8; needs [SHIP-1](#ship-1); not started.
+
+People forgive a listed fault, not a hidden one.
+
+- README, player guide, both modding guides, the map
+- Licences of everything we ship, and credit and terms for the speed work another contributor gave us
+- A list of known faults, with what to do about each
+
+**Done when:** Each open fault we know of is on the list.
+
+<a id="ship-7"></a>
+
+#### SHIP-7: Publish 1.0
+
+Size S; step 8; needs [SHIP-4](#ship-4), [SHIP-5](#ship-5), [SHIP-6](#ship-6); not started.
+
+The line on the field.
+
+- Go through the checklist one last time
+- Publish on your word
+
+**Done when:** It is out, and the checklist is complete.
+
+## How the mod system works
+
+This is a design. Names and details can change until [SHIP-2](#ship-2).
+
+### A mod is one folder
+
+While you work on it, it is a folder. To share it, pack it into one file. Both hold a `manifest.json`:
+
+```json
+{
+  "schemaVersion": 2,
+  "id": "example.helmets-off",
+  "name": "Helmets off",
+  "version": "1.0.0",
+  "author": "You",
+  "game": "BLUS31159-1.02",
+  "api": 1,
+  "affects": ["picture"],
+  "dependencies": [],
+  "conflicts": [],
+  "code": "helmets_off.dll",
+  "settings": [
+    { "key": "sideline", "type": "toggle", "label": "On the sideline too", "default": false }
+  ],
+  "files": []
+}
+```
+
+This is a draft. On December 31 you chose a new format, so names and the file ending are still open ([ASSET-2](#asset-2)). It keeps what the .cfxmod packages of OpenCFX Editor do well: checksums, dependencies and declared conflicts. Archive entries will be addressed by name key instead of position, because Revamped's archives can hold the same entry in a different place.
+
+### What happens at the start
+
+1. The launcher reads the enabled mods, checks versions and dependencies, and shows clashes.
+2. The program starts, sets up the game's memory and registers the game's functions.
+3. The file layer opens the mod folders. The last mod in the list wins, entry by entry. Data changes are merged row by row.
+4. The loader opens the DLLs named in the manifests and calls each one's start function. That is where hooks are placed.
+5. The game's first instruction runs. From here on, hooks and replaced files are simply there.
+6. If the game fails to start twice in a row, the launcher offers a start without mods.
+
+### Why hooks need a new game build
+
+Our program can already replace a game function. When the game starts, it writes a jump to our own code over the function's first bytes. Calls from inside the game arrive there, and calls through tables do too. Up to 13 functions are replaced this way today, and a build that does this passed ten starts and a full game. Two things are missing for mods: the original can no longer be called, and a function must exist as a piece of its own.
+
+The second one is the hard part, because the compiler merges small functions into their callers. Counted on December 30 in the newest build, over all 64 compiled files:
+
+| Function size (machine instructions) | Called by a function in the same file | Merged into at least one caller | Merged into all of them |
+|---|--:|--:|--:|
+| up to 30 | 1,838 | 1,828 | 1,818 |
+| 31 to 100 | 1,937 | 621 | 537 |
+| more than 100 | 22,341 | 637 | 37 |
+
+A hook on a merged function misses those calls without any warning. So the build has to keep functions separate, as it already does for our 13, and [CODE-1](#code-1) measures what that costs. Hooks belong at the start of a function only: 69,236 instructions of the original appear in more than one compiled function, so a spot in the middle is not one place.
+
+### The interface
+
+A C interface, handed to the mod as one table of functions. "How sure" describes our knowledge of the game, not finished code: none of this is written.
+
+| Group | What it is for | How sure | Based on |
+|---|---|---|---|
+| Start and settings | Called once before the game starts. Check the version, read your settings, write to the log. | Our own code, no unknowns | Our own code. Nothing about the game has to be known. |
+| Memory | Read and change values by name. The byte order is handled, and the renderer is told about each write. | Our own code, no unknowns | Our own code. The helmet value in the sample comes from research and was never tried in the game. |
+| Hooks | Run your code before, after or instead of a game function. | Waits for a first test | Replacing a function works today inside our own program, for up to 13 functions. Calling the original afterwards and hooking small functions wait for CODE-1. |
+| Events | Be told when something happens, without knowing which function does it. | Partly confirmed in a live match | The messages for a tackle and a big hit were seen in live matches, the one for a hit stick not yet. The functions behind the match and play events still have to be picked. |
+| Teams, rosters, ratings | Read and change a value in the game's database by table, row and column. | Read from the code, not confirmed | The query function is found, and 7,546 of 7,614 built-in queries can be read. Changing values from outside was not tried. |
+| Players on the field | List the players, see where they are and what they are doing. | Partly confirmed in a live match | Positions, and moving a bone such as the helmet, worked in live matches. The 103 player states were read from the code and never compared with a live play. |
+| Menus | Answer a menu script's call, watch the game's own calls, or add functions of your own. | Read from the code, not confirmed | One function handles all menu calls, and 2,699 functions behind it have names. No answer of ours has gone through it yet. |
+| Camera and light | Where the camera is, where it looks, and where sun and stadium lamps are. | Confirmed in a live match | Reading was confirmed in live matches. Moving the game's camera was never tried. |
+| Controllers | Read what each player presses, or press it for them. | Our own code, no unknowns | Our own code reads the controllers. The scripted test runs already press buttons this way. |
+| Drawing on top | Text, boxes and pictures over the finished picture. | Our own code, no unknowns | Our own renderer. Has to be written. |
+| Files and textures | Supply a file or texture from code, for example one that you generate. | Waits for a first test | Waits for ASSET-3 and ASSET-5. |
+
+A complete small mod could look like this:
+
+```c
+#include <ncaa_mod.h>
+
+NCAA_MOD_EXPORT int ncaa_mod_load(const ncaa_api *api, ncaa_mod *self)
+{
+    if (api->version < 1) return NCAA_MOD_SKIP;
+    api->log(self, "loaded from %s", api->mod_dir(self));
+
+    /* 6 should mean "no helmets". Found by research, not tried in the game. */
+    api->write_u32(self, api->symbol("helmet_force_mode"), 6);
+    return NCAA_MOD_OK;
+}
+```
+
+### Who can break what
+
+- A DLL has full access to the player's PC. We say so, ask once per DLL, and ask again when the file changes. There is no sandbox.
+- A mod's manifest says whether it affects the picture, data or gameplay. Saves remember the last two.
+- A crash report names the active mods and the hook that was running.
+
+## Already decided
+
+- Mods get a new format. OpenCFX Editor gets an export for it. (December 31)
+- 1.0 does not wait for Road to Glory. The mode gets a warning label. (December 31)
+- All of the PC menus belong in 1.0: Exit Game, settings, mouse, sharp letters and PC wording. (December 31)
+- An unknown DLL is asked about once, and again when it changes. (December 31)
+- The game program is the official v1.02.
+- The game's archives stay packed. A mod brings only the files it changes.
+- The picture is never drawn below 720p, and strong PCs can go up to 8K.
+- The frame rate has no limit by default, and the launcher offers one.
+- Ray tracing is shelved: the test is kept, nothing ships.
+- Online play never uses PSN logins or Sony tickets.
+
+## Decisions for you
+
+The plan follows your answers, and the recommended one where you have not answered yet.
+
+| Decision | Your answer | Recommended | Other options | Why |
+|---|---|---|---|---|
+| Which mod format? | **A new format** | **Extend .cfxmod.** One format for your Editor and the game. Needs name keys instead of positions, and a few new fields. | A new format: Free design, but the Editor needs an export and authors have two formats to learn. | The Editor's format already has checksums, dependencies and conflicts. |
+| Does 1.0 wait for Road to Glory? | **No, Dynasty is enough** | **Yes, unless it turns out deeply broken.** Test it early. If it needs more than a large item, release with a clear warning. | No, Dynasty is enough: Closer to the older plan. The mode gets a warning label. | One evening of testing will show how much is really missing. |
+| Do our own menus belong in 1.0? | **All of it** | **Exit Game and settings only.** The rest of the PC menu plan comes later: mouse, sharper fonts, new wording. | All of it: The nicer release, and a much later one. None: The fastest route. Then nobody has tested the menu part of the interface before it is frozen. | They are the best test the interface can get before the freeze. |
+| How do we treat unknown DLLs? | **Ask once per DLL, again when it changes** | **Ask once per DLL, again when it changes.** Honest and still usable. | Only DLLs we approved: Safer for players, but makes us the gatekeeper for every mod. Load everything in the folder: Easiest, and the first bad mod will hurt us. | We cannot make a DLL safe. We can make sure nobody runs one without knowing. |
+| Do modded games share saves with normal ones? | Open | **Same saves, marked and backed up.** Nothing gets lost, and the player is warned. | Separate saves per set of mods: Cleaner, but people will think their Dynasty is gone. | Save backups already exist, so this is mostly a label. |
+| Under which terms do modders use the kit? | Open | **MIT, like the project.** Mods can be open or closed, free or not. | Require open source: More code to learn from, fewer mods. | The project is MIT already. |
+| Where does the map of the game live? | Open | **A public page from this repository.** Anyone can search it and send in names. | Only inside the mod kit: Less work, but nobody finds it before downloading. | People decide whether to start by looking something up first. |
+| What if 1.0 runs late? | Open | **Drop the five items marked "can wait".** Polish, button pictures, the inspector, the helmet mod and mod settings in the game move to 1.1. | Keep everything: The full plan, whatever it takes. | None of the five is needed for a line on the checklist. |
+| May the public map show EA's own function names? | Open | **No, only our own descriptions.** The map says in our words what a function does. EA's names stay in a local file. | Yes, publish them: 5,894 more exact names for everyone. They come from the debug information of an older EA game. | The names are EA's, and nobody has checked whether we may publish them. Adding them later is easy, and taking them back is not. |
+| Does the first setup still need RPCS3? | Open | **Yes, as today.** Players use RPCS3 once to decrypt the update's program. The guide shows every step. | No, our setup does it: Easier for players, but our program would have to handle Sony's keys, which we have kept out on purpose. | It is one extra step, done once. |
+
+## What could make this fail
+
+| Risk | What we do |
 |---|---|
-| Running the simulation uncapped | No way to prove physics and AI stay correct. X4 gives the smoothness instead |
-| Ray tracing (RTX, DXR) | Owner's decision, 2026-12-27. The [small test](ray-tracing-test.md) showed it is possible; the test program stays, nothing ships |
-| Vendor frame generation, hardware MSAA | High cost and poor fit, see [modern graphics](modern-graphics-roadmap.md). |
-| Ultrawide | The game itself would have to change its camera, culling and scoreboard. Black bars come with W3 |
-| Ultimate Team | Depends on EA's servers |
-| Sharing a ready-made game or any game files | Everyone builds from their own copy |
+| Finished work gets lost, or its branches drift apart | The speed work is merged, and the loose pieces of GAME-10 come next. After that, each new piece goes into the main version before the next one starts. |
+| The cleanup breaks something that worked | Nothing is removed without a comparison: recorded frames, all tests, then ten starts and a full game. Each removal is a commit of its own, so it can be taken back. |
+| All PC menus together make 1.0 late | Mouse, sharp letters and wording do not hold up anything else. You can move them back to 1.1 at any time. |
+| Keeping functions hookable costs too much speed | CODE-1 measures it first. Fallback: only functions on the public list are hookable, the way our own 13 are today. |
+| The game rejects archive entries or menu files that grew | Tested first in ASSET-3 and MENU-5. Fallback: same-size replacements, and menus that only answer existing calls. |
+| Mods run the game out of memory | GAME-3 gives a budget. The launcher warns before a set of mods goes over it. |
+| A function has two versions, the original and a faster one from the performance work | The build keeps the list, 13 today. A hook on one of them switches ours off. |
+| A mod writes to memory behind our back and the picture goes stale | Ordinary writes are noticed by themselves now. Files read straight into game memory are not, so the interface does that job for mods. |
+| A harmful DLL | No technical cure. Ask before loading, name it in reports, start without mods at any time. |
+| Mod packages with the game's own files in them | Our tools build packages from changes, and the guide says what may not be shared. We host none that contain EA's files. |
+| Mods for the console version that changed the game's program | They cannot load as they are. Data parts carry over, and program changes have to be rewritten as code mods. |
 
-## Rules that do not change
+## Rules
 
-- Measure before and after, three runs each. No claim from one run.
-- Every change has a switch back for one release, and the *Original PS3* look stays available.
-- Anything that touches the game's threads gets ten boots and a full game.
-- No minimum PC is published until a real one has passed.
-- No game files, decrypted executables, generated code, keys or captures in git.
+- No game files, decrypted programs, generated code, keys or captures in the repository or in a release.
+- Original game files are never written to. A mod is a layer on top.
+- The game program stays the official v1.02. Because it never changes, an address in the map stays right for good.
+- Everything new can be switched off for at least one release.
+- No menu, setting or mod may lock a player out of the game.
+- "Confirmed" means seen in a live play. Read from code is "experimental".
+- Our own mods use only what every other mod can use.
+- Publishing happens only on your word.
 
-## Decisions for the owner
+## After 1.0
 
-| Decision | Assumed here |
-|---|---|
-| Does 1.0 need Dynasty? | Yes. Without it, 1.0 could come after stage 1 plus N5, N8 and N9 |
-| Does 1.0 need Road to Glory? | No, it is W11 |
-| Lowest PC for 1.0 | A modern 6-core. 2013-class PCs wait for W10 |
-| Which game data must work | Both the original disc and College Football Revamped. Recent results all use Revamped data, so the original disc needs its own pass in N3 |
+| Idea | Note | Builds on | Before |
+|---|---|---|---|
+| Larger textures, updated while you play | Paint, save, and see it in the running game a second later. | [ASSET-5](#asset-5) | X2 |
+| Sound and video in common formats | Drop in a WAV or MP4 and have it converted. Until then, authors replace the original format. | [ASSET-3](#asset-3) | New |
+| Small script mods | The game contains its own Lua. A script needs no compiler and is easier to trust than a DLL. | [CODE-5](#code-5) | New |
+| Mods for physics, animation and AI jobs | These run in 351 separate small programs from the PS3's helper processors and need their own kind of hook. | [CODE-4](#code-4) | New |
+| Free camera and photo mode | The camera is found. Moving it has not been tried. The web broadcast test does draw a match from its own cameras, outside the game. | [CODE-5](#code-5) | PC16 |
+| Live game data | Score, clock and box scores for stream overlays and online leagues. Then a Dynasty export. | [CODE-5](#code-5) | X5 |
+| A mod browser | Find and install mods from the launcher. Needs hosting, moderation and rules. | [ASSET-8](#asset-8) | New |
+| A match as a web page | Works from a recorded match, with its own TV cameras and sound. Open: replays, a fresh live test, and a stream far smaller than today's 175 to 275 Mbit/s. A public page would hand out EA's models and school logos, so settle that first. | [CODE-3](#code-3) | New |
+| Online play | Two test games logged in to a community server and stayed connected for 11 minutes, on one PC. Rooms, matches, a second PC and the sign-in in the launcher are open. Community accounts only. | [CODE-5](#code-5) | X7 |
+| Online Dynasty | Another community project already answers many Dynasty commands on its own server. It has no licence file, so ask before using its code. | [SHIP-7](#ship-7) | X7 |
+| Replace the PS3 parts underneath | Graphics, 351 small programs, timing and system services were mapped on December 30. It buys control over the picture and higher real frame rates, not much speed. It starts with measurements. | [GAME-10](#game-10) | Level 2 |
+| Readable source code | The names and class layouts of an older EA game give a start. Rewrite only what a feature or a mod needs, and check each function against the original. | [CODE-6](#code-6) | Level 3 |
+| Newer player models | Research only. Put newer meshes on this game's own skeleton, first a helmet that fits the original's space. Players would have to own the other game, and its publisher's terms may forbid it. | [ASSET-3](#asset-3) | New |
+| Linux and Steam Deck | First try the Windows version through Proton. | [SHIP-7](#ship-7) | X3 |
+| Mac | Possible through the toolkit's Metal graphics. Our Windows picture fixes would have to be made again. | [SHIP-7](#ship-7) | New |
+| DLSS, FSR 2 and later, XeSS | Needs to know how every object moved since the last frame. | [APP-4](#app-4) | PC20 |
+| Other EA games from the same years | Only if the shared parts turn out to be the same. | [SHIP-7](#ship-7) | X6 |
 
-## Where the old phases went
+Ray tracing stays shelved: the test is kept, nothing ships. Also not planned: gameplay that runs faster with the frame rate, graphics card makers' frame generation, unpacking the whole game into loose files, and Ultimate Team.
 
-| Phase of December 18 | Now |
-|---|---|
-| 1 Rendering, synchronization, pacing | N3, N9 |
-| 2 Processor polling, SPU jobs, threads | N10, W10, W17 |
-| 3 Gameplay timing | N6 |
-| 4 Stable 30, then 60+ | N5, W1, W2, X4 |
-| 5 Graphics settings and renderer | W3-W6, nice to have |
-| 6 Launcher | N11, W8 |
-| 7 Function inventory | X1 |
-| 8 Full documentation | Nice to have |
-| Not in the phases: saves, audio, modes, build time, mods | N2, N4, N7, N8, W7, W11 |
+## Where the old items went
+
+| Before | Now | Note |
+|---|---|---|
+| N1, N2, N4, N7, W13, W18, PC16 | Done | The starting line |
+| N3 Full game without a crash | GAME-2, SHIP-3 |  |
+| N6 Correct game speed | GAME-4 |  |
+| N8 Complete audio | GAME-5 |  |
+| N9 Finish the picture | GAME-6 |  |
+| N11 Setup that checks itself | SHIP-4 |  |
+| W11 Road to Glory | GAME-7 |  |
+| W3 Settings and window modes | APP-1, APP-2 | VSync and the frame limiter count as performance work |
+| W4, W5, W6, PC17, PC18, PC19, PC24, PC25 Picture options | APP-4 |  |
+| W7 Mod folders | ASSET-1 to ASSET-7 |  |
+| W8 Finished launcher | ASSET-8, SHIP-5 |  |
+| W14 Import RPCS3 saves | APP-6 |  |
+| W16 Update button | SHIP-5 |  |
+| PC1, PC3 Good neighbour, safe display changes | APP-2 |  |
+| PC2 Clean window, release polish | APP-5 |  |
+| PC4 Keyboard play | APP-3 |  |
+| PC5 to PC9, PC11 Native menus | MENU-1 to MENU-4, MENU-7 |  |
+| PC10 APT patches | MENU-5 |  |
+| PC12 Button pictures | ASSET-10 |  |
+| PC13, PC14, PC15 Wording, mouse, sharp fonts | MENU-10, MENU-8, MENU-9 | In 1.0 since December 31 |
+| X1 Modding platform | CODE-1 to CODE-9 |  |
+| X2 HD textures | ASSET-5, then after 1.0 |  |
+| X3, X5, X6, X7 Linux, live data, other games, online | After 1.0 |  |
+| PC20 Upscalers | After 1.0 |  |
+| Automatic test player, local multiplayer, function documentation | GAME-1, GAME-9, CODE-6 |  |
+| Sending fixes to ps3recomp | Any time | Good for us, not needed for 1.0 |
+| N5, N10, W1, W2, W9, W10, W12, W15, W17, X4 | Performance work | Left out here. GAME-10 brings it in, and SHIP-4 checks it on real PCs |
+| R8 Ultrawide | APP-4 | Built since, one match so far |
+| PC port plan, step 0 and level 1 | GAME-10, APP-1 to APP-8, MENU-3, MENU-4, SHIP-4 |  |
+| PC port plan, level 2: replace the PS3 parts | ASSET and CODE items, APP-8. The rest after 1.0 |  |
+| PC port plan, level 3: real source code | After 1.0 | CODE-6 lays the ground |
+| PC21, PC22, PC23 Ray tracing | Shelved |  |

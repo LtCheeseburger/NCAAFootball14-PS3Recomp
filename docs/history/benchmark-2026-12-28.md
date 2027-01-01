@@ -19,7 +19,7 @@ so differences of a few FPS in the slowest 1% mean nothing.
 
 The 44.8 is one frame of 61 ms. Two other 4K matches of the new build that day had 51.4 and 51.7.
 
-## With pictures in between ([what that is](in-between-pictures.md))
+## With pictures in between ([what that is](../in-between-pictures.md))
 
 | | Shown a second: plays, cutscenes | Plays, slowest 1% | Cutscenes, slowest 1% | Cores busy | Graphics memory | Card busy, power |
 |---|--:|--:|--:|--:|--:|--:|
@@ -54,7 +54,7 @@ also when that one held 10.5 GB. So nothing is known about 4K on a card with les
 
 ## What this does not say
 
-- A core of this PC is much faster than one of 2013. [Four slowed cores](cpu-threads.md#four-slow-cores-2026-12-28) are closer to an old PC: about 50 FPS in plays.
+- A core of this PC is much faster than one of 2013. [Four slowed cores](../cpu-threads.md#four-slow-cores-2026-12-28) are closer to an old PC: about 50 FPS in plays.
 - Memory over the limit stays in the PC's fast memory ("standby"), so bringing it back costs little. A PC that really has no more would read it from disk.
 - The graphics chip runs at full speed. Only its memory was taken.
 - A complete game has not been measured with this build.

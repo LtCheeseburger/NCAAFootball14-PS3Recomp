@@ -1,6 +1,6 @@
 # Short stalls when the game cuts to a new scene
 
-Work on card N5b of the [roadmap](roadmap.md), 2026-12-27 and 28, on the test PC (Ryzen 9 9900X, RTX 4070, 720p). Goal: cutscenes at 30 FPS with the
+Work on card N5b of the [roadmap](history/roadmap-2026-12-27.md), 2026-12-27 and 28, on the test PC (Ryzen 9 9900X, RTX 4070, 720p). Goal: cutscenes at 30 FPS with the
 slowest 1% at 27 FPS or better, which is 37 ms.
 
 ## What filled the slow frames

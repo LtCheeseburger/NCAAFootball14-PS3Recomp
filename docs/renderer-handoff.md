@@ -1,5 +1,8 @@
 # Renderer handoff, 2026-12-15
 
+> The status and the known issues below are from December 15, patch 0054. Still current: the checks after a change, the captures and the
+> limits of the RPCS3 comparison. What is open now is in the [roadmap](roadmap.md).
+
 The canonical series is `patches/ps3recomp/0001`-`0054` on the pinned ps3recomp commit `de4f0903`.
 All 54 patches apply to a clean export, and the result matches the tree that built the tested
 executable. Performance is in [performance-baseline.md](performance-baseline.md).

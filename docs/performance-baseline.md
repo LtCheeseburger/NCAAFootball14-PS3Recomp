@@ -112,7 +112,7 @@ routine. Find its caller before acting on it.
 The GPU's own frame time was not measured directly. Two facts bound it: the CPU waits for it 1.6 ms per
 frame, and 34% load over a 55 ms frame is roughly 19 ms *at reduced clocks* (the card idles between 600 and
 2,100 MHz because it has little to do). It is not the limit today. Whether it fits in 16.67 ms at full clock
-needs timestamp queries, which is the first task in [60fps-roadmap.md](60fps-roadmap.md).
+needs timestamp queries, which is the first task in [60fps-roadmap.md](history/60fps-roadmap.md).
 
 ## Timing and simulation
 
@@ -122,7 +122,7 @@ What the game does, read from its code and its memory while it ran:
   interval*. The game's vblank handler (`func_00F3361C`) counts that label down.
 - The interval is set by `func_00F32B90` and stored at `+0x13AC` in the renderer's device object. In the stadium it is
   2 on every frame. *Correction, 2026-12-24: that holds for cutscenes. In plays the game sets 1, so it is designed to
-  play at 60 FPS ([details](60fps-roadmap.md)).* The menus run at about 60.
+  play at 60 FPS ([details](history/60fps-roadmap.md)).* The menus run at about 60.
 - **Our runtime skipped the wait** (until [patch 0054](#after-patch-0054-the-games-30-fps-limit)). `GCM_SEMA_ACQUIRE` is off by default in `cellGcmSys.c`. Forcing the interval to
   1 or to 8 in memory changed nothing at 18 FPS. Nothing will hold gameplay to 30 once rendering is faster.
 - The vblank tick is every 16 ms (62.5 Hz), not 59.94 Hz, from a clock with ~15.6 ms resolution. Menus ran

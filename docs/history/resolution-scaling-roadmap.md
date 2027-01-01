@@ -1,6 +1,6 @@
 # Resolution scaling roadmap, 720p to 4K
 
-Plan, 2026-12-15. **R3 and most of R1 and R4 were built on 2026-12-27**: see [picture-options.md](picture-options.md) for what it does and
+Plan, 2026-12-15. **R3 and most of R1 and R4 were built on 2026-12-27**: see [picture-options.md](../picture-options.md) for what it does and
 costs. The class of a surface is decided by its size alone (exactly 1280x720), which was enough for the menus and the stadium scenes seen so
 far. R2, borderless and monitor selection are open. The text below is the plan as it was written.
 

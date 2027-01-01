@@ -3,7 +3,7 @@
 > The order of work and the targets for older and newer PCs are in [optimization-plan.md](optimization-plan.md).
 > Where the two differ, that plan wins. This page holds the detail of each item.
 
-Plan, 2026-12-15. Every figure comes from [performance-baseline.md](performance-baseline.md) and describes the
+Plan, 2026-12-15. Every figure comes from [performance-baseline.md](../performance-baseline.md) and describes the
 game before any item was built. Built since: **Q1**, **T1-T3** and the GPU half of **M0**, see [Progress](#progress). "Ceiling" is the frame rate if a cost dropped to *zero* and nothing else became the limit.
 It says what an item can be worth at most. It is not a forecast.
 
@@ -38,7 +38,7 @@ Three conclusions follow:
 | Q1 Vertex conversion | Done (patch 0052) | Indexed conversion 25-27 ms to 11-12 ms per frame. Same scene, switched back and forth: 18.2 to 24.8 FPS at the line of scrimmage, 13.6 to 18.2 in the pause menu |
 | Q2 Program lookup | Done (patch 0064) | A recorded frame of 2,510 draws: 73 to 61 ms, same picture |
 | M1 Vertex cache | Done (patch 0065) | The same frame: 61 to 30 ms, same picture. In the game the draw stage went from 15-17 ms to 1-2 ms per frame, and a frame is no longer split in the middle |
-| T1-T3 Frame timing | Built (patch 0054, `game/main.cpp`, `run_game.bat`). Long tests still open | Vblank 59.9400 Hz over 90 s. Light stadium scenes sit at 33.4 ms per frame. No wait expired in an 11-minute run. [Figures](performance-baseline.md#after-patch-0054-the-games-30-fps-limit) |
+| T1-T3 Frame timing | Built (patch 0054, `game/main.cpp`, `run_game.bat`). Long tests still open | Vblank 59.9400 Hz over 90 s. Light stadium scenes sit at 33.4 ms per frame. No wait expired in an 11-minute run. [Figures](../performance-baseline.md#after-patch-0054-the-games-30-fps-limit) |
 
 **The slow frames were mostly not slow work.** With Q2 and M1 in, the graphics thread idles 20-25 ms of a 33 ms frame,
 yet every 150 frames or so one still took 67 ms. The game's flip had found no room at the end of a command-ring segment
@@ -91,7 +91,7 @@ M0 measure: GPU timestamps, guest thread work
 ## Checks every item must pass
 
 - **Image:** same capture, before and after: identical output unless the item says otherwise. Plus the
-  regression list in [renderer-handoff.md](renderer-handoff.md).
+  regression list in [renderer-handoff.md](../renderer-handoff.md).
 - **Speed:** the baseline route on the same PC, three runs, `frame_stats.py`. Report median, 1% low and worst frame.
 - **Timing:** play clock and game clock against real time, as in the baseline.
 - **Switch:** each item has an environment switch that restores the old path for one release.

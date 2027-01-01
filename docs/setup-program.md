@@ -87,6 +87,17 @@ Other processors get an SSE4.1 library from the same setup. So a `game.dll` from
 `game.dll.txt` ends in `avx2`, the launcher then asks for a new setup there, and `ncaa14.exe` says so instead of crashing.
 `NCAA_CPU=sse41` before the setup makes a library for every processor.
 
+## Building the launcher
+
+Needs Rust for Windows x64 (MSVC) and the Visual Studio build tools. From the repository root:
+
+```powershell
+cargo build --locked --manifest-path launcher/Cargo.toml --target-dir build/launcher
+```
+
+Keep the launcher inside the project folder: it looks for `game.dll` beside `tools`, as in a release. Without one it offers SET UP. It keeps
+the folders in `run/launcher.txt` and the output of the last start in `run/last-start.log`. Closing it leaves the game running and stops a setup.
+
 ## Making a release
 
 ```powershell

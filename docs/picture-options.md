@@ -1,6 +1,6 @@
 # Picture options
 
-Built 2026-12-27: resolution, edge smoothing and distant turf (W4, W5 and W6 of the [roadmap](roadmap.md), patch 0083), then color, FSR 1,
+Built 2026-12-27: resolution, edge smoothing and distant turf (W4, W5 and W6 of the [roadmap](history/roadmap-2026-12-27.md), patch 0083), then color, FSR 1,
 shadows, effect strength, contact shadows and HDR (patch 0085), then light beams (patch 0087) and grass (patch 0088). They are off by default: without them the game draws the original PS3 picture,
 byte for byte as before (one fault in the original picture was fixed on the way: see the end of this page).
 

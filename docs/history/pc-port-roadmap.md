@@ -2,7 +2,7 @@
 
 Plan, December 27, 2026. Nothing here is built unless it says so.
 
-[roadmap.md](roadmap.md) makes the recompiled game work, then makes it better than the console. This page covers the step after
+[roadmap.md](roadmap-2026-12-27.md) makes the recompiled game work, then makes it better than the console. This page covers the step after
 that: a game that looks and behaves as if it had been released on PC. Items that already have a number there (W3, W5 ...) keep it
 and are only placed in order here. New items are numbered PC1 to PC25. Sizes are S, M, L, XL, as there.
 
@@ -35,7 +35,7 @@ smaller than the older plans assumed.
 | It also names **last frame's** matrices: `gBlurPrevLtwViewProjMatrix`, `gBlurPrevViewMatrix`, `gSkinningPrevLast` | Possible source of motion vectors, which DLSS and FSR need. They were rated "very high" difficulty |
 
 A name in the executable proves that code refers to it, not that it is used during a match. PC16 checked it: the camera, sun and shadow values
-are live in a match, see [camera and light](camera-and-light.md).
+are live in a match, see [camera and light](../camera-and-light.md).
 
 ## Stage 1. Behaves like a PC program
 
@@ -102,7 +102,7 @@ the original game and with College Football Revamped.
 
 | # | Item | Notes | Size |
 |--:|---|---|:-:|
-| W4 | **16x anisotropic filtering** | Built 2026-12-27, off by default: [picture options](picture-options.md) | S |
+| W4 | **16x anisotropic filtering** | Built 2026-12-27, off by default: [picture options](../picture-options.md) | S |
 | W5 | **1080p, 1440p and 4K rendering** | Built 2026-12-27, off by default. Full games at 1440p and 4K are still to be played | L |
 | W6 | **Edge smoothing** | FXAA, SMAA and sharpening built 2026-12-27, off by default | M |
 | PC15 | **Sharp menus and score bar** | Shapes sharpen with W5, but letters and logos stay at 720p detail. Larger font and logo textures come through W7 | M |
@@ -126,12 +126,12 @@ So 4K at 60 leaves room for new effects on that card. Slower cards are not measu
 
 | # | Item | What the player gets | Needs | Size |
 |--:|---|---|---|:-:|
-| PC16 | **Find camera and light** | Done 2026-12-27: camera, sun, stadium shadow map and lamp positions, in recorded frames and live matches. [How and what is missing](camera-and-light.md) | - | M |
-| PC17 | **Sharper, softer shadows** | 2x and 4x shadow maps are built (2026-12-27, [picture options](picture-options.md)). A wider, softer filter is not | W5 | M |
+| PC16 | **Find camera and light** | Done 2026-12-27: camera, sun, stadium shadow map and lamp positions, in recorded frames and live matches. [How and what is missing](../camera-and-light.md) | - | M |
+| PC17 | **Sharper, softer shadows** | 2x and 4x shadow maps are built (2026-12-27, [picture options](../picture-options.md)). A wider, softer filter is not | W5 | M |
 | PC18 | **Ambient occlusion** | Built 2026-12-27, off by default. It reads the projection from the vertex constants, so it did not need PC16 | - | M |
 | PC19 | **HDR** | Built 2026-12-27, off by default: highlights from the sun, floodlights and white uniforms | - | L |
-| PC24 | **Light beams** | Built 2026-12-27, off by default: beams from the stadium lamps at night, sun shafts where the stands block the sun ([picture options](picture-options.md#light-beams)) | PC16 | M |
-| PC25 | **Better grass** | Built 2026-12-27, off by default: better turf in every view, 3D blades in huddles, close-ups and cutscenes ([picture options](picture-options.md#grass)). Motion, rain and snow are not checked | PC16 | M |
+| PC24 | **Light beams** | Built 2026-12-27, off by default: beams from the stadium lamps at night, sun shafts where the stands block the sun ([picture options](../picture-options.md#light-beams)) | PC16 | M |
+| PC25 | **Better grass** | Built 2026-12-27, off by default: better turf in every view, 3D blades in huddles, close-ups and cutscenes ([picture options](../picture-options.md#grass)). Motion, rain and snow are not checked | PC16 | M |
 | PC20 | **DLSS, FSR and XeSS** | 4K quality at a fraction of the cost. Needs motion vectors: try the game's own previous-frame matrices first | PC16, W5 | XL |
 
 B4 (score bar separate from the scene) and B5 (readable depth) are in [modern graphics](modern-graphics-roadmap.md#shared-building-blocks).
@@ -151,7 +151,7 @@ place to insert the result.
 
 | # | Item | Why this order | Size |
 |--:|---|---|:-:|
-| PC21 | **Ray-traced sun and stadium shadows** | The most visible effect in this game: the stadium's shadow across the field and every player's shadow under them. The [small test](ray-tracing-test.md) says yes. The 640x640 surface is not the shadow mask this plan took it for: it holds the players' shadows on the field. So traced shadows would first fill the two field maps, players and stadium | L |
+| PC21 | **Ray-traced sun and stadium shadows** | The most visible effect in this game: the stadium's shadow across the field and every player's shadow under them. The [small test](../ray-tracing-test.md) says yes. The 640x640 surface is not the shadow mask this plan took it for: it holds the players' shadows on the field. So traced shadows would first fill the two field maps, players and stadium | L |
 | PC22 | **Ray-traced ambient occlusion** | Reuses the scene built for PC21 and replaces PC18's result | M |
 | PC23 | **Ray-traced reflections** on helmets and wet fields | Last and uncertain. A reflection shows things outside the picture, with their materials, and the game does not send us those | XL |
 
@@ -160,7 +160,7 @@ Fully ray-traced lighting is not planned: it would replace every material in the
 ### The small test
 
 **Result, 2026-12-27: yes.** The shadows line up, and building and tracing cost 1.0 to 1.1 ms per frame at 1440p on the RTX 4070. Turning the players' meshes into world
-positions inside the game was not measured. [Numbers and limits](ray-tracing-test.md). The plan was:
+positions inside the game was not measured. [Numbers and limits](../ray-tracing-test.md). The plan was:
 
 One recorded stadium frame, outside the game, before any promise is made:
 
@@ -196,15 +196,15 @@ compiled before release. The game's own shaders stay as they are.
 |--:|---|---|
 | 1 | W3, W4 | Borderless window and a visibly sharper field |
 | 2 | PC5, PC6, then Circle to exit | First native menu action |
-| 3 | PC16, beside step 2 | Done: [camera and light](camera-and-light.md) found, stage 4 is realistic |
+| 3 | PC16, beside step 2 | Done: [camera and light](../camera-and-light.md) found, stage 4 is realistic |
 | 4 | PC8, PC9 | Settings inside the game |
 | 5 | W5, W6 | 1440p and 4K |
 | 6 | W7, PC10, PC11, PC12 | Exit Game tile and menus as a mod |
-| 7 | Ray tracing small test | Done: [possible](ray-tracing-test.md), then shelved |
+| 7 | Ray tracing small test | Done: [possible](../ray-tracing-test.md), then shelved |
 | 8 | PC17 to PC20 | Modern picture |
 | 9 | Stage 6 | Release 3.0 |
 
-Steps 1 to 3 are small and can start now. Nothing here goes ahead of an open **need** in [roadmap.md](roadmap.md): a crash, a lost save
+Steps 1 to 3 are small and can start now. Nothing here goes ahead of an open **need** in [roadmap.md](roadmap-2026-12-27.md): a crash, a lost save
 or a failed setup always comes first.
 
 ## Rules
@@ -214,7 +214,7 @@ or a failed setup always comes first.
 - **Menus must never lock anyone out.** If the PC menus fail to load, the original menus appear and the settings file still works.
 - **Settings change the picture, not the football.** Anything that touches timing, camera or gameplay is a separate group and off.
 - **Each new effect shows its cost** on the test PC and on one slower card before a preset includes it.
-- The rules in [roadmap.md](roadmap.md#rules-that-do-not-change) apply as well.
+- The rules in [roadmap.md](roadmap-2026-12-27.md#rules-that-do-not-change) apply as well.
 
 ## Decisions for the owner
 

@@ -1,9 +1,5 @@
 # NCAA Football 14 — PS3 static recompilation
 
-See the [Rust launcher prototype and performance test plan](docs/performance-launcher.md) for local build instructions, frame-time reporting and proposed hardware targets.
-
-The [function atlas](docs/function-atlas.md) maps PPU and SPU entry points, firmware names, callers and callees, with notes on the frame submission path.
-
 A static recompilation of **NCAA Football 14 (PS3, BLUS31159, v1.02)** to native Windows x64,
 built on [ps3recomp](https://github.com/sp00nznet/ps3recomp) with a D3D12 backend.
 
@@ -37,7 +33,7 @@ from your own copy: [how that works](docs/setup-program.md).
 | Boot and menus | Official v1.02 gets past the intro. Menus run at 60 FPS. |
 | Performance | One full game on a Ryzen 9 9900X and RTX 4070 at 1280x720 on December 30: plays average 59.9 FPS (slowest 1%: 56), cutscenes 30.0 (slowest 1%: 27, six frames over 0.1 s at scene cuts). Plays keep about 1.7 processor cores busy, and hold 60 on three cores that are shared with another program: [measurements](docs/performance-baseline.md). One other PC has been measured, a Ryzen 5 2600X with a Radeon RX 5500 XT: plays 23 FPS and cutscenes 26 before patches 0078 and 0079, which nearly halve the graphics work. **Not measured there since.** A Ryzen 9 5900X with an RTX 3070 averages 59 in plays and 30 in cutscenes, with dips while new shaders are prepared. |
 | Saves | The last 10 versions of each save are kept. **Saves** in the launcher puts one back, deleted ones included. |
-| Picture options | 1080p to 8K, FSR 1, FXAA or SMAA, sharpening, a 16x turf filter, sharper shadows, contact shadows, light beams, better grass, HDR, color, less glow, flares or blur, and more than 60 pictures a second [at the same game speed](docs/in-between-pictures.md). **Picture** in the launcher. A new copy gets its first settings from the graphics card, the display and the processor, never below 720p; the steps for other cards are estimates from one RTX 4070: [how they are chosen](docs/performance-launcher.md), [what the options do and cost](docs/picture-options.md). |
+| Picture options | 1080p to 8K, FSR 1, FXAA or SMAA, sharpening, a 16x turf filter, sharper shadows, contact shadows, light beams, better grass, HDR, color, less glow, flares or blur, and more than 60 pictures a second [at the same game speed](docs/in-between-pictures.md). **Picture** in the launcher. A new copy gets its first settings from the graphics card, the display and the processor, never below 720p; the steps for other cards are estimates from one RTX 4070: [how they are chosen](docs/history/performance-launcher.md), [what the options do and cost](docs/picture-options.md). |
 | Older PCs | **Performance** in the launcher shows what limits this PC and offers a steady 30 FPS in plays for a processor that cannot hold 60, at the game's own speed. [How it works](docs/older-pcs.md). No PC of 2013 has been measured. |
 | Gameplay | The game and play clocks keep real time. Kicks, movement and animation speed are not compared with a console yet. |
 | Sound | No gaps in a full game on the test PC, once it has loaded. Slower PCs are not measured. |
@@ -51,7 +47,7 @@ work, not the game memory behind it. No independent RPCS3 gameplay was available
 The game sets its own frame rate: 60 FPS in plays, 30 in cutscenes. This release keeps that speed and, unless
 a limit is chosen, shows pictures in between: as many as the PC manages. v0.1.0-alpha.2 is much slower. `GCM_SEMA_ACQUIRE=0` removes the game's own limit, for tests.
 
-[Renderer status and known issues](docs/renderer-handoff.md) · [Performance](docs/performance-baseline.md) · [Performance test](docs/perf-test.md) · [Roadmap](docs/roadmap.md) · [PC port roadmap](docs/pc-port-roadmap.md) · [Technical plan](PLAN.md) · [Optimization and graphics plan](docs/optimization-plan.md) · [60 FPS plan](docs/60fps-roadmap.md) · [Progress log](docs/progress.md)
+[What comes next](docs/roadmap.md) · [All documents](docs/README.md) · [Measurements](docs/performance-baseline.md) · [Send a performance log](docs/perf-test.md) · [Working on the code](AGENTS.md)
 
 ## Play it (no build tools needed)
 
@@ -116,13 +112,8 @@ A port SDL has no pad on falls back to the runtime's XInput backend, and port 0 
 
 ## Layout
 
-| Path | What |
-|---|---|
-| `game/` | Host project: entry point, config, stubs, debug hooks |
-| `patches/ps3recomp/` | Patches applied on top of the pinned ps3recomp submodule |
-| `tools/` | Lifting, hotfix, build/run, and diagnostic scripts |
-| `docs/` | Inputs, analysis, progress log |
-| `external/ps3recomp` | Submodule |
+[AGENTS.md](AGENTS.md) shows where everything is, the commands, and what to know before changing something. It is written for
+people and for AI assistants. [docs/README.md](docs/README.md) lists every document, [tools/README.md](tools/README.md) every script.
 
 ## License
 

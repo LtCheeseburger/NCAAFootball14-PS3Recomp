@@ -1,7 +1,7 @@
 # Optimization and graphics plan: 30-60+ FPS on old and new PCs
 
-> **The order of work is in [roadmap.md](roadmap.md) since December 24, 2026.** Much of P0 to P3 is built, and frame times below are
-> from December 15. Current numbers: [performance baseline](performance-baseline.md).
+> **The order of work is in [roadmap.md](roadmap-2026-12-27.md) since December 24, 2026.** Much of P0 to P3 is built, and frame times below are
+> from December 15. Current numbers: [performance baseline](../performance-baseline.md).
 
 Plan, 2026-12-15. It sets the targets and the gates. Details of each item stay in
 the [60 FPS](60fps-roadmap.md), [resolution](resolution-scaling-roadmap.md),

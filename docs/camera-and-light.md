@@ -1,6 +1,6 @@
 # The game's camera, sun and lamps
 
-Found 2026-12-27 (PC16 of the [PC port plan](pc-port-roadmap.md)). They drive the [light beams](picture-options.md) and the
+Found 2026-12-27 (PC16 of the [PC port plan](history/pc-port-roadmap.md)). They drive the [light beams](picture-options.md) and the
 [ray tracing test](ray-tracing-test.md). The code that reads them is `libs/video/rsx_light.h` (patch 0087).
 
 ## Where they are

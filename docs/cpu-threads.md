@@ -1,6 +1,6 @@
 # Where the CPU time goes, and idle threads
 
-CPU phase, started 2026-12-20. Test PC: Ryzen 9 9900X (12 cores). Related: [optimization plan](optimization-plan.md),
+CPU phase, started 2026-12-20. Test PC: Ryzen 9 9900X (12 cores). Related: [optimization plan](history/optimization-plan.md),
 [profile atlas](profile-atlas.md), [frame pacing](frame-pacing.md).
 
 ## Result so far

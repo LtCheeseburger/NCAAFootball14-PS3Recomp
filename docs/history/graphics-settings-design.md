@@ -1,7 +1,7 @@
 # Graphics settings design
 
 Planning document, 2026-12-15. Render scale, anti-aliasing, sharpening and anisotropy exist since 2026-12-27 as start-up options
-([picture-options.md](picture-options.md)). The rest is not implemented. The preset line-up, with a *Performance* preset below the
+([picture-options.md](../picture-options.md)). The rest is not implemented. The preset line-up, with a *Performance* preset below the
 original quality, is in [optimization-plan.md](optimization-plan.md#presets) and replaces the preset columns below where they differ. Features are described in
 [modern-graphics-roadmap.md](modern-graphics-roadmap.md),
 [resolution-scaling-roadmap.md](resolution-scaling-roadmap.md),
@@ -72,7 +72,7 @@ in-game overlay (later)  --edit, save--------->      |
 Columns show the proposed preset values. A dash means the setting is not part of the preset and keeps its
 own default. Values above *Original PS3* are targets for when the feature exists, not promises: what each
 preset costs must be measured, and the in-game frame is limited by the CPU today
-([performance-baseline.md](performance-baseline.md)).
+([performance-baseline.md](../performance-baseline.md)).
 
 ### Display (never changed by a preset)
 
@@ -142,6 +142,6 @@ These are taste, not quality, so presets leave them alone.
 ## Validation
 
 - A change that alters *Original PS3* output fails review. Check with `tools/rpcs3ref/scoreboard.ps1` and
-  the capture set listed in [renderer-handoff.md](renderer-handoff.md).
+  the capture set listed in [renderer-handoff.md](../renderer-handoff.md).
 - Each preset runs the baseline route once per release, summarised with `tools/frame_stats.py`.
 - Change every *Rebuild* setting 50 times in one session: no device removal, no growth in VRAM.
