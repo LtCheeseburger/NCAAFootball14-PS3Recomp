@@ -21,7 +21,7 @@ const STOPPED: &str = "Stopped. Nothing was changed.";
 const DAMAGED: &str = "The mod package is damaged. Download or copy it again.";
 
 #[derive(Debug, Clone, Default, PartialEq)]
-pub struct About { pub id: String, pub name: String, pub version: String, pub author: String }
+pub struct About { pub id: String, pub name: String, pub version: String, pub author: String, pub needs: Vec<String> }
 
 impl About {
     fn read(text: &[u8]) -> Result<About, String> {
@@ -33,7 +33,8 @@ impl About {
             _ => return Err("Its mod.json does not name the format.".into()),
         }
         if s("game") != GAME { return Err(format!("This mod is for another game or version ({}), not for {GAME}.", s("game"))); }
-        let a = About { id: s("id"), name: s("name"), version: s("version"), author: s("author") };
+        let a = About { id: s("id"), name: s("name"), version: s("version"), author: s("author"),
+            needs: v.get("needs").and_then(|n| n.as_array()).into_iter().flatten().filter_map(|n| n.as_str()).map(str::to_owned).collect() };
         if !good_id(&a.id) || a.name.is_empty() { return Err("Its mod.json needs a name, and an id of small letters, digits, - and dots.".into()); }
         Ok(a)
     }
@@ -209,11 +210,35 @@ pub fn open(file: &Path) -> Result<Package, String> {
 impl Package {
     pub fn bytes(&self) -> u64 { self.files.iter().map(|f| f.size).sum() }
     pub fn count(&self) -> usize { self.files.len() }
+    /// Brings whole archives of the game, as College Football Revamped does. Mods of single files go on top of such a one.
+    fn whole(&self) -> bool { self.files.iter().any(|f| f.path.to_ascii_lowercase().contains("/usrdir/qkl_") || f.path.to_ascii_lowercase().contains("/dlc/qkl_")) }
+}
+
+/// The longest path of a file that the game can open (Windows' own limit, less the ending of the copies that the game makes).
+const LONGEST: usize = 250;
+
+/// What an install or a removal left behind that broke off: the PC was switched off, or this program was closed.
+/// Every step moves a whole folder, so either the old version is still whole, or the new one is in place.
+pub fn tidy(dir: &Path) {
+    for d in fs::read_dir(dir).into_iter().flatten().flatten() {
+        let (at, name) = (d.path(), d.file_name().to_string_lossy().into_owned());
+        if let Some(id) = name.strip_suffix(".old").filter(|i| good_id(i)) {
+            if !dir.join(id).exists() && at.join("mod.json").is_file() { let _ = fs::rename(&at, dir.join(id)); } else { let _ = fs::remove_dir_all(&at); }
+        }
+        /* An hour: another launcher may be at work on it. */
+        let left = d.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_some_and(|t| t.as_secs() > 3600);
+        if left && name.strip_suffix(".part").is_some_and(good_id) { let _ = fs::remove_dir_all(&at); }
+    }
 }
 
 /// Unpacks the mod to `dir`/<id> and switches it on. A version that is there gives way, and keeps its place in the list.
+/// A new one comes on top of the others, and one with whole archives below them: it would hide what they change.
 pub fn install(p: &Package, dir: &Path, pr: &Progress) -> Result<PathBuf, String> {
     let (to, part, old) = (dir.join(&p.about.id), dir.join(format!("{}.part", p.about.id)), dir.join(format!("{}.old", p.about.id)));
+    if let Some(f) = p.files.iter().find(|f| to.join(&f.path).as_os_str().encode_wide().count() > LONGEST) {
+        return Err(format!("The folder {} lies too deep: with {} the path is longer than Windows allows. Move this program to a shorter place, such as C:\\Games\\NCAA14.", dir.display(), f.path));
+    }
+    if old.exists() && !to.exists() { let _ = fs::rename(&old, &to); }
     for d in [&part, &old] { if d.exists() { fs::remove_dir_all(d).map_err(|e| told("Could not remove", d, e))?; } }
     fs::create_dir_all(&part).map_err(|e| told("Could not make the folder", &part, e))?;
     let need = p.bytes() + (64 << 20);
@@ -235,16 +260,35 @@ pub fn install(p: &Package, dir: &Path, pr: &Progress) -> Result<PathBuf, String
     };
     if let Err(e) = work() { let _ = fs::remove_dir_all(&part); return Err(e); }
     let _ = fs::remove_dir_all(&old);
+    let had = names(dir).iter().any(|n| n.0 == p.about.id);
     let mut now = list(dir);
-    for m in &mut now { if m.about.id == p.about.id { m.on = true; } }
+    if let Some(i) = now.iter().position(|m| m.about.id == p.about.id) {
+        now[i].on = true;
+        if !had { let m = now.remove(i); if p.whole() { now.insert(0, m); } else { now.push(m); } }
+    }
     save(dir, &now)?;
     Ok(to)
 }
 
-/// `files`: what it replaces, and the name to show for that.
-pub struct Mod { pub about: About, pub on: bool, files: HashMap<String, String>, count: usize, pub bytes: u64, pub problem: Option<String> }
+/// `files`: what it replaces, and the name to show for that. `notes`: what the game said about it at its last start.
+pub struct Mod { pub about: About, pub on: bool, files: HashMap<String, String>, count: usize, pub bytes: u64, pub problem: Option<String>, pub notes: Vec<Note> }
+pub struct Note { pub bad: bool, pub text: String }
 
-impl Mod { pub fn count(&self) -> usize { self.count } }
+impl Mod {
+    pub fn count(&self) -> usize { self.count }
+    pub fn trouble(&self) -> bool { self.problem.is_some() || self.notes.iter().any(|n| n.bad) }
+}
+
+/// The report of the last start (game/mods.cpp): id, kind and text on each line. A mod that was installed after it has none.
+fn notes(dir: &Path, id: &str) -> Vec<Note> {
+    let report = dir.join(".cache").join("report.txt");
+    let time = |p: &Path| fs::metadata(p).and_then(|m| m.modified()).ok();
+    if time(&dir.join(id)) > time(&report) { return vec![]; }
+    String::from_utf8_lossy(&fs::read(&report).unwrap_or_default()).lines().filter_map(|l| {
+        let mut p = l.splitn(3, '\t');
+        match (p.next(), p.next(), p.next()) { (Some(i), Some(kind @ ("bad" | "info")), Some(text)) if i == id => Some(Note { bad: kind == "bad", text: text.into() }), _ => None }
+    }).collect()
+}
 
 fn files_below(dir: &Path, at: &str, out: &mut Mod) {
     for f in fs::read_dir(dir).into_iter().flatten().flatten() {
@@ -262,15 +306,21 @@ fn files_below(dir: &Path, at: &str, out: &mut Mod) {
     }
 }
 
-/// The installed mods in their order. A folder that someone put there by hand comes last, switched off.
-pub fn list(dir: &Path) -> Vec<Mod> {
-    let text = fs::read_to_string(dir.join("mods.txt")).unwrap_or_default();
+/// What mods.txt says, also after an editor put its mark at the beginning.
+fn names(dir: &Path) -> Vec<(String, bool)> {
+    let text = String::from_utf8_lossy(&fs::read(dir.join("mods.txt")).unwrap_or_default()).into_owned();
     let mut names: Vec<(String, bool)> = vec![];
-    for l in text.lines() {
+    for l in text.trim_start_matches('\u{feff}').lines() {
         if let Some((on @ ("on" | "off"), id)) = l.trim().split_once(' ') { if !names.iter().any(|n| n.0 == id) { names.push((id.into(), on == "on")); } }
     }
+    names
+}
+
+/// The installed mods in their order. A folder that someone put there by hand comes last, switched off.
+pub fn list(dir: &Path) -> Vec<Mod> {
+    let mut names = names(dir);
     let mut found: Vec<String> = fs::read_dir(dir).into_iter().flatten().flatten().filter(|d| d.path().join("mod.json").is_file())
-        .map(|d| d.file_name().to_string_lossy().into_owned()).filter(|n| !n.ends_with(".part") && !n.ends_with(".old")).collect();
+        .map(|d| d.file_name().to_string_lossy().into_owned()).filter(|n| !n.starts_with('.') && !n.ends_with(".part") && !n.ends_with(".old")).collect();
     found.sort();
     names.retain(|n| found.contains(&n.0));
     for id in found { if !names.iter().any(|n| n.0 == id) { names.push((id, false)); } }
@@ -280,7 +330,8 @@ pub fn list(dir: &Path) -> Vec<Mod> {
             Ok(a) => (About { id: id.clone(), ..a }, None),
             Err(e) => (About { name: id.clone(), id, ..About::default() }, Some(e)),
         };
-        let mut m = Mod { about, on: on && problem.is_none(), files: HashMap::new(), count: 0, bytes: 0, problem };
+        let notes = notes(dir, &about.id);
+        let mut m = Mod { about, on: on && problem.is_none(), files: HashMap::new(), count: 0, bytes: 0, problem, notes };
         for top in ["disc", "update", "assets"] { files_below(&at.join(top), top, &mut m); }
         m
     }).collect()
@@ -299,17 +350,18 @@ pub fn remove(dir: &Path, id: &str) -> Result<(), String> {
     let (at, old) = (dir.join(id), dir.join(format!("{id}.old")));
     let _ = fs::remove_dir_all(&old);
     fs::rename(&at, &old).map_err(|e| told("Could not remove", &at, e))?;
+    let _ = fs::remove_file(old.join("mod.json"));          /* so that tidy does not take it for the version before an install */
     fs::remove_dir_all(&old).map_err(|e| told("Could not remove all of", &old, e))?;
     save(dir, &list(dir))
 }
 
-/// Mods that are on and bring the same files, one line per pair.
+/// Mods that are on and bring the same files, one line per pair. The game puts lists of uniform parts together (game/mods.cpp).
 pub fn clashes(all: &[Mod]) -> Vec<String> {
     let on: Vec<&Mod> = all.iter().filter(|m| m.on).collect();
     let mut out = vec![];
     for (i, a) in on.iter().enumerate() {
         for b in &on[i + 1..] {
-            let mut same: Vec<&str> = b.files.iter().filter(|f| a.files.contains_key(f.0)).map(|f| f.1.as_str()).collect();
+            let mut same: Vec<&str> = b.files.iter().filter(|f| a.files.contains_key(f.0) && !(f.0.starts_with('#') && f.1.contains("_mixandmatch."))).map(|f| f.1.as_str()).collect();
             if same.is_empty() { continue; }
             same.sort();
             let what = if same.len() > 3 { format!("{} files", same.len()) } else { same.join(", ") };
@@ -413,6 +465,37 @@ mod tests {
         let c = clashes(&list(&dir));
         assert!(c.len() == 2 && c.iter().any(|c| c.contains("Mod cfbr and Mod jersey both change uga_jersey_2016_big.ast.")), "{c:?}");
         remove(&dir, "jersey").unwrap();
+        /* Whole archives go below the mods that are there. A version that is there keeps its place. Two lists of uniform parts do not clash. */
+        let whole = json("whole", ",\"needs\":[\"cfbr\"]");
+        for _ in 0..2 {
+            fs::write(&file, zip(&[("mod.json", &whole), ("disc/PS3_GAME/USRDIR/qkl_misc.ast", b"x"), ("assets/uga_mixandmatch.xml", b"x")], false, false)).unwrap();
+            let p = open(&file).unwrap();
+            assert_eq!(p.about.needs, ["cfbr"]);
+            install(&p, &dir, &Progress::default()).unwrap();
+            assert!(fs::read_to_string(dir.join("mods.txt")).unwrap().starts_with("on whole\non cfbr\non grass\n"));
+        }
+        fs::create_dir_all(dir.join("grass/assets")).unwrap();
+        fs::write(dir.join("grass/assets/UGA_MixAndMatch.xml"), b"x").unwrap();
+        assert_eq!(clashes(&list(&dir)).len(), 1);
+        fs::remove_dir_all(dir.join("grass/assets")).unwrap();
+        /* What the game said about them at its last start, and a mark that an editor put in. */
+        fs::create_dir_all(dir.join(".cache")).unwrap();
+        fs::write(dir.join(".cache/report.txt"), "grass\tok\t2 files\ngrass\tbad\tIt is cut off\nwhole\tinfo\tfine\n").unwrap();
+        fs::write(dir.join("mods.txt"), "\u{feff}on whole \r\non cfbr\r\non grass\r\n").unwrap();
+        let now = list(&dir);
+        assert!(now[0].on && !now[0].trouble() && now[0].notes.len() == 1 && !now[1].trouble() && now[1].notes.is_empty() && now[2].trouble() && now[2].notes[0].text == "It is cut off");
+        /* An install that broke off between its two moves, and a removal that broke off. */
+        fs::rename(dir.join("whole"), dir.join("whole.old")).unwrap();
+        fs::create_dir_all(dir.join("gone.old/disc")).unwrap();
+        fs::create_dir_all(dir.join("new.part")).unwrap();
+        tidy(&dir);
+        assert!(dir.join("whole/mod.json").exists() && !dir.join("whole.old").exists() && !dir.join("gone.old").exists() && dir.join("new.part").exists());
+        fs::remove_dir(dir.join("new.part")).unwrap();
+        remove(&dir, "whole").unwrap();
+        /* A folder that lies too deep is said before anything is written. */
+        let deep = t.join("d".repeat(200));
+        let e = install(&open(&file).unwrap(), &deep, &Progress::default()).unwrap_err();
+        assert!(e.contains("too deep") && !deep.exists(), "{e}");
         assert_eq!(replaces("assets/main_menu.ast"), replaces(&format!("assets/x/__asset__{}.ast", &replaces("assets/main_menu.ast")[1..])));
         assert_eq!(replaces("update/usrdir/dlc/qkl_patch.ast.edat"), "update/usrdir/dlc/qkl_patch.ast.edat");
         all.swap(0, 1);

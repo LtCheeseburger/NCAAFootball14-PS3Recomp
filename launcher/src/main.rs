@@ -470,6 +470,11 @@ impl Launcher {
             if p.skipped > 0 { note(ui, &format!("{} of its files are programs or do not belong to the game. They are left out.", p.skipped)); }
             if p.about.id == "cfbr" && self.edition.kind == "cfbr" { note(ui, &self.edition.text); }
             if self.mods.iter().any(|m| m.about.id == p.about.id) { note(ui, "You have this mod already. The new one takes its place."); }
+            for need in &p.about.needs {
+                if self.mods.iter().any(|m| m.on && m.about.id == *need) || (need == "cfbr" && self.edition.kind == "cfbr") { continue; }
+                let name = self.mods.iter().find(|m| m.about.id == *need).map_or(if need == "cfbr" { "College Football Revamped" } else { need }, |m| &m.about.name);
+                ui.label(RichText::new(format!("It is made for {name}, which is not switched on.")).small().color(GOLD));
+            }
             ui.horizontal(|ui| {
                 go = ui.add(egui::Button::new(RichText::new("INSTALL").strong().size(19.).color(Color32::BLACK)).fill(GOLD)).clicked();
                 another = ui.button("Choose another...").clicked();
@@ -504,6 +509,7 @@ impl Launcher {
                     ui.label(RichText::new(format!("{} files, {}", m.count(), mods::size(m.bytes))).small().color(GREY));
                 }));
                 if let Some(p) = &m.problem { ui.label(RichText::new(p).small().color(RED)); }
+                for n in &m.notes { ui.label(RichText::new(format!("Last start: {}.", n.text)).small().color(if n.bad { RED } else { GREY })); }
             }
             if self.edition.kind == "cfbr" {
                 locked(ui, format!("College Football Revamped {}", self.edition.version).trim(), "Part of your game files. It cannot be switched off.");
@@ -847,6 +853,7 @@ impl eframe::App for Launcher {
                 self.status = if code.success() { "The game was closed.".into() }
                     else { "The game ended with an error. See run\\last-start.log.".into() };
                 self.game = None;
+                self.mods = mods::list(&self.mods_dir());       /* the game's own Mods screen may have changed it, and it wrote a new report */
             }
         }
         if self.game.is_some() || self.setup.is_some() || self.asked.is_some() || matches!(self.package, Some(Mod::Run { .. })) {
@@ -917,6 +924,7 @@ impl eframe::App for Launcher {
                 if cancel { self.stop_setup(); }
                 let on: Vec<String> = self.mods.iter().filter(|m| m.on).map(|m| m.about.title()).collect();
                 if self.setup.is_none() && !on.is_empty() { ui.label(RichText::new(format!("With {}", on.join(", "))).small().color(GREY)); }
+                if !busy && self.mods.iter().any(|m| m.trouble()) { ui.label(RichText::new("Something is wrong with a mod. Mods says what.").small().color(GOLD)); }
                 if !self.status.is_empty() {
                     ui.label(&self.status);
                 }
@@ -1002,6 +1010,7 @@ fn main() -> eframe::Result {
         let mut l = Launcher { home, picture, picture_open: false, perf, perf_open: false, pc, last: None, root, disc, elf, game_update, copy, ready: false, status: String::new(), problems: vec![],
             game: None, setup: None, package: None, mods: vec![], mods_open: false, removing: None, edition: Edition::default(), tag, update: None, asked: None, restart: false, saves: None, backdrop, logo };
         l.check_ready();
+        mods::tidy(&l.mods_dir());
         l.mods = mods::list(&l.mods_dir());
         /* What the last update replaced: this program was running then, and is not now. NCAA_UPDATE_CHECK=0: ask GitHub only when the button is pressed. */
         let old = l.root.join("update");

@@ -628,12 +628,12 @@ Size M; step 5; needs [ASSET-4](#asset-4), [APP-1](#app-1); partly built; before
 
 Folders and text files are fine for authors, not for players.
 
-**Today:** The page installs, switches, orders and removes mods and shows clashes. Settings per mod and the way out after failed starts are missing.
+**Today:** The page installs, switches, orders and removes mods and shows clashes and what the game said about each at its last start. After two
+failed starts in a row the game itself switches the new mods off ([mods.md](mods.md#the-safe-start)). Settings per mod are missing.
 
 - Turn mods on and off, change their order, see clashes
 - Settings per mod, taken from its manifest
 - Start without mods, once
-- After two failed starts in a row, offer that by itself
 
 **Done when:** A player installs three mods, orders them and solves a clash without opening a folder. A mod that crashes on start cannot lock them out.
 
