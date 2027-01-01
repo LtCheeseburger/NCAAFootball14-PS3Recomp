@@ -1,7 +1,9 @@
 """Check everything the build and the game need, and name each bad file with its fix. Changes no game file.
 
-Usage: python -I tools/check_setup.py [--run]
-  --run    only what a finished build needs to start (tools/run_game.bat calls this)
+Usage: python -I tools/check_setup.py [--run | --edition]
+  --run      only what a finished build needs to start (tools/run_game.bat calls this before the first start)
+  --edition  only which edition the files are, the original game or College Football Revamped, into run/edition.txt: takes
+             no time and never fails (tools/run_game.bat calls this at every start)
 
 Reads NCAA14_DISC, NCAA14_GAME and NCAA_ELF like the other scripts. Exit code 0: ready. 1: something is wrong.
 Modded archives are fine. After a check without errors the size and a quick fingerprint of every game file are kept
@@ -11,6 +13,7 @@ import hashlib, json, os, shutil, struct, subprocess, sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SNAPSHOT = os.path.join(ROOT, 'run', 'setup.json')
+EDITION = os.path.join(ROOT, 'run', 'edition.txt')         # what the launcher and the game's list of mods (game/menus.cpp) say about the files
 MIRROR = os.path.join(ROOT, 'run', 'dev_hdd0', 'game', 'BLUS31159')
 OWN = os.path.join(ROOT, 'game', 'dev_hdd0', 'game', 'BLUS31159')
 TITLE = 'BLUS31159'
@@ -30,6 +33,13 @@ ARCHIVES = ('qkl_boot.ast', 'qkl_fe2ig.ast', 'qkl_interface.ast', 'qkl_misc.ast'
 # with that one there it never opens the disc folder's qkl_patch.ast, which a disc copy need not have.
 PATCH, PATCH_DLC = 'qkl_patch.ast', 'qkl_patch.ast.edat'
 SPEECH = ('PA', 'PCHAT', 'TV')
+# What tells the editions apart: the sizes of the archives, EA's and those of College Football Revamped V21, and one text of
+# the program, which older versions of CFBR change as well.
+SIZES = {'qkl_boot.ast': (84098472, 86321991), 'qkl_fe2ig.ast': (3290869880, 3602487282), 'qkl_interface.ast': (329217845, 376749088),
+         'qkl_misc.ast': (213642694, 238393522), 'qkl_stream.ast': (1877346100, 1891643296)}
+PATCH_SIZES = (485321104, 522919520)
+WORDS = (0x1750F44, b'BCS Rankings\0', b'CFP Rankings\0')
+CFBR = 'College Football Revamped'
 
 errors, notes = [], []
 
@@ -270,6 +280,59 @@ def check_mirror(game):
         f'rename the folder {MIRROR}, then start the game again: it makes a new one. Saves are not in it')
 
 
+def which(path, sizes):
+    """'base', 'cfbr', 'other', or None for a file that is not there."""
+    try: size = os.path.getsize(path)
+    except (OSError, TypeError): return None
+    return {sizes[0]: 'base', sizes[1]: 'cfbr'}.get(size, 'other')
+
+
+def edition():
+    """Kind, version and a sentence for the player. Kinds: base, cfbr, changed (another mod), half (the folders do not
+    belong together), and '' when the files cannot be told."""
+    disc, game = os.environ.get('NCAA14_DISC'), os.environ.get('NCAA14_GAME') or MIRROR
+    usr = os.path.join(disc or '', 'PS3_GAME', 'USRDIR')
+    found = {which(find(usr, name), sizes) for name, sizes in SIZES.items()}
+    if not disc or None in found: return '', '', ''
+    disc = found.pop() if len(found) == 1 else 'other'
+    patch = which(find(os.path.join(game, 'USRDIR', 'DLC'), PATCH_DLC), PATCH_SIZES) or disc
+    words = None
+    try:
+        with open(os.environ.get('NCAA_ELF') or os.path.join(ROOT, 'inputs', 'EBOOT.ELF'), 'rb') as f:
+            f.seek(WORDS[0]); text = f.read(len(WORDS[1]))
+        words = {WORDS[1]: 'base', WORDS[2]: 'cfbr'}.get(text)
+    except OSError: pass
+    if (disc, patch) == ('base', 'base'):
+        return 'base', '', f"Your game files are EA's original game. {CFBR} is a mod for it: cfbr-v21.cfbrmod."
+    if (disc, patch) == ('cfbr', 'cfbr'):
+        return 'cfbr', 'V21', f'Your game files have {CFBR} V21 in them already. You do not need it as a mod.' + (
+            '' if words != 'base' else " Some menus say BCS instead of CFP, because EBOOT.ELF is EA's own and not the one of CFBR.")
+    if {disc, patch} == {'base', 'cfbr'}:
+        return 'half', '', f"One half of your game files is EA's original game, the other is {CFBR}."
+    if words == 'cfbr':
+        return 'cfbr', '', f'Your game files have a version of {CFBR} in them that is not V21. The game runs with them as they are.'
+    return 'changed', '', 'Your game files were changed by a mod. The game runs with them as they are.'
+
+
+def write_edition(now):
+    try:
+        os.makedirs(os.path.dirname(EDITION), exist_ok=True)
+        with open(EDITION, 'w', encoding='utf-8') as f: f.write('kind={}\nversion={}\ntext={}\n'.format(*now))
+    except OSError: pass
+
+
+def check_edition():
+    now = edition()
+    write_edition(now)
+    if now[0] == 'half':
+        update = os.environ.get('NCAA14_GAME') or MIRROR
+        theirs = which(find(os.path.join(update, 'USRDIR', 'DLC'), PATCH_DLC), PATCH_SIZES) == 'cfbr'
+        bad(f'{now[2]} ' + (f'The disc folder is the original, the update folder is from {CFBR}' if theirs else f'The disc folder is from {CFBR}, the update folder is the original'),
+            f'for {CFBR} choose ' + ('its disc folder (in RPCS3 below dev_hdd0\\disc)' if theirs else 'the update folder it was installed to (in RPCS3 dev_hdd0\\game\\BLUS31159)') +
+            '. For the original game choose ' + ("EA's v1.02 update, installed without the mod" if theirs else 'the disc folder of your own dump'))
+    elif now[2]: (note if now[0] == 'changed' else ok)(now[2])
+
+
 def check_changes(folders):
     old = {}
     try:
@@ -294,12 +357,17 @@ def check_changes(folders):
 
 
 def main():
+    if '--edition' in sys.argv:
+        now = edition()
+        write_edition(now)
+        return 0
     if '--run' not in sys.argv:
         check_tools()
     check_exe()
     folders = [f for f in (check_disc(), check_update()) if f]
     if folders:
         usr = os.path.join(folders[-1], 'USRDIR')
+        check_edition()
         check_changes(folders[:1] + ([usr] if len(folders) > 1 and os.path.isdir(usr) else []))
     if errors:
         print(f'\n{len(errors)} problem{"s" if len(errors) > 1 else ""} to fix:')

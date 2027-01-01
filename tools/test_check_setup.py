@@ -37,6 +37,9 @@ with tempfile.TemporaryDirectory() as tmp:
     c.ELF_SDK, c.ELF_TEXTS = ((500, 4),), ((600, 12),)
     c.ELF_CODE = digest(exe[:500] + bytes(4) + exe[504:600] + bytes(12) + exe[612:])[1]
     c.SNAPSHOT, c.MIRROR = os.path.join(tmp, 'run', 'setup.json'), os.path.join(tmp, 'mirror')
+    c.EDITION = os.path.join(tmp, 'run', 'edition.txt')
+    c.SIZES, c.PATCH_SIZES = {a: (300004, 300005) for a in c.ARCHIVES}, (104, 105)
+    c.WORDS = (600, b'BCS Bowl\0', b'NY6 Bowl\0')
     elf, disc, game = os.path.join(tmp, 'EBOOT.ELF'), os.path.join(tmp, 'disc'), os.path.join(tmp, 'game')
     usr = os.path.join(disc, 'PS3_GAME', 'USRDIR')
     os.environ.update(NCAA_ELF=elf, NCAA14_DISC=disc, NCAA14_GAME=game)
@@ -100,6 +103,28 @@ with tempfile.TemporaryDirectory() as tmp:
     code, errors, notes = run(tmp)
     assert code == 0 and 'qkl_boot.ast' in notes.lower() and 'same size, other contents' in notes, (errors, notes)
     assert run(tmp)[2] == ''                                                     # known from now on
+
+    # Which edition the files are: the original game, College Football Revamped, or what does not belong together.
+    def edition(archives=300004, patch=None, words=b'BCS Bowl'):
+        good(); put(elf, exe[:600] + words + exe[608:])
+        for a in c.ARCHIVES: put(os.path.join(usr, a), b'BGFA' + b'x' * (archives - 4))
+        if patch: dlc(b'NPD\0' + b'x' * (patch - 4))
+        code, errors, notes = run(tmp)
+        with open(c.EDITION, encoding='utf-8') as f: kind, version, text = f.read().splitlines()
+        sys.argv[1] = '--edition'; os.remove(c.EDITION); assert c.main() == 0; sys.argv[1] = '--run'      # the quick one says the same
+        with open(c.EDITION, encoding='utf-8') as f: assert f.read().splitlines() == [kind, version, text]
+        assert text.startswith('text=') and len(text) > 20, text
+        return code, kind[5:], version[8:], errors, text
+    assert edition()[:4] == (0, 'base', '', '')
+    assert edition(patch=104)[:4] == (0, 'base', '', '')
+    assert edition(300005, 105, b'NY6 Bowl')[:4] == (0, 'cfbr', 'V21', '')
+    now = edition(300005, 105); assert now[:4] == (0, 'cfbr', 'V21', '') and 'BCS' in now[4], now                # with EA's program
+    assert edition(300009, 109, b'NY6 Bowl')[:4] == (0, 'cfbr', '', '')                                         # an older version of it
+    assert edition(300009, 109)[:4] == (0, 'changed', '', '')
+    now = edition(300004, 105); assert now[:2] == (1, 'half') and 'update folder is from College' in now[3], now
+    now = edition(300005, 104); assert now[:2] == (1, 'half') and 'disc folder is from College' in now[3], now
+    good(); os.remove(os.path.join(usr, 'qkl_misc.ast')); assert c.edition() == ('', '', '')
+
     os.environ['NCAA14_DISC'] = os.path.join(disc, 'PS3_GAME')
     assert 'PS3_GAME folder itself' in run(tmp)[1]
 print('check_setup: every bad file is named')

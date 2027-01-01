@@ -162,6 +162,23 @@ std::string setting(const std::string& what, const std::string& a, const std::st
     return std::to_string(o.value);
 }
 
+/* College Football Revamped that is part of the player's own game files, as tools/check_setup.py found at this start: a row of
+ * its own, which cannot be switched off. */
+void built_in(std::vector<ncaa_mod_entry>& to)
+{
+    const char* const dir = getenv("NCAA_OPTIONS");
+    FILE* const f = dir && *dir ? fopen((std::string(dir) + "\\edition.txt").c_str(), "rb") : NULL;
+    if (!f) return;
+    bool cfbr = false; std::string version; char line[512];
+    while (fgets(line, sizeof line, f)) {
+        line[strcspn(line, "\r\n")] = 0;
+        if (!strcmp(line, "kind=cfbr")) cfbr = true;
+        else if (!strncmp(line, "version=", 8)) version = line + 8;
+    }
+    fclose(f);
+    if (cfbr) to.push_back({ "game-files", "College Football Revamped", true, true, version, "", "Part of your game files. It cannot be switched off.", true });
+}
+
 /* What the menus ask for, on the game's thread that runs them. a: a row, b: more. */
 std::string command(const std::string& what, const std::string& a, const std::string& b)
 {
@@ -174,6 +191,7 @@ std::string command(const std::string& what, const std::string& a, const std::st
     }
     else if (what == "mods") {
         list = ncaa_mods_list(); std::reverse(list.begin(), list.end());
+        built_in(list);
         /* What the program itself adds to the game. It is no mod on the disk, so it is always there and always fits the program. */
         list.push_back({ "native-options", "Native Options", true, true, "Built in", "", "Mods, Exit Game and PC Settings. Always on.\n\nThe launcher installs more mods: files that end in .cfbrmod.", true });
         return std::to_string(list.size());

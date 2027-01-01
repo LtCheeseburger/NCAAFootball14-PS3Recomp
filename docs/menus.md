@@ -16,6 +16,8 @@ with CFBR. "Later" keeps the change for the next start.
   `BaseScreen.BaseInit` gives a board with that mark our script (`recomp.MakeBoard`). A dynasty's board has no mark and keeps its own.
 - The last row is **Native Options** with a lock: our own entries in the menus. It is not a mod on the disk but part of `ncaa14.exe`, so setup has nothing to
   install, it always fits the program, and nobody can remove it. It cannot be switched or moved. The launcher shows the same row.
+- Above it stands College Football Revamped with a lock when it is part of the player's own game files
+  ([setup-program.md](setup-program.md#which-edition-the-files-are)). Seen in the game with a made-up result, not yet with such files.
 - The list is the program's (`ncaa_mods_list`). The script asks: `mods`, `mods-on`, `mod` (name, on, version, about), `mod-switch`, `mod-move`, `mods-done`, `restart`.
 - To restart, the program ends with exit code 75, and `tools/run_game.bat` starts itself again.
 

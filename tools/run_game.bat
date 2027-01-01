@@ -20,6 +20,8 @@ set "PS3_VFS_ROOT=%NCAA14_DISC%"
 rem First start: check every input and name the bad file. It passes once, then stays out of the way.
 rem Run python -I tools\check_setup.py yourself at any time. NCAA_SKIP_CHECK=1 starts regardless.
 if not defined NCAA_SKIP_CHECK if not exist "%ROOT%\run\setup.json" python -I "%ROOT%\tools\check_setup.py" --run 1>&2 || exit /b 1
+rem Which edition these files are, for the game's list of mods and the launcher: run\edition.txt.
+python -I "%ROOT%\tools\check_setup.py" --edition 1>nul 2>nul
 rem The update in game\ is a copy of our own: the game runs from it and may write there. The player's own folder gets a working copy in run\.
 set "PS3_HDD0_ROOT=%ROOT%\run\dev_hdd0"
 for %%g in ("%OWN%\dev_hdd0\game\BLUS31159") do for %%h in ("%NCAA14_GAME%") do if /i "%%~fg"=="%%~fh" set "PS3_HDD0_ROOT=%OWN%\dev_hdd0"

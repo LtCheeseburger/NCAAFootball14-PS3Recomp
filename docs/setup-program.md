@@ -99,6 +99,26 @@ The launcher's **Mods** page installs mods and puts them in order: [mods.md](mod
 packages (`.pkg`) of mod installers instead, which made a whole second game folder, `installed`. That folder still works when the launcher's two
 folders point to it. A `.pkg` becomes a mod with `tools\make_mod.py`.
 
+## Which edition the files are
+
+`check_setup.py` tells the original game from a copy with College Football Revamped (CFBR) in it, before setup copies anything and at every start of the
+game (0.3 s, `--edition`). The launcher and the game's list of mods read the answer from `run\edition.txt`.
+
+| Looked at | EA's | CFBR V21 |
+|---|---|---|
+| The five archives of the disc folder, by size | such as 84,098,472 bytes for `qkl_boot.ast` | 86,321,991 |
+| `DLC\qkl_patch.ast.edat` of the update folder, by size | 485,321,104 | 522,919,520 |
+| One text of `EBOOT.ELF` | BCS Rankings | CFP Rankings |
+
+- **Original:** the game is set up without mods. Setup and the Mods page say that CFBR is a mod for it, as long as it is not installed.
+- **CFBR:** it stays part of the game and stands in the list of mods with a lock. The mod is not needed. Other sizes with CFP in the program are
+  another version of CFBR. With EA's program some menus keep saying BCS, and the answer says why.
+- **One half each:** the disc folder from one and the update folder from the other. Setup stops before it copies anything and says which folder to
+  choose. Tried in the game both ways: it starts, but the menus mix 2013 and CFBR, with pictures missing.
+- **Anything else:** changed by another mod, and used as it is.
+
+Only the original can switch CFBR off. Who has it in the files and wants that needs their own untouched copy of the disc and EA's update, and the mod.
+
 The patch archive: the game opens `DLC\qkl_patch.ast.edat` of the update folder (`dlc:\qkl_patch` in the program) and,
 with that one there, never the disc folder's `qkl_patch.ast`, which a disc copy with CFBR need not have.
 `check_setup.py` asks for either one, and only notes it when there is none.

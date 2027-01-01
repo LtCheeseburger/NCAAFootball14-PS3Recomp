@@ -72,6 +72,8 @@ the tool and by the launcher: setup makes the PC program from the player's own `
 College Football Revamped V21 as a mod: 2,420 files, 7.8 GB, everything of `CFBR_PC_DISC_EASY_INSTALLER_V21.pkg` except its
 `EBOOT.BIN`. That program differs from EA's in ten texts ([inputs.md](inputs.md#pinned-binary)): CFP Rankings for BCS Rankings, NY6 Bowl, AP and others. The mod
 brings them as [words](#words-in-the-program) (`--texts tools\cfbr_v21_texts.json`), so they are there with the mod and gone without it.
+It is for the original game. Who has CFBR in the game files already does not need it, and setup and the launcher say so
+([how they tell](setup-program.md#which-edition-the-files-are)).
 
 ## Words in the program
 

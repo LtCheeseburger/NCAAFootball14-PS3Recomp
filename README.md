@@ -62,8 +62,9 @@ setup, your own disc dump (BLUS31159), the official v1.02 update, and RPCS3 to d
    `game` beside the program (7 to 10 GB), and the game reads them there: [how](docs/setup-program.md#the-folder-game).
 4. Press **PLAY**. Then please [send the performance log](docs/perf-test.md).
 
-Your own dump of the original game is all it needs: the disc and EA's official v1.02 update. A copy that has College Football Revamped
-installed works too.
+Your own dump of the original game is all it needs: the disc and EA's official v1.02 update. College Football Revamped is then a mod that you
+switch on and off. A copy that has it installed already, as people use it in RPCS3, works too: setup sees that, and it stays a fixed part of your
+game. [How setup tells](docs/setup-program.md#which-edition-the-files-are).
 
 **Mods** in the launcher installs mods (`.cfbrmod`) and switches them on and off. Your game files are not changed: [how](docs/mods.md).
 The launcher also says when there is a newer release and installs it if you want.

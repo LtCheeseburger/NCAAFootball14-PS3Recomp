@@ -608,7 +608,9 @@ Size L; step 6; needs [ASSET-3](#asset-3), [ASSET-4](#asset-4); partly built; be
 
 A clean disc with Revamped on top can be switched off, updated and combined. Today it is one or the other.
 
-**Today:** Revamped V21 is one mod (`cfbr-v21.cfbrmod`) over the original game, switched on and off in the launcher. A smaller mod on top still has to bring whole archives.
+**Today:** Revamped V21 is one mod (`cfbr-v21.cfbrmod`) over the original game, switched on and off in the launcher and in the game.
+A copy that has Revamped in its files already is recognised by setup and keeps it as a fixed part ([setup-program.md](setup-program.md#which-edition-the-files-are)).
+A smaller mod on top still has to bring whole archives. Open: where players get the mod file (7.8 GB, and not ours to hand out without the Revamped team).
 
 - Accept a full set of replacement archives as one mod below all others
 - Switch between original and Revamped with one choice

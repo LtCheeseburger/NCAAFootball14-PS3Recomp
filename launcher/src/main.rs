@@ -139,6 +139,23 @@ enum Job { #[default] Setup, Copy, Download, Update }
 /// A newer release on GitHub (tools/update.py). `ready`: downloaded, with the number of files it changes and whether setup must run again.
 struct Update { tag: String, bytes: u64, ready: Option<(usize, bool)> }
 
+/// Whether the game files are the original game or have College Football Revamped in them: tools/check_setup.py writes it at
+/// setup and at every start of the game.
+#[derive(Default, Debug, PartialEq)]
+struct Edition { kind: String, version: String, text: String }
+
+impl Edition {
+    fn read(root: &Path) -> Edition {
+        let t = fs::read_to_string(root.join("run/edition.txt")).unwrap_or_default();
+        let of = |name: &str| t.lines().find_map(|l| l.strip_prefix(name)).unwrap_or_default().trim().to_owned();
+        Edition { kind: of("kind="), version: of("version="), text: of("text=") }
+    }
+    /// What to say about it beside these mods. The original game with the mod on it needs no words.
+    fn says(&self, mods: &[mods::Mod]) -> &str {
+        if self.kind == "base" && mods.iter().any(|m| m.about.id == "cfbr") { "" } else { &self.text }
+    }
+}
+
 struct Launcher {
     root: PathBuf,
     disc: String,
@@ -154,6 +171,7 @@ struct Launcher {
     mods: Vec<mods::Mod>,           // the installed ones, in their order
     mods_open: bool,
     removing: Option<String>,       // the mod whose Remove was pressed once
+    edition: Edition,
     tag: Option<String>,            // which release this is; none in a copy that was built here
     update: Option<Update>,
     asked: Option<(Receiver<String>, bool)>,    // update.py is looking; true: a person pressed the button
@@ -239,6 +257,7 @@ impl Launcher {
         self.ready = self.root.join("game.dll").is_file()
             && (wanted.is_none() || wanted.as_deref() == Some(recipe))
             && (cpu != "avx2" || (is_x86_feature_detected!("avx2") && is_x86_feature_detected!("fma")));
+        self.edition = Edition::read(&self.root);
     }
 
     fn save_paths(&self) {
@@ -366,6 +385,9 @@ impl Launcher {
             } else if s.done {
                 let here = if moved { " The game files are in the folder game now, and the game reads them there. Your own folders are no longer needed." } else { "" };
                 self.status = if s.job == Job::Copy { here.trim_start().into() } else { format!("Setup is complete.{here}") };
+                let found = Edition::read(&self.root);
+                let found = found.says(&self.mods);
+                if s.job == Job::Setup && !found.is_empty() { self.status += &format!("\n{found}"); }
             } else {
                 self.status = s.failed.clone().unwrap_or(format!("{} ended early ({code}).", if matches!(s.job, Job::Setup | Job::Copy) { "Setup" } else { "The update" }));
                 let bad: Vec<String> = s.lines.iter()
@@ -446,6 +468,7 @@ impl Launcher {
             note(ui, &format!("{} files, {}{by}.", p.count(), mods::size(p.bytes())));
             note(ui, "It goes to the folder mods beside this program. Your game files are not changed, and you can switch it off or remove it at any time.");
             if p.skipped > 0 { note(ui, &format!("{} of its files are programs or do not belong to the game. They are left out.", p.skipped)); }
+            if p.about.id == "cfbr" && self.edition.kind == "cfbr" { note(ui, &self.edition.text); }
             if self.mods.iter().any(|m| m.about.id == p.about.id) { note(ui, "You have this mod already. The new one takes its place."); }
             ui.horizontal(|ui| {
                 go = ui.add(egui::Button::new(RichText::new("INSTALL").strong().size(19.).color(Color32::BLACK)).fill(GOLD)).clicked();
@@ -464,10 +487,10 @@ impl Launcher {
         let n = self.mods.len();
         egui::ScrollArea::vertical().max_height((ui.available_height() - 150.).max(80.)).auto_shrink([false, true]).show(ui, |ui| {
             if n == 0 { ui.label("There are none yet. A mod is one file that ends in .cfbrmod."); }
-            let locked = |ui: &mut egui::Ui| ui.horizontal(|ui| {       /* the program's own part, as in the game's list (game/menus.cpp) */
+            let locked = |ui: &mut egui::Ui, name: &str, what: &str| ui.horizontal(|ui| {       /* as in the game's list (game/menus.cpp) */
                 ui.label("\u{1F512}");
-                ui.label(RichText::new("Native Options").strong());
-                ui.label(RichText::new("Mods, PC Settings and Exit Game in the game's menus. Built in, always on.").small().color(GREY));
+                ui.label(RichText::new(name).strong());
+                ui.label(RichText::new(what).small().color(GREY));
             });
             for (i, m) in self.mods.iter_mut().enumerate().rev() {       /* as in the game: the one that wins, the last in the file, is on top */
                 ui.add_enabled_ui(!busy, |ui| ui.horizontal(|ui| {
@@ -482,7 +505,11 @@ impl Launcher {
                 }));
                 if let Some(p) = &m.problem { ui.label(RichText::new(p).small().color(RED)); }
             }
-            locked(ui);
+            if self.edition.kind == "cfbr" {
+                locked(ui, format!("College Football Revamped {}", self.edition.version).trim(), "Part of your game files. It cannot be switched off.");
+            }
+            locked(ui, "Native Options", "Mods, PC Settings and Exit Game in the game's menus. Built in, always on.");
+            if self.edition.kind != "cfbr" && !self.edition.says(&self.mods).is_empty() { note(ui, self.edition.says(&self.mods)); }
             for c in mods::clashes(&self.mods) { ui.label(RichText::new(c).small().color(GOLD)); }
         });
         if let Some(i) = swap { self.mods.swap(i, i + 1); change = true; }
@@ -973,7 +1000,7 @@ fn main() -> eframe::Result {
             }
         };
         let mut l = Launcher { home, picture, picture_open: false, perf, perf_open: false, pc, last: None, root, disc, elf, game_update, copy, ready: false, status: String::new(), problems: vec![],
-            game: None, setup: None, package: None, mods: vec![], mods_open: false, removing: None, tag, update: None, asked: None, restart: false, saves: None, backdrop, logo };
+            game: None, setup: None, package: None, mods: vec![], mods_open: false, removing: None, edition: Edition::default(), tag, update: None, asked: None, restart: false, saves: None, backdrop, logo };
         l.check_ready();
         l.mods = mods::list(&l.mods_dir());
         /* What the last update replaced: this program was running then, and is not now. NCAA_UPDATE_CHECK=0: ask GitHub only when the button is pressed. */
@@ -1017,6 +1044,20 @@ mod tests {
         assert!(elsewhere(&root, &at("copy2")));                 /* a name that only begins like it */
         assert!(!elsewhere(&root, "") && !elsewhere(&root, &at("nothing here")));
         std::fs::remove_dir_all(&t).unwrap();
+    }
+
+    /// run/edition.txt as tools/check_setup.py writes it.
+    #[test]
+    fn says_which_edition_the_files_are() {
+        use std::{env, fs};
+        use super::Edition;
+        let root = env::temp_dir().join(format!("ncaa14-edition-{}", std::process::id()));
+        assert_eq!(Edition::read(&root), Edition::default());       /* before the first setup */
+        fs::create_dir_all(root.join("run")).unwrap();
+        fs::write(root.join("run/edition.txt"), "kind=base\r\nversion=\r\ntext=The original. Kind=x\r\n").unwrap();
+        let e = Edition::read(&root);
+        fs::remove_dir_all(&root).unwrap();
+        assert_eq!((e.kind.as_str(), e.version.as_str(), e.says(&[])), ("base", "", "The original. Kind=x"));
     }
 
     /// The PC Settings screen in the game has its own list (game/menus/options.inc): the same options, names, values and originals as here.
