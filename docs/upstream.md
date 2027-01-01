@@ -669,7 +669,7 @@ Changed from theirs:
 - New memory is committed by the watch itself, under its lock. Theirs left that to the next handler, and a page closed in between would have stayed writable unseen.
 - The error number of a failed network call survives.
 
-Checks, on recordings only. **The game itself has not run with these two patches yet.**
+Checks on recordings, before the game had run with them. Since then both have been in every build that passed ten starts and a full game (December 29, 30 and 31).
 
 | Check | Result |
 |---|---|

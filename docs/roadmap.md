@@ -76,7 +76,7 @@ The areas run side by side. The steps say what has to be finished together. Vers
 
 | Step | Version | Result | Items |
 |---|---|---|---|
-| 1. Merge | none | One version with everything in it. The speed work is in, the loose pieces are left. | [GAME-10](#game-10) |
+| 1. Merge | none | One version with everything in it. Finished on December 31. | [GAME-10](#game-10) |
 | 2. Clean up | none | Remove dead weight before anything new is built on it. The game must look and run exactly as before. | [GAME-11](#game-11), [GAME-12](#game-12), [GAME-13](#game-13) |
 | 3. First tests | none | Small tests that decide the design of the rest, plus the first tests listed under ASSET-3 and MENU-5. | [GAME-1](#game-1), [APP-1](#app-1), [ASSET-1](#asset-1), [CODE-1](#code-1), [MENU-1](#menu-1) |
 | 4. Steady base | 0.7 | A version people can simply play. Everybody has to run setup again once, and it happens here. | [GAME-2](#game-2), [GAME-3](#game-3), [GAME-4](#game-4), [GAME-5](#game-5), [GAME-9](#game-9), [APP-2](#app-2), [APP-3](#app-3), [APP-6](#app-6), [APP-7](#app-7), [APP-8](#app-8), [ASSET-2](#asset-2), [CODE-2](#code-2) |
@@ -101,11 +101,11 @@ Everything the disc offers works, on the original disc and on College Football R
 
 #### GAME-10: One version with everything in it
 
-Size M; step 1; needs nothing; partly built; before: Step 0 of the PC port plan.
+Size M; step 1; needs nothing; done; before: Step 0 of the PC port plan.
 
 Finished work that exists in one uncommitted folder can be lost in a minute. And every item below would otherwise be built on a version nobody else has.
 
-**Changed on December 31:** The speed work is merged, the loose pieces are committed, and the documents and this plan are in the main version.
+**Changed on December 31:** Finished. The speed work is merged, the loose pieces are committed, and the documents and this plan are in the main version.
 
 **Today:** The main version holds the speed work (14 commits with 37 more toolkit changes), ultrawide, sizes up to 8K, the time display in setup, the mod package install, the research on loose files, snow and native parts, and this plan. Four pieces stay on branches of their own, on the owner's PC:
 
@@ -118,7 +118,7 @@ Finished work that exists in one uncommitted folder can be lost in a minute. And
 
 - Done: merge the speed work, commit every loose piece, bring the documents and this plan in
 - Done: a fresh copy builds, its `game.dll` is the tested one, and all tests pass
-- Left: ten starts and one full game on that build
+- Done: the version with the toolkit as a folder passed ten starts in a row and a full game of 64 minutes on December 31, with Revamped's files, without a freeze or a crash report. The longest pause was 197 ms
 
 **Done when:** A fresh copy of the main version builds and passes ten starts and a full game, and no finished work exists in only one place.
 
@@ -177,7 +177,7 @@ Nobody could tell which plan counted, and old copies hid the few that still held
 **Today:** This is the only plan. Eleven older plans and two dated measurements moved to `docs/history/`. [AGENTS.md](../AGENTS.md) is the page to start with, [README.md](README.md) lists every document and [tools/README.md](../tools/README.md) every script. Of the 29 extra working copies on the test PC, most have nothing in them that the main version does not have.
 
 - Done: one plan, one starting page, one list each for documents and scripts
-- Left: remove the finished branches and working copies, on your word
+- Left: remove the finished branches and working copies from the test PC. You said yes on December 31
 
 **Done when:** The repository has one plan, and every working copy that is left has open work in it.
 
