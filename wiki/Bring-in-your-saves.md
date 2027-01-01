@@ -26,6 +26,24 @@ A PS3 locks its saves to the console, so unlock them there first.
 2. Copy the unlocked save to your PC.
 3. In the launcher, click **Saves**, then **Bring saves in…**, and choose the folder you copied.
 
+## By hand
+
+The launcher is the easier way. Without it:
+
+1. Start the game once, so that its folders exist, and close it.
+2. In your RPCS3 folder, open `dev_hdd0\home\00000001\savedata`. Copy the folders that start with `BLUS31159-`, such as `BLUS31159-DYNASTY-…`. Don't rename them.
+3. In your user folder, open `Saved Games\NCAA Football 14 Recompiled\dev_hdd0\home\00000001\savedata` and paste them there. Is there one with the same name already? Move it somewhere else first, because this way nothing keeps it for you.
+4. RPCS3 saves have no file `PARAM.PFD`, which tells the recomp where the save's data is. Create it in each folder that you copied: a text file with these two lines.
+
+```text
+HED-DATA
+USR-DATA
+```
+
+Its name is `PARAM.PFD`, without `.txt` at the end. To see the end of names, choose **View > Show > File name extensions** in File Explorer.
+
+A save that you unlocked on a PS3 has a `PARAM.PFD` of its own. Replace it with yours.
+
 ## From an older release of the recomp
 
 Saves have been in your user folder since the release of December 25, 2026, so every newer release finds them by itself. For an older one, click **Bring saves in…** and choose the folder of that release.
@@ -57,6 +75,6 @@ Your saves are in `Saved Games\NCAA Football 14 Recompiled` in your user folder.
 ## What has been tried
 
 - Seen in the game: a profile and rosters from RPCS3, and a damaged roster that was replaced by its last good version.
-- Not seen yet: a save that was unlocked on a PS3.
+- Not seen yet: a save that was unlocked on a PS3, and one that was moved by hand.
 
 Next: [Change the picture and the frame rate](Change-the-picture-and-the-frame-rate.md).

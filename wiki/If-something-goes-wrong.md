@@ -18,6 +18,10 @@
 2. Check in the launcher whether there is a newer version: **Check for updates**.
 3. Does it still happen? In the launcher, click **Crash reports** and take the newest text file. Then [open an issue](https://github.com/LtCheeseburger/NCAAFootball14-PS3Recomp/issues/new) with it.
 
+### It stands still on a loading screen
+
+Wait half a minute: the game then writes a report by itself, named `freeze-…`. Close the game, start it again and load your last save. Please send us the report. Stops like this are rare, and it says which part of the game stood still.
+
 ## The game is slow
 
 Play at least one quarter, click **Performance logs** in the launcher and [send the newest file](https://github.com/LtCheeseburger/NCAAFootball14-PS3Recomp/issues/new?template=performance-log.yml). [What is in it](../docs/perf-test.md#what-is-in-the-log)

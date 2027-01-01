@@ -59,7 +59,7 @@ This is the short form. [The same with every click](wiki/Set-up-the-game.md), an
 You need Windows 10 or 11 x64, a Direct3D 12 graphics card, 8 GB of memory (16 is better), 5 GB of free space for the
 setup, your own disc dump (BLUS31159), the official v1.02 update, and RPCS3 to decrypt the update's program once.
 
-1. Decrypt `USRDIR\EBOOT.BIN` of the v1.02 update with RPCS3: [steps](docs/inputs.md#decrypting-it-yourself).
+1. Install the v1.02 update in RPCS3 ([where to get it](wiki/Set-up-the-game.md#1-get-the-update)) and decrypt its `USRDIR\EBOOT.BIN`: [steps](wiki/Set-up-the-game.md#2-decrypt-the-program).
 2. Download the ZIP from the [release page](https://github.com/LtCheeseburger/NCAAFootball14-PS3Recomp/releases/tag/ModTest-Alpha)
    and extract all of it to a folder of your own.
 3. Start `NCAA14-Launcher.exe`, choose the disc folder, the update folder and the decrypted `EBOOT.ELF`, and press **SET UP**.
@@ -70,7 +70,7 @@ setup, your own disc dump (BLUS31159), the official v1.02 update, and RPCS3 to d
 
 Your own dump of the original game is all it needs: the disc and EA's official v1.02 update. College Football Revamped is then a mod that you
 switch on and off. A copy that has it installed already, as people use it in RPCS3, works too: setup sees that, and it stays a fixed part of your
-game. [How setup tells](docs/setup-program.md#which-edition-the-files-are).
+game. [How setup tells](docs/setup-program.md#which-edition-the-files-are). If your copy has other mods in it, [go back to clean files](wiki/Set-up-the-game.md#if-your-copy-has-other-mods-in-it) first.
 
 **Mods** in the launcher installs mods (`.cfbrmod`) and switches them on and off. Your game files are not changed: [how](wiki/Install-and-manage-mods.md).
 To make your own, use [ASTra](https://github.com/LtCheeseburger/ASTra-Releases) 0.5.2 or newer: [how](wiki/Make-a-mod-with-ASTra.md).

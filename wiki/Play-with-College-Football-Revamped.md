@@ -15,7 +15,27 @@ Choose both folders from the same kind. Setup stops if the disc folder is the or
 
 Do you want to switch Revamped off sometimes, but it is in your files? Then you need your own unchanged copy of the disc and EA's update.
 
+## V21 already runs in your RPCS3
+
+1. In File Explorer, open `dev_hdd0\game\BLUS31159\USRDIR` in your RPCS3 folder and copy `EBOOT.BIN` to another folder.
+2. In RPCS3, choose **Utilities > Decrypt PS3 Binaries** and pick your copy. You see `EBOOT.elf` beside it. V21's own one works, and it brings words such as CFP Rankings.
+3. In the recomp's launcher, choose:
+
+| | |
+| --- | --- |
+| **Disc folder** | `dev_hdd0\disc\BLUS31159-[NCAA Football 14]` in your RPCS3 folder |
+| **Update folder** | `dev_hdd0\game\BLUS31159` in your RPCS3 folder |
+| **EBOOT.ELF** | `EBOOT.elf` from step 2 |
+
+4. Click **SET UP**, then **PLAY**.
+
+Don't install EA's update over V21, because it replaces some of V21's files. Don't add V21 as a mod either.
+
+Did you change V21 with more mods? [Go back to clean V21](Set-up-the-game.md#back-to-clean-v21) first.
+
 ## Make the mod from the installer
+
+[Set up the recomp](Set-up-the-game.md) with the original game first.
 
 We don't offer Revamped for download. You make the mod from the V21 installer, the PS3 package `CFBR_PC_DISC_EASY_INSTALLER_V21.pkg`. You need about 8 GB of free space, and as much again to install it.
 

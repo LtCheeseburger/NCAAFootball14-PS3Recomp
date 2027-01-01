@@ -8,7 +8,7 @@ The recomp is the Windows version of NCAA Football 14 that you make from your ow
 
 | | Page | What you have at the end |
 | --- | --- | --- |
-| 1 | [Set up the game](Set-up-the-game.md) | The game runs on your PC |
+| 1 | [Set up the game](Set-up-the-game.md) | The game runs on your PC. Also: where to get the v1.02 update, and what to do with a modded copy |
 | 2 | [Bring in your saves](Bring-in-your-saves.md) | Your profile, rosters and Dynasties from RPCS3 or a PS3 |
 | 3 | [Change the picture and the frame rate](Change-the-picture-and-the-frame-rate.md) | A sharper picture, or a smoother game on a slower PC |
 | 4 | [Update the recomp](Update-the-recomp.md) | The newest version, with your setup, mods and saves as they were |

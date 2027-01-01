@@ -20,7 +20,8 @@ v1.02 is the latest official title update.
 | Disc `PS3_GAME\USRDIR\EBOOT.BIN` (v1.00) | 12,985,984 | `27fb330ac0134ed94ae3a7eb4f0096fc398e8752ed6d23ee41b32aa3cefe117a` | SELF, self_type 4 (APP), key rev 0x1C |
 | Update `USRDIR\EBOOT.BIN` (v1.02) | 30,080,000 | `c5843784ee057f9c0073b72a1f956b3431dcd2c3effc08e36ab4b693b3a7806d` | SELF, self_type 8 (NPDRM), key rev 0x1C |
 
-The update is Sony's package `UP0006-BLUS31159_00-NCAAFOOTBALL1400-A0102-V0100-PE.pkg`. Until January 1, 2027 this page named
+The update is Sony's package `UP0006-BLUS31159_00-NCAAFOOTBALL1400-A0102-V0100-PE.pkg` (520,005,472 bytes). [Sony's server](http://b0.ww.np.dl.playstation.net/tppkg/np/BLUS31159/BLUS31159_T26/46d7aad2dfe4b588/UP0006-BLUS31159_00-NCAAFOOTBALL1400-A0102-V0100-PE.pkg) still
+has it, checked on January 1, 2027. The SHA-1 of everything but its last 32 bytes is `f9ab2b99dfba5f0698b350233694b8944bfd31ab`, as Sony's list of updates says. Until January 1, 2027 this page named
 another `EBOOT.BIN` (12,971,120 bytes, `5b7c8350b12d...`) as the official one: that was a copy with the changes of College
 Football Revamped, and setup refused the real one.
 
