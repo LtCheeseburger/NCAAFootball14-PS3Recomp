@@ -21,6 +21,7 @@
 #endif
 #include <windows.h>
 #include "rsx_d3d12_pipelines.h"
+#include "mods.h"
 
 namespace {
 /* Inflate (RFC 1951) for data with a zlib head; the checksum is not looked at. */
@@ -189,7 +190,7 @@ DWORD WINAPI prepare(LPVOID)
     if (!disc || !*disc || !list || !*list) return 0;
     LARGE_INTEGER f, a, b; QueryPerformanceFrequency(&f); QueryPerformanceCounter(&a);
     std::vector<Program> all;
-    HANDLE h = CreateFileA((std::string(disc) + "\\PS3_GAME\\USRDIR\\qkl_boot.ast").c_str(), GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, FILE_FLAG_SEQUENTIAL_SCAN, NULL);
+    HANDLE h = CreateFileA(ncaa_mod_file(std::string(disc) + "\\PS3_GAME\\USRDIR\\qkl_boot.ast").c_str(), GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, FILE_FLAG_SEQUENTIAL_SCAN, NULL);
     LARGE_INTEGER size = {}; FILETIME t = {};
     if (h == INVALID_HANDLE_VALUE || !GetFileSizeEx(h, &size) || !GetFileTime(h, NULL, NULL, &t) || size.QuadPart < 16 || size.QuadPart > (1ll << 30)) {
         if (h != INVALID_HANDLE_VALUE) CloseHandle(h);

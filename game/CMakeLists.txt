@@ -198,6 +198,7 @@ add_executable(${PROJECT_NAME}
     crash_report.cpp    # crash, freeze and lost graphics device reports (run/reports)
     slow_frames.cpp     # what the threads did in a late frame, for tests (NCAA_SLOW_FRAMES)
     perf_log.cpp        # performance log for other hardware (run/perf, docs/perf-test.md)
+    mods.cpp            # the mod loader (docs/mods.md)
     shader_programs.cpp # the disc's shader programs, for pipelines built ahead of time (tools/pipelines.txt)
     reflections.cpp     # no reflection rebuilds that would draw the same picture again
     ncaa_debug.c        # NCAA14 watchdog helpers (separate TU: header clash with ppu_recomp.h)

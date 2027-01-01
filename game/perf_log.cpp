@@ -30,6 +30,7 @@
 #include <vector>
 #include <algorithm>
 #include "rsx_frame_stats.h"
+#include "mods.h"
 #pragma comment(lib, "dxgi.lib")
 #pragma comment(lib, "powrprof.lib")
 
@@ -291,7 +292,7 @@ const char* game_drive()
 
 IDXGIAdapter3* put_computer()
 {
-    put("NCAA Football 14 recompilation, performance log 1\r\nbuild: %s, commit %s\r\n", NCAA_VERSION, NCAA_COMMIT);
+    put("NCAA Football 14 recompilation, performance log 1\r\nbuild: %s, commit %s\r\nmods: %s\r\n", NCAA_VERSION, NCAA_COMMIT, ncaa_mods_names());
     put("%s", processor().c_str());
     MEMORYSTATUSEX m = { sizeof m }; GlobalMemoryStatusEx(&m);
     put("memory: %llu MB, %llu MB free at the start\r\n", m.ullTotalPhys >> 20, m.ullAvailPhys >> 20);
@@ -482,7 +483,7 @@ extern "C" void ncaa_describe_run(char* to, size_t size)
 {
     static const std::string cpu = processor();      /* made at the start: a crashed program may have no heap left */
     const int scene = s_scene.load();
-    _snprintf_s(to, size, _TRUNCATE, "build: %s, commit %s\r\n%sscene: %s, %u draws in the last frame\r\n", NCAA_VERSION, NCAA_COMMIT,
+    _snprintf_s(to, size, _TRUNCATE, "build: %s, commit %s\r\nmods: %s\r\n%sscene: %s, %u draws in the last frame\r\n", NCAA_VERSION, NCAA_COMMIT, ncaa_mods_names(),
                 cpu.c_str(), scene < 0 ? "unknown" : scene == MENU ? "menu or loading" : SCENE[scene], s_draws.load());
 }
 

@@ -39,6 +39,7 @@
 #include "win32_compat.h"
 #include "vm_watch.h"
 #include "ps3emu/thread_name.h"
+#include "mods.h"
 
 #include <stdint.h>
 #include <stdio.h>
@@ -444,6 +445,23 @@ static DWORD WINAPI frame_clock(LPVOID)
     return 0;
 }
 
+/* The ranking labels say CFP, the playoff that took the place of the BCS in 2014: the program's own texts, where EA's file has
+ * them. A program that says something else there is left alone. NCAA_CFP_LABELS=0: as EA wrote them. */
+static void playoff_labels(void)
+{
+    static const struct { uint32_t at; const char *from, *to; } text[] = {
+        { 0x01760F44, "BCS Rankings", "CFP Rankings" }, { 0x01706724, "BCS", "CFP" }, { 0x017245F0, "BCS:", "CFP:" },
+    };
+    const char* off = getenv("NCAA_CFP_LABELS");
+    if (off && *off == '0') return;
+    int n = 0;
+    for (const auto& t : text) {
+        char* p = (char*)vm_base + t.at;
+        if (!strcmp(p, t.from)) { memcpy(p, t.to, strlen(t.to)); n++; }
+    }
+    printf("[boot] %d ranking labels say CFP\n", n);
+}
+
 /* ---------------------------------------------------------------------------
  * VFS root
  * -----------------------------------------------------------------------*/
@@ -611,6 +629,9 @@ int main(int argc, char** argv)
     printf("=== ps3recomp game runner ===\n");
 
     ncaa_report_start();      /* crash, freeze and lost graphics device reports */
+    { const char *disc = getenv("PS3_VFS_ROOT"), *hdd = getenv("PS3_HDD0_ROOT");       /* before the first game file is opened */
+      char update[1024] = ""; if (hdd && *hdd) snprintf(update, sizeof update, "%s/game/BLUS31159", hdd);
+      ncaa_mods_start(disc, update); }
     ncaa_slow_frames_start();
     ncaa_perf_start();        /* the performance log (NCAA_PERF_LOG=0: off) */
     ncaa_shaders_start();     /* pipelines built ahead of time, during the intro and the menus */
@@ -631,6 +652,7 @@ int main(int argc, char** argv)
         return 1;
     }
 
+    playoff_labels();
     derive_vfs_root(argv[1]);
     printf("[boot] VFS root: %s\n", ppu_vfs_root);
 

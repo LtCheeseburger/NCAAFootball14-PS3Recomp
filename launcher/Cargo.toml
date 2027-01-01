@@ -5,8 +5,10 @@ edition = "2021"
 
 [dependencies]
 eframe = { version = "0.31", default-features = false, features = ["default_fonts", "glow"] }
+flate2 = "1.1.11"
 image = { version = "0.25", default-features = false, features = ["png"] }
 rfd = { version = "0.18", default-features = false }
+serde_json = "1.0.157"
 
 [profile.release]
 opt-level = "s"

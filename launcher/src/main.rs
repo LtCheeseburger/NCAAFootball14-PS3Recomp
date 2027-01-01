@@ -1,8 +1,8 @@
 //! The setup program and launcher. It holds no game code: it makes game.dll
 //! from the player's own copy (tools/setup_game.py), then starts the game.
 #![windows_subsystem = "windows"]
+mod mods;
 mod perf;
-mod pkg;
 mod saves;
 use eframe::egui::{self, Color32, RichText, Vec2};
 use std::{
@@ -29,7 +29,8 @@ struct Setup {
     failed: Option<String>,
     done: bool,
     folders: Vec<(String, String)>,     // where the game files are after a copy: disc, update, elf
-    copy_only: bool,
+    ready: Option<(usize, bool)>,
+    job: Job,
 }
 
 /// The picture options: variable, name, hint, choices (value, name). The first choice is the original PS3 picture.
@@ -125,17 +126,24 @@ struct Saves {
     open: Option<String>,
 }
 
-/// A mod package (pkg.rs): chosen and waiting for a yes, or being installed.
+/// A mod package (mods.rs): chosen and waiting for a yes, or being installed.
 enum Mod {
-    Ask(pkg::Package),
-    Run { name: String, progress: Arc<pkg::Progress>, work: std::thread::JoinHandle<Result<(pkg::Done, Vec<String>), String>>, since: Instant },
+    Ask(mods::Package),
+    Run { name: String, progress: Arc<mods::Progress>, work: std::thread::JoinHandle<Result<Vec<String>, String>>, since: Instant },
 }
+
+/// What setup's progress bar is showing.
+#[derive(Clone, Copy, Default, PartialEq)]
+enum Job { #[default] Setup, Copy, Download, Update }
+
+/// A newer release on GitHub (tools/update.py). `ready`: downloaded, with the number of files it changes and whether setup must run again.
+struct Update { tag: String, bytes: u64, ready: Option<(usize, bool)> }
 
 struct Launcher {
     root: PathBuf,
     disc: String,
     elf: String,
-    update: String,
+    game_update: String,
     copy: bool,            // setup copies the game files into the folder game beside this program
     ready: bool,
     status: String,
@@ -143,6 +151,13 @@ struct Launcher {
     game: Option<Child>,
     setup: Option<(Child, Receiver<String>, Setup)>,
     package: Option<Mod>,
+    mods: Vec<mods::Mod>,           // the installed ones, in their order
+    mods_open: bool,
+    removing: Option<String>,       // the mod whose Remove was pressed once
+    tag: Option<String>,            // which release this is; none in a copy that was built here
+    update: Option<Update>,
+    asked: Option<(Receiver<String>, bool)>,    // update.py is looking; true: a person pressed the button
+    restart: bool,                  // the new launcher is in place: start it and end this one
     home: PathBuf,         // the folder of the saves
     saves: Option<Saves>,  // the saves screen, while it is open
     picture: Picture,
@@ -229,7 +244,7 @@ impl Launcher {
     fn save_paths(&self) {
         let dir = self.root.join("run");
         let _ = fs::create_dir_all(&dir);
-        let _ = fs::write(dir.join("launcher.txt"), format!("{}\n{}\n{}\ncopy={}\n", self.disc, self.elf, self.update, self.copy as u8));
+        let _ = fs::write(dir.join("launcher.txt"), format!("{}\n{}\n{}\ncopy={}\n", self.disc, self.elf, self.game_update, self.copy as u8));
     }
 
     fn command(&self, program: PathBuf) -> Command {
@@ -237,7 +252,7 @@ impl Launcher {
         c.current_dir(&self.root)
             .creation_flags(NO_WINDOW)
             .env("NCAA14_DISC", self.disc.trim())
-            .env("NCAA14_GAME", self.update.trim())
+            .env("NCAA14_GAME", self.game_update.trim())
             .env("NCAA_ELF", self.elf.trim())
             .env("NCAA_COPY_GAME", if self.copy { "1" } else { "0" })
             .env("PS3_GAMEDATA_ROOT", &self.home)
@@ -247,29 +262,36 @@ impl Launcher {
 
     /// One of the game files is outside this program's folder, where a copy of it would go.
     fn files_elsewhere(&self) -> bool {
-        [&self.disc, &self.update, &self.elf].iter().any(|p| elsewhere(&self.root, p.trim()))
+        [&self.disc, &self.game_update, &self.elf].iter().any(|p| elsewhere(&self.root, p.trim()))
     }
 
-    /// `copy_only`: no new game.dll, only the game files into the folder game.
-    fn start_setup(&mut self, copy_only: bool) {
+    /// Runs setup, or only its copy of the game files.
+    fn start_setup(&mut self, job: Job) {
         self.save_paths();
         self.problems.clear();
         for (value, what) in [
             (&self.disc, "Choose the disc folder first."),
             (&self.elf, "Choose the decrypted EBOOT.ELF first."),
-            (&self.update, "Choose the update folder first."),
+            (&self.game_update, "Choose the update folder first."),
         ] {
             if value.trim().is_empty() || !Path::new(value.trim()).exists() {
                 self.status = what.into();
                 return;
             }
         }
+        let args: &[&str] = if job == Job::Copy { &[r"tools\setup_game.py", "--copy-only"] } else { &[r"tools\setup_game.py"] };
+        self.start_job(job, args, "setup.log");
+    }
+
+    /// Runs a script that tells its steps and its progress in lines that begin with @.
+    fn start_job(&mut self, job: Job, args: &[&str], log: &str) {
+        self.problems.clear();
         let _ = fs::create_dir_all(self.root.join("build"));
-        let mut log = fs::File::create(self.root.join("build/setup.log")).ok();
+        let mut log = fs::File::create(self.root.join("build").join(log)).ok();
         let child = self
             .command(self.python())
-            .args(["-I", "-u", r"tools\setup_game.py"])
-            .args(copy_only.then_some("--copy-only"))
+            .args(["-I", "-u"])
+            .args(args)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -277,7 +299,7 @@ impl Launcher {
         let mut child = match child {
             Ok(c) => c,
             Err(e) => {
-                self.status = format!("Setup could not start: {e}");
+                self.status = format!("{} could not start: {e}", if matches!(job, Job::Setup | Job::Copy) { "Setup" } else { "The update" });
                 return;
             }
         };
@@ -296,18 +318,18 @@ impl Launcher {
             }
         });
         self.status.clear();
-        self.setup = Some((child, rx, Setup { left: -1, step: "Starting".into(), copy_only, ..Default::default() }));
+        self.setup = Some((child, rx, Setup { left: -1, step: "Starting".into(), job, ..Default::default() }));
     }
 
     /// Setup starts a compiler per processor core: end the whole tree.
     fn stop_setup(&mut self) {
-        if let Some((mut child, _, _)) = self.setup.take() {
+        if let Some((mut child, _, s)) = self.setup.take() {
             let _ = Command::new("taskkill")
                 .args(["/T", "/F", "/PID", &child.id().to_string()])
                 .creation_flags(NO_WINDOW)
                 .status();
             let _ = child.wait();
-            self.status = "Setup stopped. It continues where it was when you start it again.".into();
+            self.status = if matches!(s.job, Job::Setup | Job::Copy) { "Setup stopped. It continues where it was when you start it again." } else { "The download was stopped. Nothing was changed." }.into();
         }
     }
 
@@ -320,6 +342,10 @@ impl Launcher {
                 s.part = n.next().unwrap_or(0) as f32 / 1000.;
                 s.left = n.next().unwrap_or(-1);
             }
+            else if let Some(t) = l.strip_prefix("@ready ") {
+                let t: Vec<&str> = t.split(' ').collect();
+                s.ready = t.get(1).and_then(|n| n.parse().ok()).map(|n| (n, t.get(2) == Some(&"1")));
+            }
             else if let Some(t) = l.strip_prefix("@failed ") { s.failed = Some(t.into()); }
             else if let Some((kind, path)) = l.strip_prefix("@folder ").and_then(|t| t.split_once(' ')) { s.folders.push((kind.into(), path.into())); }
             else if l == "@done" { s.done = true; }
@@ -331,13 +357,17 @@ impl Launcher {
             /* The copy comes first and is whole when setup names it, also when a later step fails. */
             let moved = !s.folders.is_empty();
             for (kind, path) in std::mem::take(&mut s.folders) {
-                match kind.as_str() { "disc" => self.disc = path, "update" => self.update = path, "elf" => self.elf = path, _ => {} }
+                match kind.as_str() { "disc" => self.disc = path, "update" => self.game_update = path, "elf" => self.elf = path, _ => {} }
             }
-            if s.done {
+            if s.done && s.job == Job::Download {
+                if let Some(u) = self.update.as_mut() { u.ready = s.ready; }
+            } else if s.done && s.job == Job::Update {
+                self.restart = true;
+            } else if s.done {
                 let here = if moved { " The game files are in the folder game now, and the game reads them there. Your own folders are no longer needed." } else { "" };
-                self.status = if s.copy_only { here.trim_start().into() } else { format!("Setup is complete.{here}") };
+                self.status = if s.job == Job::Copy { here.trim_start().into() } else { format!("Setup is complete.{here}") };
             } else {
-                self.status = s.failed.clone().unwrap_or(format!("Setup ended early ({code})."));
+                self.status = s.failed.clone().unwrap_or(format!("{} ended early ({code}).", if matches!(s.job, Job::Setup | Job::Copy) { "Setup" } else { "The update" }));
                 let bad: Vec<String> = s.lines.iter()
                     .filter(|l| l.contains("  BAD ") || l.contains("Fix: "))
                     .map(|l| l.replace("  BAD  ", "").trim().to_owned()).collect();
@@ -349,9 +379,11 @@ impl Launcher {
         }
     }
 
+    fn mods_dir(&self) -> PathBuf { self.root.join("mods") }
+
     fn choose_package(&mut self) {
         /* The picker opens where the last package was. */
-        let d = rfd::FileDialog::new().set_title("Mod package").add_filter("PS3 package", &["pkg"]);
+        let d = rfd::FileDialog::new().set_title("Mod").add_filter("Mod (.cfbrmod)", &["cfbrmod"]);
         let last = match &self.package { Some(Mod::Ask(p)) => p.file.parent().map(Path::to_owned), _ => None };
         let Some(file) = match last { Some(dir) if dir.is_dir() => d.set_directory(dir), _ => d }.pick_file() else { return };
         self.open_package(&file);
@@ -359,24 +391,21 @@ impl Launcher {
 
     fn open_package(&mut self, file: &Path) {
         self.problems.clear();
-        match pkg::open(file) {
+        self.mods_open = true;
+        match mods::open(file) {
             Ok(p) => { self.status.clear(); self.package = Some(Mod::Ask(p)); }
             Err(e) => self.status = e,
         }
     }
 
-    /// The package's files go to `installed` in this folder, the launcher's own dev_hdd0, and its saves to the saves.
-    fn install_package(&mut self, p: pkg::Package) {
-        self.save_paths();
-        let folder = |s: &str| Some(PathBuf::from(s.trim())).filter(|p| !s.trim().is_empty() && p.is_dir());
-        let (dest, disc, update) = (self.root.join("installed"), folder(&self.disc), folder(&self.update));
-        let (view, saves) = (self.root.join("run/dev_hdd0/game").join(pkg::TITLE), saves::root(&self.home));
-        let progress = Arc::new(pkg::Progress::default());
-        let (name, theirs) = (p.name(), progress.clone());
+    /// The mod goes to its own folder in `mods`, and the saves it brings to the saves.
+    fn install_package(&mut self, p: mods::Package) {
+        let (dir, saves) = (self.mods_dir(), saves::root(&self.home));
+        let progress = Arc::new(mods::Progress::default());
+        let (name, theirs) = (p.about.title(), progress.clone());
         let work = std::thread::spawn(move || {
-            let done = pkg::install(&p, &dest, disc.as_deref(), update.as_deref(), &view, &theirs)?;
-            let said = done.saves.iter().flat_map(|from| saves::bring_in(&saves, from)).map(|r| r.unwrap_or_else(|e| e)).collect();
-            Ok((done, said))
+            let from = mods::install(&p, &dir, &theirs)?.join("saves");
+            Ok(if from.is_dir() { saves::bring_in(&saves, &from).into_iter().map(|r| r.unwrap_or_else(|e| e)).collect() } else { vec![] })
         });
         self.status.clear();
         self.package = Some(Mod::Run { name, progress, work, since: Instant::now() });
@@ -387,19 +416,137 @@ impl Launcher {
         let Some(Mod::Run { name, work, .. }) = self.package.take() else { return };
         match work.join().unwrap_or_else(|_| Err("The install stopped with an error in the launcher.".into())) {
             Err(e) => self.status = e,
-            Ok((done, saves)) => {
-                let shown = |p: &PathBuf| p.to_string_lossy().replace('/', "\\");
-                if let Some(d) = &done.disc { self.disc = shown(d); }
-                if let Some(u) = &done.update {
-                    self.update = shown(u);
-                    let _ = fs::remove_file(self.root.join("run/setup.json"));      /* the next start checks the new folders */
-                }
-                self.save_paths();
-                let yours = if done.copied > 0 { format!(", and {} copied from your own folders", done.copied) } else { String::new() };
-                self.status = format!("{name} is installed: {} files{yours}. The folders above now point to it.", done.files);
-                for line in done.notes.iter().chain(&saves) { self.status += &format!("\n{line}"); }
+            Ok(saves) => {
+                self.status = format!("{name} is installed and switched on.");
+                for line in &saves { self.status += &format!("\n{line}"); }
             }
         }
+        self.mods = mods::list(&self.mods_dir());
+    }
+
+    fn mods_screen(&mut self, ui: &mut egui::Ui, busy: bool) {
+        let note = |ui: &mut egui::Ui, t: &str| { ui.label(RichText::new(t).small().color(GREY)); };
+        ui.label(RichText::new("Mods").strong().size(19.));
+        if let Some(Mod::Run { name, progress, since, .. }) = &self.package {
+            let part = progress.done.load(Relaxed) as f32 / progress.total.load(Relaxed).max(1) as f32;
+            ui.label(RichText::new(format!("Installing {name}")).strong());
+            ui.add(egui::ProgressBar::new(part).fill(GOLD));
+            ui.horizontal(|ui| {
+                if ui.button("Stop").clicked() { progress.stop.store(true, Relaxed); }
+                ui.label(format!("{:.0}%", part * 100.));
+                let gone = since.elapsed().as_secs_f32();
+                ui.label(RichText::new(minutes(if part > 0.02 && gone > 5. { (gone * (1. - part) / part) as i64 } else { -1 })).color(GREY));
+            });
+            return;
+        }
+        if let Some(Mod::Ask(p)) = &self.package {
+            let (mut go, mut another, mut cancel) = (false, false, false);
+            let by = if p.about.author.is_empty() { String::new() } else { format!(" by {}", p.about.author) };
+            ui.label(RichText::new(p.about.title()).strong());
+            note(ui, &format!("{} files, {}{by}.", p.count(), mods::size(p.bytes())));
+            note(ui, "It goes to the folder mods beside this program. Your game files are not changed, and you can switch it off or remove it at any time.");
+            if p.skipped > 0 { note(ui, &format!("{} of its files are programs or do not belong to the game. They are left out.", p.skipped)); }
+            if self.mods.iter().any(|m| m.about.id == p.about.id) { note(ui, "You have this mod already. The new one takes its place."); }
+            ui.horizontal(|ui| {
+                go = ui.add(egui::Button::new(RichText::new("INSTALL").strong().size(19.).color(Color32::BLACK)).fill(GOLD)).clicked();
+                another = ui.button("Choose another...").clicked();
+                cancel = ui.button("Cancel").clicked();
+            });
+            if !self.status.is_empty() { ui.label(&self.status); }
+            if go { if let Some(Mod::Ask(p)) = self.package.take() { self.install_package(p); } }
+            if another { self.choose_package(); }
+            if cancel { self.package = None; }
+            return;
+        }
+        note(ui, "The game takes a file from the last mod in the list that has it. Your own game files stay as they are.");
+        if busy { ui.label(RichText::new("Close the game to change mods.").color(GOLD)); }
+        let (mut change, mut swap, mut remove) = (false, None, None);
+        let n = self.mods.len();
+        egui::ScrollArea::vertical().max_height((ui.available_height() - 150.).max(80.)).auto_shrink([false, true]).show(ui, |ui| {
+            if n == 0 { ui.label("There are none yet. A mod is one file that ends in .cfbrmod."); }
+            for (i, m) in self.mods.iter_mut().enumerate() {
+                ui.add_enabled_ui(!busy, |ui| ui.horizontal(|ui| {
+                    change |= ui.add_enabled(m.problem.is_none(), egui::Checkbox::new(&mut m.on, "")).changed();
+                    if ui.add_enabled(i > 0, egui::Button::new("Up")).clicked() { swap = Some(i - 1); }
+                    if ui.add_enabled(i + 1 < n, egui::Button::new("Down")).clicked() { swap = Some(i); }
+                    let sure = self.removing.as_deref() == Some(m.about.id.as_str());
+                    let b = egui::Button::new(if sure { RichText::new("Delete it?").color(RED) } else { RichText::new("Remove") });
+                    if ui.add(b).clicked() { if sure { remove = Some(m.about.clone()); } else { self.removing = Some(m.about.id.clone()); } }
+                    ui.label(RichText::new(m.about.title()).strong());
+                    ui.label(RichText::new(format!("{} files, {}", m.count(), mods::size(m.bytes))).small().color(GREY));
+                }));
+                if let Some(p) = &m.problem { ui.label(RichText::new(p).small().color(RED)); }
+            }
+            for c in mods::clashes(&self.mods) { ui.label(RichText::new(c).small().color(GOLD)); }
+        });
+        if let Some(i) = swap { self.mods.swap(i, i + 1); change = true; }
+        let dir = self.mods_dir();
+        if change {
+            self.removing = None;
+            self.status = mods::save(&dir, &self.mods).err().unwrap_or_default();
+        }
+        if let Some(a) = remove {
+            self.removing = None;
+            self.status = match mods::remove(&dir, &a.id) { Ok(()) => format!("{} is removed.", a.title()), Err(e) => e };
+            self.mods = mods::list(&dir);
+        }
+        ui.horizontal(|ui| {
+            if ui.button("Back").clicked() { self.mods_open = false; self.removing = None; self.status.clear(); }
+            if ui.add_enabled(!busy, egui::Button::new("Install mod…")).clicked() { self.choose_package(); }
+            if ui.button("Open folder").clicked() { self.open("mods"); }
+        });
+        if !self.status.is_empty() { ui.label(&self.status); }
+    }
+
+    /// Asks GitHub for a newer release, without holding anything up.
+    fn look_for_update(&mut self, pressed: bool) {
+        if self.tag.is_none() || self.asked.is_some() { return; }
+        let mut c = self.command(self.python());
+        c.args(["-I", r"tools\update.py", "check"]).stdin(Stdio::null());
+        let (tx, rx) = channel();
+        std::thread::spawn(move || { let _ = tx.send(c.output().map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_else(|e| format!("@failed {e}"))); });
+        self.asked = Some((rx, pressed));
+    }
+
+    fn poll_update(&mut self) {
+        let Some((rx, pressed)) = &self.asked else { return };
+        let (Ok(said), pressed) = (rx.try_recv(), *pressed) else { return };
+        self.asked = None;
+        for l in said.lines() {
+            if let Some((tag, bytes)) = l.strip_prefix("@update ").and_then(|t| t.split_once(' ')) {
+                self.update = Some(Update { tag: tag.into(), bytes: bytes.parse().unwrap_or(0), ready: None });
+                if pressed { self.status.clear(); }
+            } else if pressed && l.starts_with("@current ") { self.status = "You have the newest version.".into(); }
+            else if let Some(e) = l.strip_prefix("@failed ").filter(|_| pressed) { self.status = e.into(); }
+        }
+    }
+
+    /// The line at the top: which version this is, and the way to a newer one.
+    fn version_line(&mut self, ui: &mut egui::Ui, busy: bool) {
+        let (mut look, mut get, mut apply, mut later) = (false, false, false, false);
+        ui.horizontal(|ui| {
+            let tag = self.tag.as_deref().unwrap_or("PerfTest-Dev").to_uppercase();
+            ui.label(RichText::new(format!("PC RECOMPILATION  ·  {tag}")).color(GOLD).strong());
+            if self.tag.is_none() || busy { return; }
+            match &self.update {
+                None if self.asked.is_some() => { ui.label(RichText::new("looking for updates").small().color(GREY)); }
+                None => look = ui.small_button("Check for updates").clicked(),
+                Some(u) if u.ready.is_none() => get = ui.add(egui::Button::new(RichText::new(format!("Update to {} ({})", u.tag, mods::size(u.bytes))).color(Color32::BLACK)).fill(GOLD)).clicked(),
+                _ => {}
+            }
+        });
+        if let (Some(Update { tag, ready: Some((files, setup)), .. }), false) = (&self.update, busy) {
+            let more = if *setup { " Setup has to run again afterwards: 7 to 60 minutes." } else { " You can play right after it." };
+            ui.label(format!("{tag} is downloaded. It changes {files} files of this program, not your game files, mods, settings or saves.{more}"));
+            ui.horizontal(|ui| {
+                apply = ui.add(egui::Button::new(RichText::new("Install and restart").color(Color32::BLACK)).fill(GOLD)).clicked();
+                later = ui.button("Later").clicked();
+            });
+        }
+        if look { self.look_for_update(true); }
+        if get { if let Some(tag) = self.update.as_ref().map(|u| u.tag.clone()) { self.start_job(Job::Download, &[r"tools\update.py", "get", &tag], "update.log"); } }
+        if apply { self.start_job(Job::Update, &[r"tools\update.py", "apply"], "update.log"); }
+        if later { self.update = None; }
     }
 
     fn play(&mut self) {
@@ -654,6 +801,14 @@ impl eframe::App for Launcher {
     fn update(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
         self.poll_setup();
         self.poll_package();
+        self.poll_update();
+        if self.restart {
+            self.restart = false;
+            match Command::new(self.root.join("NCAA14-Launcher.exe")).current_dir(&self.root).spawn() {
+                Ok(_) => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+                Err(e) => self.status = format!("The update is in place, but the new launcher could not start: {e}. Start NCAA14-Launcher.exe yourself."),
+            }
+        }
         if let Some(child) = self.game.as_mut() {
             if let Ok(Some(code)) = child.try_wait() {
                 self.status = if code.success() { "The game was closed.".into() }
@@ -661,7 +816,7 @@ impl eframe::App for Launcher {
                 self.game = None;
             }
         }
-        if self.game.is_some() || self.setup.is_some() || matches!(self.package, Some(Mod::Run { .. })) {
+        if self.game.is_some() || self.setup.is_some() || self.asked.is_some() || matches!(self.package, Some(Mod::Run { .. })) {
             ctx.request_repaint_after(Duration::from_millis(250));
         }
         egui::CentralPanel::default().frame(egui::Frame::NONE).show(ctx, |ui| {
@@ -681,27 +836,28 @@ impl eframe::App for Launcher {
             ui.scope_builder(egui::UiBuilder::new().max_rect(panel.shrink(28.)), |ui| {
                 ui.visuals_mut().override_text_color = Some(Color32::WHITE);
                 ui.spacing_mut().item_spacing.y = 7.;
-                ui.label(RichText::new("PC RECOMPILATION  ·  PERFTEST-DEV").color(GOLD).strong());
+                let busy = self.setup.is_some() || self.game.is_some() || matches!(self.package, Some(Mod::Run { .. }));
+                self.version_line(ui, busy);
                 ui.label(RichText::new("NCAA Football 14").size(30.).strong());
                 ui.add_space(6.);
-                let busy = self.setup.is_some() || self.game.is_some() || matches!(self.package, Some(Mod::Run { .. }));
                 if self.saves.is_some() { return self.saves_screen(ui, busy); }
+                if self.mods_open { return self.mods_screen(ui, self.game.is_some() || self.setup.is_some()); }
                 if self.picture_open { return self.picture_screen(ui, self.game.is_some()); }
                 if self.perf_open { return self.performance_screen(ui, self.game.is_some()); }
                 ui.add_enabled_ui(!busy, |ui| {
                     row(ui, "Disc folder", "the folder that contains PS3_GAME", &mut self.disc,
                         |now| folder("Disc folder of BLUS31159", now).map(disc_folder));
-                    row(ui, "Update folder", r"RPCS3: dev_hdd0\game\BLUS31159", &mut self.update,
+                    row(ui, "Update folder", r"RPCS3: dev_hdd0\game\BLUS31159", &mut self.game_update,
                         |now| folder("Installed v1.02 update, BLUS31159", now).map(update_folder));
                     row(ui, "EBOOT.ELF", "the v1.02 EBOOT.BIN, decrypted with RPCS3", &mut self.elf, |now| {
                         let d = rfd::FileDialog::new().set_title("Decrypted v1.02 EBOOT.ELF").add_filter("Decrypted program", &["elf"]);
                         match Path::new(now).parent() { Some(p) if p.is_dir() => d.set_directory(p), _ => d }.pick_file()
                     });
                 });
-                if self.setup.is_none() && self.package.is_none() && !busy && self.files_elsewhere() {
+                if !busy && self.files_elsewhere() {
                     if self.ready {
                         if ui.button("Copy the game files here").on_hover_text("Into the folder game beside this program. The game then reads them there, and your own folders are no longer needed.").clicked() {
-                            self.start_setup(true);
+                            self.start_setup(Job::Copy);
                         }
                     } else {
                         ui.checkbox(&mut self.copy, "Copy the game files into the folder game beside this program");
@@ -710,7 +866,7 @@ impl eframe::App for Launcher {
                 ui.add_space(8.);
                 let big = [ui.available_width(), 46.];
                 let gold = |t: &str| egui::Button::new(RichText::new(t).strong().size(19.).color(Color32::BLACK)).fill(GOLD);
-                let (mut cancel, mut install, mut another) = (false, false, false);
+                let mut cancel = false;
                 if let Some((_, _, s)) = &self.setup {
                     ui.label(RichText::new(&s.step).strong());
                     ui.add(egui::ProgressBar::new(s.part).fill(GOLD));
@@ -719,45 +875,15 @@ impl eframe::App for Launcher {
                         ui.label(format!("{:.0}%", s.part * 100.));
                         ui.label(RichText::new(minutes(s.left)).color(GREY));
                     });
-                    ui.label(RichText::new("You can use the PC meanwhile. This is needed once.").small().color(GREY));
-                } else if let Some(Mod::Run { name, progress, since, .. }) = &self.package {
-                    let (done, total, step) = (progress.done.load(Relaxed), progress.total.load(Relaxed).max(1), progress.step.load(Relaxed));
-                    let part = done as f32 / total as f32;
-                    ui.label(RichText::new(format!("{}: {name}", pkg::STEPS[step.min(pkg::STEPS.len() - 1)])).strong());
-                    ui.add(egui::ProgressBar::new(part).fill(GOLD));
-                    ui.horizontal(|ui| {
-                        /* Only the unpacking can stop without a trace: after it the files are moved into place. */
-                        if step == 0 && ui.button("Stop").clicked() { progress.stop.store(true, Relaxed); }
-                        ui.label(format!("{:.0}%", part * 100.));
-                        let gone = since.elapsed().as_secs_f32();
-                        let left = if step == 0 && part > 0.02 && gone > 5. { (gone * (1. - part) / part) as i64 } else { -1 };
-                        ui.label(RichText::new(minutes(left)).color(GREY));
-                    });
-                    ui.label(RichText::new("Your own disc folder and update folder are not changed.").small().color(GREY));
-                } else if let Some(Mod::Ask(p)) = &self.package {
-                    let parts: Vec<String> = [(p.count("disc"), "for the disc folder"), (p.count("game"), "for the update folder")].iter()
-                        .filter(|c| c.0 > 0).map(|c| format!("{} {}", c.0, c.1))
-                        .chain((p.saves() > 0).then(|| format!("{} save{}", p.saves(), if p.saves() == 1 { "" } else { "s" }))).collect();
-                    ui.label(RichText::new(p.name()).strong());
-                    ui.label(RichText::new(format!("{} files, {}: {}.", p.files.len(), pkg::size(p.bytes()), parts.join(", "))).small().color(GREY));
-                    ui.label(RichText::new(format!("They go to {}, and the folders above then point there. Your own folders are not changed: \
-                        the disc files the package does not bring are copied from your disc folder.", self.root.join("installed").display())).small().color(GREY));
-                    /* A mod package brings only the files it changes: the rest of the disc must come from the player's own. */
-                    let no_disc = p.count("disc") > 0 && !Path::new(self.disc.trim()).join("PS3_GAME").is_dir();
-                    if no_disc { ui.label(RichText::new("Choose your disc folder first: the package replaces only some of its files.").small().color(RED)); }
-                    ui.horizontal(|ui| {
-                        if ui.add_enabled(!no_disc, gold("INSTALL")).clicked() { install = true; }
-                        if ui.button("Choose another...").clicked() { another = true; }
-                        if ui.button("Cancel").clicked() { cancel = true; }
-                    });
+                    if s.job == Job::Setup { ui.label(RichText::new("You can use the PC meanwhile. This is needed once.").small().color(GREY)); }
                 } else if self.ready {
                     if ui.add_enabled_ui(!busy, |ui| ui.add_sized(big, gold("PLAY"))).inner.clicked() { self.play(); }
                 } else if ui.add_sized(big, gold("SET UP")).clicked() {
-                    self.start_setup(false);
+                    self.start_setup(Job::Setup);
                 }
-                if cancel { self.stop_setup(); if matches!(self.package, Some(Mod::Ask(_))) { self.package = None; } }
-                if install { if let Some(Mod::Ask(p)) = self.package.take() { self.install_package(p); } }
-                if another { self.choose_package(); }
+                if cancel { self.stop_setup(); }
+                let on: Vec<String> = self.mods.iter().filter(|m| m.on).map(|m| m.about.title()).collect();
+                if self.setup.is_none() && !on.is_empty() { ui.label(RichText::new(format!("With {}", on.join(", "))).small().color(GREY)); }
                 if !self.status.is_empty() {
                     ui.label(&self.status);
                 }
@@ -768,19 +894,19 @@ impl eframe::App for Launcher {
                         }
                     });
                 }
-                if !busy && !self.ready && self.status.is_empty() && self.package.is_none() {
+                if !busy && !self.ready && self.status.is_empty() {
                     ui.label(RichText::new("Setup turns your own copy of the game into a PC version. It takes 7 to 60 minutes, once, and needs 5 GB for that time. A copy of the game files takes 7 to 10 GB more, and a few minutes.")
                         .small().color(GREY));
                 }
                 ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
                     ui.horizontal(|ui| {
+                        if ui.button("Mods").clicked() { self.mods = mods::list(&self.mods_dir()); self.mods_open = true; self.status.clear(); self.problems.clear(); }
                         if ui.button("Picture").clicked() { self.picture_open = true; self.status.clear(); self.problems.clear(); }
                         if ui.button("Performance").clicked() { self.open_performance(); self.status.clear(); self.problems.clear(); }
                         if ui.button("Saves").clicked() { self.list_saves(None); self.status.clear(); self.problems.clear(); }
                         if ui.button("Performance logs").clicked() { self.open(r"run\perf"); }
                         if ui.button("Crash reports").clicked() { self.open(r"run\reports"); }
-                        if !busy && self.package.is_none() && ui.button("Install mod").on_hover_text("A mod package (.pkg), such as CFBR's installer").clicked() { self.choose_package(); }
-                        if self.ready && !busy && ui.button("Set up again").clicked() { self.start_setup(false); }
+                        if self.ready && !busy && ui.button("Set up again").clicked() { self.start_setup(Job::Setup); }
                     });
                 });
             });
@@ -800,8 +926,10 @@ fn main() -> eframe::Result {
         let saved = fs::read_to_string(root.join("run/launcher.txt")).unwrap_or_default();
         let mut lines = saved.lines().map(str::to_owned);
         let mut next = |var: &str| lines.next().filter(|s| !s.is_empty()).or_else(|| env::var(var).ok()).unwrap_or_default();
-        let (disc, elf, update) = (next("NCAA14_DISC"), next("NCAA_ELF"), next("NCAA14_GAME"));
+        let (disc, elf, game_update) = (next("NCAA14_DISC"), next("NCAA_ELF"), next("NCAA14_GAME"));
         let copy = !saved.lines().any(|l| l == "copy=0");
+        let tag = fs::read(root.join("release.json")).ok().and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok())
+            .and_then(|v| v.get("tag").and_then(|t| t.as_str()).map(str::to_owned));
         let picture = |name: &str, png: &[u8]| -> Result<egui::TextureHandle, image::ImageError> {
             let img = image::load_from_memory(png)?.to_rgba8();
             let pixels = egui::ColorImage::from_rgba_unmultiplied([img.width() as usize, img.height() as usize], &img);
@@ -838,13 +966,19 @@ fn main() -> eframe::Result {
                 o
             }
         };
-        let mut l = Launcher { home, picture, picture_open: false, perf, perf_open: false, pc, last: None, root, disc, elf, update, copy, ready: false, status: String::new(), problems: vec![],
-            game: None, setup: None, package: None, saves: None, backdrop, logo };
+        let mut l = Launcher { home, picture, picture_open: false, perf, perf_open: false, pc, last: None, root, disc, elf, game_update, copy, ready: false, status: String::new(), problems: vec![],
+            game: None, setup: None, package: None, mods: vec![], mods_open: false, removing: None, tag, update: None, asked: None, restart: false, saves: None, backdrop, logo };
         l.check_ready();
+        l.mods = mods::list(&l.mods_dir());
+        /* What the last update replaced: this program was running then, and is not now. NCAA_UPDATE_CHECK=0: ask GitHub only when the button is pressed. */
+        let old = l.root.join("update");
+        if old.is_dir() { std::thread::spawn(move || { std::thread::sleep(Duration::from_secs(3)); let _ = fs::remove_dir_all(old); }); }
+        if env::var("NCAA_UPDATE_CHECK").map_or(true, |v| v != "0") { l.look_for_update(false); }
         if env::args().any(|a| a == "--performance") { l.open_performance(); }     /* straight to that screen, for a shortcut or a test */
         if env::args().any(|a| a == "--picture") { l.picture_open = true; }
+        if env::args().any(|a| a == "--mods") { l.mods_open = true; }
         /* A package dropped on the program in Explorer arrives as its first argument. */
-        if let Some(file) = env::args().skip(1).find(|a| a.to_ascii_lowercase().ends_with(".pkg")) { l.open_package(Path::new(&file)); }
+        if let Some(file) = env::args().skip(1).find(|a| [".cfbrmod", ".pkg"].iter().any(|e| a.to_ascii_lowercase().ends_with(e))) { l.open_package(Path::new(&file)); }
         Ok(Box::new(l))
     }))
 }
