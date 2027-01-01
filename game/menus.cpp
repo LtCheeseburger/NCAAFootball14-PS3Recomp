@@ -172,22 +172,29 @@ std::string command(const std::string& what, const std::string& a, const std::st
         if (what == "restart") ps3_host_exit_code = RESTART;
         ncaa_report_closing(); ps3_host_quit(what == "exit" ? "Exit Game in the menus" : "restart for the menus");
     }
-    else if (what == "mods") { list = ncaa_mods_list(); std::reverse(list.begin(), list.end()); return std::to_string(list.size()); }
+    else if (what == "mods") {
+        list = ncaa_mods_list(); std::reverse(list.begin(), list.end());
+        /* What the program itself adds to the game. It is no mod on the disk, so it is always there and always fits the program. */
+        list.push_back({ "native-options", "Native Options", true, true, "Built in", "", "Mods, Exit Game and PC Settings. Always on.\n\nThe launcher installs more mods: files that end in .cfbrmod.", true });
+        return std::to_string(list.size());
+    }
     else if (what == "mods-on") return std::to_string(std::count_if(list.begin(), list.end(), [](const ncaa_mod_entry& m) { return m.on; })) + " of " + std::to_string(list.size()) + " mods";
     else if (what == "mod" && row < list.size()) {
         const ncaa_mod_entry& m = list[row];
         if (b == "name") return m.name;
         if (b == "on") return m.on ? "1" : "0";
+        if (b == "locked") return m.locked ? "1" : "0";
         if (b == "version") return m.version;
         if (b == "about") return m.name + (m.version.empty() ? "" : "\n" + m.version) + (m.author.empty() ? "" : "\nby " + m.author) + (m.about.empty() ? "" : "\n\n" + m.about);
     }
-    else if (what == "mod-switch" && row < list.size() && list[row].good) list[row].on = !list[row].on;
+    else if (what == "mod-switch" && row < list.size() && list[row].good && !list[row].locked) list[row].on = !list[row].on;
     else if (what == "mod-move") {
         const size_t to = b == "up" ? row - 1 : row + 1;
-        if (row < list.size() && to < list.size()) { std::swap(list[row], list[to]); return "moved"; }
+        if (row < list.size() && to < list.size() && !list[row].locked && !list[to].locked) { std::swap(list[row], list[to]); return "moved"; }
     }
     else if (what == "mods-done") {
         std::vector<ncaa_mod_entry> all(list.rbegin(), list.rend());
+        all.erase(std::remove_if(all.begin(), all.end(), [](const ncaa_mod_entry& m) { return m.locked; }), all.end());
         if (!ncaa_mods_save(all)) return "failed";
         if (ncaa_mods_changed(all)) return "restart";
     }

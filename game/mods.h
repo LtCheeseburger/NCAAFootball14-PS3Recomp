@@ -6,7 +6,7 @@
 #include <vector>
 void        ncaa_mods_start(const char* disc, const char* update);   /* before anything opens a game file */
 const char* ncaa_mods_names(void);                                   /* "cfbr, grass" or "none", for reports */
-struct ncaa_mod_entry { std::string id, name; bool on, good; std::string version, author, about; };   /* good: its mod.json has a name */
+struct ncaa_mod_entry { std::string id, name; bool on, good; std::string version, author, about; bool locked = false; };   /* good: its mod.json has a name. locked: menus.cpp */
 std::vector<ncaa_mod_entry> ncaa_mods_list(void);                    /* all installed mods, in the order of mods.txt: the later one wins */
 bool        ncaa_mods_save(const std::vector<ncaa_mod_entry>& all);
 bool        ncaa_mods_changed(const std::vector<ncaa_mod_entry>& all);   /* not what this start runs with */

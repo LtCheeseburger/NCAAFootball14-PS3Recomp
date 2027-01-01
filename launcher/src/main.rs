@@ -464,6 +464,11 @@ impl Launcher {
         let n = self.mods.len();
         egui::ScrollArea::vertical().max_height((ui.available_height() - 150.).max(80.)).auto_shrink([false, true]).show(ui, |ui| {
             if n == 0 { ui.label("There are none yet. A mod is one file that ends in .cfbrmod."); }
+            let locked = |ui: &mut egui::Ui| ui.horizontal(|ui| {       /* the program's own part, as in the game's list (game/menus.cpp) */
+                ui.label("\u{1F512}");
+                ui.label(RichText::new("Native Options").strong());
+                ui.label(RichText::new("Mods, PC Settings and Exit Game in the game's menus. Built in, always on.").small().color(GREY));
+            });
             for (i, m) in self.mods.iter_mut().enumerate().rev() {       /* as in the game: the one that wins, the last in the file, is on top */
                 ui.add_enabled_ui(!busy, |ui| ui.horizontal(|ui| {
                     change |= ui.add_enabled(m.problem.is_none(), egui::Checkbox::new(&mut m.on, "")).changed();
@@ -477,6 +482,7 @@ impl Launcher {
                 }));
                 if let Some(p) = &m.problem { ui.label(RichText::new(p).small().color(RED)); }
             }
+            locked(ui);
             for c in mods::clashes(&self.mods) { ui.label(RichText::new(c).small().color(GOLD)); }
         });
         if let Some(i) = swap { self.mods.swap(i, i + 1); change = true; }

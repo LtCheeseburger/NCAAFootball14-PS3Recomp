@@ -14,6 +14,8 @@ with CFBR. "Later" keeps the change for the next start.
 
 - The board's picture asks for its script when it starts (`MakeLogicModifier`). `recomp.ShowMods` opens the board with a mark, and the changed
   `BaseScreen.BaseInit` gives a board with that mark our script (`recomp.MakeBoard`). A dynasty's board has no mark and keeps its own.
+- The last row is **Native Options** with a lock: our own entries in the menus. It is not a mod on the disk but part of `ncaa14.exe`, so setup has nothing to
+  install, it always fits the program, and nobody can remove it. It cannot be switched or moved. The launcher shows the same row.
 - The list is the program's (`ncaa_mods_list`). The script asks: `mods`, `mods-on`, `mod` (name, on, version, about), `mod-switch`, `mod-move`, `mods-done`, `restart`.
 - To restart, the program ends with exit code 75, and `tools/run_game.bat` starts itself again.
 

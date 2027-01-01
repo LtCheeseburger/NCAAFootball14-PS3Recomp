@@ -51,19 +51,15 @@ recomp.AskExit = function (event)
 };
 recomp.Exit = function () { recomp.Ask("exit", "", ""); };
 
-// ---- Mods: EA's recruiting board, with our mods as its rows. The program keeps the list (menus.cpp) and answers for a row.
+// ---- Mods: EA's recruiting board, with our mods as its rows. The program keeps the list (menus.cpp) and answers for a row. The last row
+// is the program's own part, with a lock: it cannot be switched or moved.
 // A dynasty's board is left alone.
 
 recomp.Mod = function (i, what) { return recomp.Ask("mod", "" + i, what); };
 
 recomp.ShowMods = function (event)
 {
-    if (recomp.Ask("mods", "", "") == "0") {
-        var none = recomp.Popup("RecompMods", "Mods", "There are no mods yet. Install one with the launcher: a mod is a file that ends in .cfbrmod.");
-        none.AddButton("OK");
-        none.Open();
-        return;
-    }
+    recomp.Ask("mods", "", "");
     recomp.Open(ncaa.common.enum.adapterenums.FrontEnd.FrontEndScreen_FRONTENDSCREEN_RECRUITINGBOARD, "board");
 };
 
@@ -143,10 +139,12 @@ recomp.BoardInit = function (finished, given)
 };
 recomp.BoardCount = function () { recomp.board.GetNcaaArt().HandleArtEvent(ncaa.common.enum.ArtEvent.UPDATE_DESC, recomp.Ask("mods-on", "", ""), true); };
 
+recomp.BoardLocked = function () { return recomp.Mod(recomp.board.rows.GetCurrentIndex(), "locked") == "1"; };
 recomp.BoardHints = function ()
 {
     var codes = ncaa.common.enum.Input;
     if (recomp.board.moving) recomp.board.SetHints([new ion.struct.HintData("Finish Re-Order", codes.CODE_PRIMARY_ACTION)]);
+    else if (recomp.BoardLocked()) recomp.board.SetHints([new ion.struct.HintData("Back", codes.CODE_BACK_SCREEN)]);
     else recomp.board.SetHints([new ion.struct.HintData("On / Off", codes.CODE_PRIMARY_ACTION), new ion.struct.HintData("Re-Order", codes.CODE_SENARY_ACTION),
         new ion.struct.HintData("Back", codes.CODE_BACK_SCREEN)]);
 };
@@ -155,13 +153,25 @@ recomp.BoardHints = function ()
 recomp.BoardRow = function (row, data, i)
 {
     var on = recomp.Mod(i, "on") == "1";
-    row.txt1.SetLabel("" + (i + 1));
+    var locked = recomp.Mod(i, "locked") == "1";
+    row.txt1.SetLabel(locked ? "" : "" + (i + 1));
     row.txt2.SetLabel(on ? "On" : "Off");
     row.txt3.SetLabel(recomp.Mod(i, "version"));
     var more = row.mcIcon.GetExtraInfo();
     more.LogoLibrary = ncaa.common.enum.SwappableLibraries.icons;
     row.mcIcon.SetExtraInfo(more);
-    row.mcIcon.SetValue(on ? ncaa.common.enum.IconEnums.GLOBAL_CHECKBOX_ON : ncaa.common.enum.IconEnums.GLOBAL_CHECKBOX_OFF);
+    row.mcIcon.SetValue(locked ? ncaa.common.enum.IconEnums.GLOBAL_LOCK : on ? ncaa.common.enum.IconEnums.GLOBAL_CHECKBOX_ON : ncaa.common.enum.IconEnums.GLOBAL_CHECKBOX_OFF);
+    // The lock fills its whole picture (90 x 90) and would be cut off at the height of a row. A row's clip is used again for other rows.
+    var icon = row.mcIcon;
+    if (row.recompScale == undefined) {
+        row.recompScale = icon._xscale;
+        row.recompX = icon._x;
+        row.recompY = icon._y;
+    }
+    icon._xscale = locked ? row.recompScale * 0.6 : row.recompScale;
+    icon._yscale = icon._xscale;
+    icon._x = row.recompX + (locked ? 18 : 0);
+    icon._y = row.recompY + (locked ? 18 : 0);
     row.mIconVisible = true;
     row.txtValue._visible = false;
     row.txtBonus._visible = false;
@@ -173,7 +183,11 @@ recomp.BoardShow = function (i)
     var item = recomp.board.rows.GetItem(i);
     if (item.GetVisible()) recomp.BoardRow(item.Movie, undefined, i);
 };
-recomp.BoardRowChanged = function (event) { recomp.BoardAbout(event.Data.Index); };
+recomp.BoardRowChanged = function (event)
+{
+    recomp.BoardAbout(event.Data.Index);
+    recomp.BoardHints();
+};
 recomp.BoardAbout = function (i) { if (recomp.about) recomp.about.txtDesc.SetLabel(recomp.Mod(i, "about")); };
 
 recomp.BoardInput = function (input)
@@ -194,7 +208,7 @@ recomp.BoardInput = function (input)
         return true;
     }
     if (key == codes.CODE_SENARY_ACTION) {
-        if (this.count > 1) recomp.BoardDrag(i, true);
+        if (this.count > 2 && !recomp.BoardLocked()) recomp.BoardDrag(i, true);
         return true;
     }
     if (key == codes.CODE_BACK_SCREEN) {
