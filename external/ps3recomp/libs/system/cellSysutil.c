@@ -730,6 +730,9 @@ s32 cellSysutilIsMeetingApp(void)
  * game. Runs on its own thread, so the caller (the main thread, the frame
  * clock) returns at once; a second request is ignored.
  * -----------------------------------------------------------------------*/
+/* What this process ends with after ps3_host_quit, also when the title ends itself on request. Set it before the call. */
+int ps3_host_exit_code = 0;
+
 #ifdef _WIN32
 static DWORD WINAPI host_quit_thread(LPVOID unused)
 #else
@@ -769,10 +772,10 @@ static void* host_quit_thread(void* unused)
 #endif
         waited += step;
     }
-    printf("[quit] the game did not exit on its own; ending it (save in flight: %s, waited %d ms) -> exit 0\n",
-           ps3_savedata_busy() ? "yes, gave up" : "no", waited);
+    printf("[quit] the game did not exit on its own; ending it (save in flight: %s, waited %d ms) -> exit %d\n",
+           ps3_savedata_busy() ? "yes, gave up" : "no", waited, ps3_host_exit_code);
     fflush(NULL);
-    exit(0);
+    exit(ps3_host_exit_code);
 #ifdef _WIN32
     return 0;
 #else
@@ -797,5 +800,5 @@ void ps3_host_quit(const char* why)
     if (pthread_create(&th, NULL, host_quit_thread, NULL) == 0) { pthread_detach(th); return; }
 #endif
     fflush(NULL);
-    exit(0);
+    exit(ps3_host_exit_code);
 }

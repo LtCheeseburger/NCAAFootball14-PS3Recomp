@@ -1034,3 +1034,10 @@ The check now answers ENOENT for a file that is not there, asked through `ps3_gu
 existing file as the PS3 does. Seen in the running game: the cache is built once, renamed, opened, and the main menu comes up.
 
 Upstream candidate: yes, both.
+
+## An exit code for the host's own quit
+
+`libs/system/cellSysutil.c`, `libs/system/sysPrxForUser.c`. A program that calls `ps3_host_quit` can set `ps3_host_exit_code` first, and the process ends with that code,
+whether the title ends itself on request or has to be ended. We use 75 for "start the game again" ([menus.md](menus.md)). Unset, nothing changes.
+
+Upstream candidate: yes.
