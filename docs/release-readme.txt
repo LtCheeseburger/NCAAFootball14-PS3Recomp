@@ -7,6 +7,9 @@ NCAA Football 14 (PS3, BLUS31159) into a PC version, on your PC, once.
 New on January 1
   - In rare moments a shape or texture could be drawn from data that was
     just out of date. That gap is closed.
+  - Setup copies your game files into the folder "game" beside the program,
+    and the game reads them there. Your own folders are no longer needed
+    after that. Already set up? Press "Copy the game files here".
   If you have the release of December 30 or 31: copy everything in this
   ZIP's folder into your old folder and let Windows replace the files.
   Your setup, settings and saves stay. No new setup is needed.
@@ -19,7 +22,8 @@ New on December 31
 
 You need
   - Windows 10 or 11, 64-bit, and a graphics card that supports Direct3D 12
-  - 8 GB of memory (16 is better) and 5 GB of free space for the setup
+  - 8 GB of memory (16 is better) and 5 GB of free space for the setup, and
+    7 to 10 GB more for the copy of your game files
   - your disc's files: the folder that contains PS3_GAME
   - the official v1.02 update, as RPCS3 installs it: dev_hdd0\game\BLUS31159
   - EBOOT.ELF: the update's program, decrypted with RPCS3 (next section)
@@ -45,7 +49,10 @@ Set up and play
      stays empty and its title shows how far it is. Leave it open. If you
      close it, the next start does that part again.
 
-Your game folders are only read, never changed.
+Your own game folders are only read, never changed. Setup copies what the
+game needs into the folder "game" beside the program, and the game reads it
+there. Take out the tick above SET UP if you do not want the copy: the game
+then reads your own folders, and they have to stay where they are.
 
 Mods
   "Install mod" in the launcher asks for a mod package (.pkg), such as the

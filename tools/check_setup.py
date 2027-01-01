@@ -12,6 +12,7 @@ import hashlib, json, os, shutil, struct, subprocess, sys
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SNAPSHOT = os.path.join(ROOT, 'run', 'setup.json')
 MIRROR = os.path.join(ROOT, 'run', 'dev_hdd0', 'game', 'BLUS31159')
+OWN = os.path.join(ROOT, 'game', 'dev_hdd0', 'game', 'BLUS31159')
 TITLE = 'BLUS31159'
 # Official files (docs/inputs.md): name -> size, SHA-256
 ELF = (30077256, '7e91ba62d99f61e5da2aa05c3cd8879ad85ceaf5d464e3c42cf082fc238ca2ec')
@@ -231,7 +232,8 @@ def check_update():
         return bad(f'{game} has no USRDIR', 'set NCAA14_GAME to ...\\dev_hdd0\\game\\BLUS31159')
     title(os.path.join(game, 'PARAM.SFO'), '01.02')
     unused(find(os.path.join(game, 'USRDIR'), 'EBOOT.BIN'), UPDATE_EXE, 'the update EBOOT.BIN')
-    if os.path.isdir(MIRROR):
+    # The copy in the folder game is the one the game runs from (copy_game.py): an older working copy is not used.
+    if os.path.isdir(MIRROR) and os.path.normcase(os.path.abspath(game)) != os.path.normcase(OWN):
         check_mirror(game)
     return game
 

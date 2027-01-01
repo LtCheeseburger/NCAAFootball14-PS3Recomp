@@ -26,12 +26,39 @@ functions from `ucrtbase.dll`, which is part of Windows.
 
 ## Steps
 
-`tools/setup_game.py` runs them all: check the files, translate (`lift_all.py`), hotfixes, compile and
+`tools/setup_game.py` runs them all: check the files, copy them ([below](#the-folder-game)), translate (`lift_all.py`), hotfixes, compile and
 link (`build_game_dll.py`), prepare the update folder, delete the working files. A stopped setup keeps
 what is compiled. On a Ryzen 9 9900X (32 GB, 14 compilers at a time) the whole setup of the December 30 release took
 6 minutes 41 seconds: 2.5 minutes to translate, 12 seconds for the rewritten copy, 2.4 minutes to compile, 1.5 for the
 update folder. Two runs give the same `game.dll` apart from its time stamp. `game.dll.txt` records what the
 library was made with; when a later release changes that (`recipe.txt`), the launcher asks for a new setup.
+
+## The folder `game`
+
+Setup copies the player's game files into the folder `game` beside `ncaa14.exe` (`tools/copy_game.py`), and the game reads
+them from there. The player's own folders are only read, and after that they are no longer needed: the drive can be
+unplugged, or RPCS3 removed.
+
+| In `game\` | What |
+|---|---|
+| `disc\PS3_GAME\...` | the disc, without the console's own update (`PS3_UPDATE`) and without what lies beside the archives in `USRDIR`, such as backups |
+| `dev_hdd0\game\BLUS31159\...` | the installed v1.02 update, without the list of files the game makes itself (`mcache`) |
+| `EBOOT.ELF` | the decrypted program |
+| `copied.json` | which files came from where |
+| `dll\` | not the player's: the headers setup compiles with, part of the release |
+
+- `run_game.bat` takes the three from here when `NCAA14_DISC`, `NCAA14_GAME` and `NCAA_ELF` are not set. The launcher's folders
+  point here after the copy.
+- The update in `game\` is a copy of our own, so the game runs from it directly (`PS3_HDD0_ROOT`) and writes there. The
+  second working copy in `run\dev_hdd0` is made only for an update folder somewhere else. A file replaced in `game\` by hand
+  therefore counts from the next start on.
+- A file that is there with the same size and date is not copied again: a stopped copy continues. With another source folder
+  everything is copied anew, and what came from the old one is removed. Files the player changed or added stay, unless the
+  new folder has one of that name.
+- Files inside the program's own folder are never copied. So an installed mod stays in `installed`, and the copy in `game\`
+  stays the unchanged game under it.
+- Off: the tick in the launcher before SET UP, or `NCAA_COPY_GAME=0`. A copy that was set up without it, or by an older
+  release, gets **Copy the game files here** in the launcher (`setup_game.py --copy-only`), without a new setup.
 
 ## The time left
 

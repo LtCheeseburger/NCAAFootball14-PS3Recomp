@@ -28,6 +28,8 @@ struct Setup {
     lines: Vec<String>,
     failed: Option<String>,
     done: bool,
+    folders: Vec<(String, String)>,     // where the game files are after a copy: disc, update, elf
+    copy_only: bool,
 }
 
 /// The picture options: variable, name, hint, choices (value, name). The first choice is the original PS3 picture.
@@ -134,6 +136,7 @@ struct Launcher {
     disc: String,
     elf: String,
     update: String,
+    copy: bool,            // setup copies the game files into the folder game beside this program
     ready: bool,
     status: String,
     problems: Vec<String>,
@@ -189,6 +192,15 @@ fn update_folder(p: PathBuf) -> PathBuf {
     }
 }
 
+/// Names a file or folder that is not inside `root`.
+fn elsewhere(root: &Path, path: &str) -> bool {
+    let full = |p: &Path| fs::canonicalize(p).ok().map(|p| p.to_string_lossy().to_lowercase());
+    match (full(root), full(Path::new(path))) {
+        (Some(root), Some(path)) => !Path::new(&path).starts_with(root),
+        _ => false,
+    }
+}
+
 fn minutes(s: i64) -> String {
     match s {
         i64::MIN..=-1 => String::new(),
@@ -217,7 +229,7 @@ impl Launcher {
     fn save_paths(&self) {
         let dir = self.root.join("run");
         let _ = fs::create_dir_all(&dir);
-        let _ = fs::write(dir.join("launcher.txt"), format!("{}\n{}\n{}\n", self.disc, self.elf, self.update));
+        let _ = fs::write(dir.join("launcher.txt"), format!("{}\n{}\n{}\ncopy={}\n", self.disc, self.elf, self.update, self.copy as u8));
     }
 
     fn command(&self, program: PathBuf) -> Command {
@@ -227,12 +239,19 @@ impl Launcher {
             .env("NCAA14_DISC", self.disc.trim())
             .env("NCAA14_GAME", self.update.trim())
             .env("NCAA_ELF", self.elf.trim())
+            .env("NCAA_COPY_GAME", if self.copy { "1" } else { "0" })
             .env("PS3_GAMEDATA_ROOT", &self.home)
             .env("PYTHONUTF8", "1");
         c
     }
 
-    fn start_setup(&mut self) {
+    /// One of the game files is outside this program's folder, where a copy of it would go.
+    fn files_elsewhere(&self) -> bool {
+        [&self.disc, &self.update, &self.elf].iter().any(|p| elsewhere(&self.root, p.trim()))
+    }
+
+    /// `copy_only`: no new game.dll, only the game files into the folder game.
+    fn start_setup(&mut self, copy_only: bool) {
         self.save_paths();
         self.problems.clear();
         for (value, what) in [
@@ -250,6 +269,7 @@ impl Launcher {
         let child = self
             .command(self.python())
             .args(["-I", "-u", r"tools\setup_game.py"])
+            .args(copy_only.then_some("--copy-only"))
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -276,7 +296,7 @@ impl Launcher {
             }
         });
         self.status.clear();
-        self.setup = Some((child, rx, Setup { left: -1, step: "Starting".into(), ..Default::default() }));
+        self.setup = Some((child, rx, Setup { left: -1, step: "Starting".into(), copy_only, ..Default::default() }));
     }
 
     /// Setup starts a compiler per processor core: end the whole tree.
@@ -301,14 +321,21 @@ impl Launcher {
                 s.left = n.next().unwrap_or(-1);
             }
             else if let Some(t) = l.strip_prefix("@failed ") { s.failed = Some(t.into()); }
+            else if let Some((kind, path)) = l.strip_prefix("@folder ").and_then(|t| t.split_once(' ')) { s.folders.push((kind.into(), path.into())); }
             else if l == "@done" { s.done = true; }
             else if !l.trim().is_empty() { s.lines.push(l); }
         };
         while let Ok(l) = rx.try_recv() { take(l, s); }
         if let Ok(Some(code)) = child.try_wait() {
             while let Ok(l) = rx.recv_timeout(Duration::from_millis(200)) { take(l, s); }
+            /* The copy comes first and is whole when setup names it, also when a later step fails. */
+            let moved = !s.folders.is_empty();
+            for (kind, path) in std::mem::take(&mut s.folders) {
+                match kind.as_str() { "disc" => self.disc = path, "update" => self.update = path, "elf" => self.elf = path, _ => {} }
+            }
             if s.done {
-                self.status = "Setup is complete.".into();
+                let here = if moved { " The game files are in the folder game now, and the game reads them there. Your own folders are no longer needed." } else { "" };
+                self.status = if s.copy_only { here.trim_start().into() } else { format!("Setup is complete.{here}") };
             } else {
                 self.status = s.failed.clone().unwrap_or(format!("Setup ended early ({code})."));
                 let bad: Vec<String> = s.lines.iter()
@@ -317,6 +344,7 @@ impl Launcher {
                 self.problems = if bad.is_empty() { s.lines.iter().rev().take(8).rev().cloned().collect() } else { bad };
             }
             self.setup = None;
+            self.save_paths();
             self.check_ready();
         }
     }
@@ -670,6 +698,15 @@ impl eframe::App for Launcher {
                         match Path::new(now).parent() { Some(p) if p.is_dir() => d.set_directory(p), _ => d }.pick_file()
                     });
                 });
+                if self.setup.is_none() && self.package.is_none() && !busy && self.files_elsewhere() {
+                    if self.ready {
+                        if ui.button("Copy the game files here").on_hover_text("Into the folder game beside this program. The game then reads them there, and your own folders are no longer needed.").clicked() {
+                            self.start_setup(true);
+                        }
+                    } else {
+                        ui.checkbox(&mut self.copy, "Copy the game files into the folder game beside this program");
+                    }
+                }
                 ui.add_space(8.);
                 let big = [ui.available_width(), 46.];
                 let gold = |t: &str| egui::Button::new(RichText::new(t).strong().size(19.).color(Color32::BLACK)).fill(GOLD);
@@ -716,7 +753,7 @@ impl eframe::App for Launcher {
                 } else if self.ready {
                     if ui.add_enabled_ui(!busy, |ui| ui.add_sized(big, gold("PLAY"))).inner.clicked() { self.play(); }
                 } else if ui.add_sized(big, gold("SET UP")).clicked() {
-                    self.start_setup();
+                    self.start_setup(false);
                 }
                 if cancel { self.stop_setup(); if matches!(self.package, Some(Mod::Ask(_))) { self.package = None; } }
                 if install { if let Some(Mod::Ask(p)) = self.package.take() { self.install_package(p); } }
@@ -732,7 +769,7 @@ impl eframe::App for Launcher {
                     });
                 }
                 if !busy && !self.ready && self.status.is_empty() && self.package.is_none() {
-                    ui.label(RichText::new("Setup turns your own copy of the game into a PC version. It takes 7 to 60 minutes, once, and needs 5 GB for that time.")
+                    ui.label(RichText::new("Setup turns your own copy of the game into a PC version. It takes 7 to 60 minutes, once, and needs 5 GB for that time. A copy of the game files takes 7 to 10 GB more, and a few minutes.")
                         .small().color(GREY));
                 }
                 ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
@@ -743,7 +780,7 @@ impl eframe::App for Launcher {
                         if ui.button("Performance logs").clicked() { self.open(r"run\perf"); }
                         if ui.button("Crash reports").clicked() { self.open(r"run\reports"); }
                         if !busy && self.package.is_none() && ui.button("Install mod").on_hover_text("A mod package (.pkg), such as CFBR's installer").clicked() { self.choose_package(); }
-                        if self.ready && !busy && ui.button("Set up again").clicked() { self.start_setup(); }
+                        if self.ready && !busy && ui.button("Set up again").clicked() { self.start_setup(false); }
                     });
                 });
             });
@@ -764,6 +801,7 @@ fn main() -> eframe::Result {
         let mut lines = saved.lines().map(str::to_owned);
         let mut next = |var: &str| lines.next().filter(|s| !s.is_empty()).or_else(|| env::var(var).ok()).unwrap_or_default();
         let (disc, elf, update) = (next("NCAA14_DISC"), next("NCAA_ELF"), next("NCAA14_GAME"));
+        let copy = !saved.lines().any(|l| l == "copy=0");
         let picture = |name: &str, png: &[u8]| -> Result<egui::TextureHandle, image::ImageError> {
             let img = image::load_from_memory(png)?.to_rgba8();
             let pixels = egui::ColorImage::from_rgba_unmultiplied([img.width() as usize, img.height() as usize], &img);
@@ -800,7 +838,7 @@ fn main() -> eframe::Result {
                 o
             }
         };
-        let mut l = Launcher { home, picture, picture_open: false, perf, perf_open: false, pc, last: None, root, disc, elf, update, ready: false, status: String::new(), problems: vec![],
+        let mut l = Launcher { home, picture, picture_open: false, perf, perf_open: false, pc, last: None, root, disc, elf, update, copy, ready: false, status: String::new(), problems: vec![],
             game: None, setup: None, package: None, saves: None, backdrop, logo };
         l.check_ready();
         if env::args().any(|a| a == "--performance") { l.open_performance(); }     /* straight to that screen, for a shortcut or a test */
@@ -813,7 +851,7 @@ fn main() -> eframe::Result {
 
 #[cfg(test)]
 mod tests {
-    use super::Picture;
+    use super::{elsewhere, Picture};
 
     #[test]
     fn first_picture_names_only_what_the_picture_screen_knows() {
@@ -828,6 +866,17 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn files_inside_this_folder_are_not_elsewhere() {
+        let t = std::env::temp_dir().join(format!("ncaa14-elsewhere-{}", std::process::id()));
+        for d in ["copy/game/disc", "copy2"] { std::fs::create_dir_all(t.join(d)).unwrap(); }
+        let (root, at) = (t.join("copy"), |p: &str| t.join(p).to_string_lossy().into_owned());
+        assert!(!elsewhere(&root, &at("copy/game/disc")) && !elsewhere(&root, &at("COPY/GAME")));
+        assert!(elsewhere(&root, &at("copy2")));                 /* a name that only begins like it */
+        assert!(!elsewhere(&root, "") && !elsewhere(&root, &at("nothing here")));
+        std::fs::remove_dir_all(&t).unwrap();
     }
 
     #[test]

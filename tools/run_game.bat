@@ -9,15 +9,22 @@ if not defined NCAA_BUILD if exist "%ROOT%\ncaa14.exe" set "NCAA_BUILD=%ROOT%"
 rem Base game: official v1.02 EBOOT decrypted to inputs\EBOOT.ELF, unmodified disc data.
 rem NCAA14_DISC = your BLUS31159 disc folder (read-only). NCAA14_GAME (optional) = the
 rem installed v1.02 update folder; it is mirrored into run\dev_hdd0 so nothing is written there.
+rem Files that setup copied into game\ beside the program come first (tools\copy_game.py). A variable that is set already wins.
+set "OWN=%ROOT%\game"
+if not defined NCAA_ELF if exist "%OWN%\EBOOT.ELF" set "NCAA_ELF=%OWN%\EBOOT.ELF"
+if not defined NCAA14_DISC if exist "%OWN%\disc\PS3_GAME\USRDIR" set "NCAA14_DISC=%OWN%\disc"
+if not defined NCAA14_GAME if exist "%OWN%\dev_hdd0\game\BLUS31159\USRDIR" set "NCAA14_GAME=%OWN%\dev_hdd0\game\BLUS31159"
 if not defined NCAA_ELF set "NCAA_ELF=%ROOT%\inputs\EBOOT.ELF"
 if not defined NCAA14_DISC (echo Set NCAA14_DISC to your BLUS31159 disc folder & exit /b 1)
 set "PS3_VFS_ROOT=%NCAA14_DISC%"
 rem First start: check every input and name the bad file. It passes once, then stays out of the way.
 rem Run python -I tools\check_setup.py yourself at any time. NCAA_SKIP_CHECK=1 starts regardless.
 if not defined NCAA_SKIP_CHECK if not exist "%ROOT%\run\setup.json" python -I "%ROOT%\tools\check_setup.py" --run 1>&2 || exit /b 1
-if defined NCAA14_GAME if not exist "%ROOT%\run\dev_hdd0\game\BLUS31159\USRDIR" (echo First start: preparing the update folder. This can take a few minutes. 1>&2 & python -I "%ROOT%\tools\make_hdd0_view.py" 1>&2 || exit /b 1)
-echo [run_game] PS3_VFS_ROOT=%PS3_VFS_ROOT% 1>&2
+rem The update in game\ is a copy of our own: the game runs from it and may write there. The player's own folder gets a working copy in run\.
 set "PS3_HDD0_ROOT=%ROOT%\run\dev_hdd0"
+for %%g in ("%OWN%\dev_hdd0\game\BLUS31159") do for %%h in ("%NCAA14_GAME%") do if /i "%%~fg"=="%%~fh" set "PS3_HDD0_ROOT=%OWN%\dev_hdd0"
+if defined NCAA14_GAME if "%PS3_HDD0_ROOT%"=="%ROOT%\run\dev_hdd0" if not exist "%ROOT%\run\dev_hdd0\game\BLUS31159\USRDIR" (echo First start: preparing the update folder. This can take a few minutes. 1>&2 & python -I "%ROOT%\tools\make_hdd0_view.py" 1>&2 || exit /b 1)
+echo [run_game] PS3_VFS_ROOT=%PS3_VFS_ROOT% PS3_HDD0_ROOT=%PS3_HDD0_ROOT% 1>&2
 rem /dev_hdd1 (the game's cache partition: xml/, tempxml/, Replays/) MUST be local too.
 rem Unset, the runtime resolved it under PS3_VFS_ROOT -- i.e. inside the RPCS3 disc folder.
 set "PS3_HDD1_ROOT=%ROOT%\run\dev_hdd1"

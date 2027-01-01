@@ -58,7 +58,8 @@ setup, your own disc dump (BLUS31159), the official v1.02 update, and RPCS3 to d
    and extract all of it to a folder of your own.
 3. Start `NCAA14-Launcher.exe`, choose the disc folder, the update folder and the decrypted `EBOOT.ELF`, and press **SET UP**.
    It runs once and shows about how long is left: 7 minutes on a Ryzen 9 9900X, longer on smaller PCs.
-   You can use the PC meanwhile, and it continues where it was if you stop it.
+   You can use the PC meanwhile, and it continues where it was if you stop it. Setup copies your game files into the folder
+   `game` beside the program (7 to 10 GB), and the game reads them there: [how](docs/setup-program.md#the-folder-game).
 4. Press **PLAY**. Then please [send the performance log](docs/perf-test.md).
 
 **Install mod** in the launcher installs a mod package (`.pkg`), such as the College Football Revamped installer, without

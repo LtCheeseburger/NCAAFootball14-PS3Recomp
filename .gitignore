@@ -43,4 +43,8 @@ launcher/target/
 !launcher/assets/*.png
 # mod packages installed by the launcher
 installed/
+# the player's game files, copied beside the program by setup (tools/copy_game.py)
+/game/disc/
+/game/dev_hdd0/
+/game/copied.json*
 installed.part/

@@ -6,6 +6,8 @@ NCAA14_DISC and NCAA14_GAME name the game folders, as for the other scripts. The
 setup program (launcher/) runs this and reads the lines that start with "@":
   @step <what happens now>     @progress <0-1000> <seconds left for the whole setup, or -1>
   @done                        @failed <one line>
+  @folder <disc, update or elf> <where that is now>
+The game files are copied into the folder `game` first (copy_game.py); --copy-only does nothing else.
 A stopped setup continues with the files that are already compiled. The working
 files (about 3 GB) are deleted at the end, unless --keep is given.
 """
@@ -13,7 +15,7 @@ import argparse, ctypes, hashlib, math, os, re, shutil, subprocess, sys, threadi
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 if HERE not in sys.path: sys.path.insert(0, HERE)      # python -I leaves the script's folder out
-import build_game_dll, ppu_rewrite
+import build_game_dll, copy_game, ppu_rewrite
 ROOT = os.path.dirname(HERE)
 WORK = os.path.join(ROOT, 'build', 'setup')
 GEN = os.path.join(WORK, 'gen')
@@ -25,7 +27,8 @@ NEED_GB = 5          # the rewritten copy of the lift (0.5 GB) is paid for by it
 REF_LIFT = (3, 51, 1, 3, 2, 90, 2)
 REF_REWRITE, REF_COMPILE, REF_VIEW, REF_DELETE = (12, 24), (141, 14), 88, 5     # seconds, and how many ran at a time
 REF_LOOP = 0.024                                                                 # seconds for loop() there
-DISK = ('view', 'delete')       # steps that wait for the drive, not for the processor
+COPY_RATE = 120e6                # bytes a second, from one hard drive to another or to itself: a guess until the copy has begun
+DISK = ('copy', 'view', 'delete')       # steps that wait for the drive, not for the processor
 SAID = threading.Lock()
 
 
@@ -210,12 +213,26 @@ def run(cmd, marks=False, ref=None):
     return p.wait(), tail
 
 
+def copy_files(copy, plan):
+    """The game files go into the folder game, and everything after this takes them from there."""
+    if copy.need: step('copy', 'Copying your game files', plan)
+    try: now = copy.run(EST.report, say)
+    except OSError as e: stop(f'The game files could not be copied: {e}')
+    if not copy.parts: return
+    os.environ.update({v: now[k] for k, v in (('disc', 'NCAA14_DISC'), ('update', 'NCAA14_GAME'), ('elf', 'NCAA_ELF')) if now[k]})
+    code, _ = run([sys.executable, '-I', os.path.join(HERE, 'check_setup.py'), '--run'])
+    if code: stop('The copy of the game files is not right. The list below says which file. Press the button to try again.')
+    for kind, path in now.items():
+        if path: say(f'@folder {kind} {path}')
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('--elf', default=os.environ.get('NCAA_ELF') or os.path.join(ROOT, 'inputs', 'EBOOT.ELF'))
     ap.add_argument('--out', default=ROOT)
     ap.add_argument('--jobs', type=int, default=0)
     ap.add_argument('--keep', action='store_true', help='keep the generated code and object files')
+    ap.add_argument('--copy-only', action='store_true', help='copy the game files into the folder game and stop')
     ap.add_argument('--recipe', action='store_true', help='print what the build depends on and stop')
     a = ap.parse_args()
     if a.recipe:
@@ -227,9 +244,16 @@ def main():
     say('@progress 0 -1')
     code, _ = run([py, '-I', os.path.join(HERE, 'check_setup.py'), '--run'])
     if code: stop('A game file is missing or not the right one. The list below says which, and what to do.')
-    free = shutil.disk_usage(ROOT).free / 1e9
-    if free < NEED_GB:
-        stop(f'{free:.0f} GB free on {os.path.splitdrive(ROOT)[0]}. Setup needs {NEED_GB} GB for a while.')
+    copy = copy_game.Copy(os.environ.get('NCAA14_DISC'), os.environ.get('NCAA14_GAME'), os.environ['NCAA_ELF']) if copy_game.wanted() or a.copy_only else None
+    free, files = shutil.disk_usage(ROOT).free / 1e9, copy.need / 1e9 if copy else 0
+    need = files + (1 if a.copy_only else NEED_GB)
+    if free < need:
+        stop(f'{free:.0f} GB free on {os.path.splitdrive(ROOT)[0]}. Setup needs {need:.0f} GB' + (f', {files:.0f} of them for the copy of your game files.' if files >= 1 else ' for a while.'))
+    if a.copy_only:
+        copy_files(copy, [('copy', [files * 1e9 / COPY_RATE])])
+        EST.finish()
+        say('@progress 1000 0')
+        return say('@done')
     if not ctypes.windll.kernel32.IsProcessorFeaturePresent(37):   # PF_SSE4_1
         stop('This processor has no SSE4.1. The game cannot run on it.')
 
@@ -242,12 +266,18 @@ def main():
     # The steps ahead, and what each would take on a PC as fast as the reference one with this PC's cores.
     jobs = max(2, min(8, os.cpu_count() or 2))
     given = a.jobs or int(os.environ.get('NCAA_JOBS') or 0)
-    view = bool(os.environ.get('NCAA14_GAME')) and not os.path.isdir(os.path.join(ROOT, 'run', 'dev_hdd0', 'game', 'BLUS31159', 'USRDIR'))
+    # A copy in the folder game is the game's to write in: no working copy of it is needed.
+    own = copy_game.places(ROOT)['update']
+    ours = bool(copy and 'update' in copy.parts) or os.path.normcase(os.path.abspath(os.environ.get('NCAA14_GAME') or '.')) == os.path.normcase(own)
+    view = bool(os.environ.get('NCAA14_GAME')) and not ours and not os.path.isdir(os.path.join(ROOT, 'run', 'dev_hdd0', 'game', 'BLUS31159', 'USRDIR'))
     lift = [x * 8 / cores(jobs) if i == 1 else x for i, x in enumerate(REF_LIFT)]
-    plan = [('lift', lift)] * (not lifted) + [('rewrite', [planned(REF_REWRITE, given or ppu_rewrite.default_jobs())]),
+    plan = [('copy', [max(1., files * 1e9 / COPY_RATE)])] * (files > 0) + [('lift', lift)] * (not lifted) + [('rewrite', [planned(REF_REWRITE, given or ppu_rewrite.default_jobs())]),
             ('compile', [planned(REF_COMPILE, given or build_game_dll.default_jobs())])] + [('view', [REF_VIEW])] * view + [('delete', [REF_DELETE])] * (not a.keep)
     EST.guess = loop() / REF_LOOP
     threading.Thread(target=clock, daemon=True).start()
+    if copy:
+        copy_files(copy, plan)
+        a.elf = os.environ['NCAA_ELF']
     if not lifted:
         step('lift', 'Translating the game program', plan)
         code, _ = run([py, '-I', os.path.join(HERE, 'lift_all.py'), '--elf', a.elf, '--out', GEN, '--patched',
