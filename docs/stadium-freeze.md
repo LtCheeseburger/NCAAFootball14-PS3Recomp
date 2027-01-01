@@ -66,6 +66,28 @@ It was not a freeze. Two runs on three cores show it, `fin2` and `tri1`, and in 
 game gets to end by itself after the test script has closed its window. With the window closed nobody takes graphics commands any more, so
 the render thread waits until the program ends. In `tri1` the script asked for the end at 10:07:01.2 and the stop began at 10:07:01.5.
 
+## Another one: the texture jobs, January 1, 2027 (open)
+
+A tester's game stood still on the loading screen of a Dynasty game, 115 s after the start. Ryzen 5 2600X, files on a hard disk, the program of December 30 or 31.
+Not reproduced. What follows comes from the freeze report and the translated code.
+
+| Guest thread | Where | What it does |
+|---|---|---|
+| 14 | `005BB958`, `006BB438`, `00558F38`, `00558800` | Compresses a texture. It takes the big lock (object `[0x01C8B224]`), starts a group of `dxt_encoder_job`, and waits for the group without an end |
+| 19 | `00040DF4`, `005CEF04` | Waits in a loop until something is loaded, and takes the same lock on each round. It sleeps on the lock's semaphore `0x193` |
+| 21 | `004152A8`, `005D3DC4` | Tries to get the same lock (`[0x01C8C4FC]`) every millisecond. Without it there is no new picture |
+
+Both pointers name one object: `005D08A0` creates it, and its base constructor `00592A60` writes the first pointer, the creator the second.
+
+All five `dxt_encoder_job` runs finished 30.478 s before the report, no job was open, and every worker was between jobs. So the work was done, and thread 14 was not woken.
+The list of finished jobs has no `program 00000000` after the five. That entry closes other groups, such as those of ShaderPatchSPU.
+
+Not known: whether the group's own record finished, and whether its signal was lost on the worker's side or in `0055BAE4`, which hands signals on. The fix in `slot_wait` is
+about another wait. Nothing between December 31 and ModTest-Alpha touches this one.
+
+Next: hold a worker at the end of a `dxt_encoder_job`, as in the proof above, and see whether the load stops in the same place. The report should also print the group that a
+thread waits for.
+
 ## What a freeze report says now
 
 `run\reports\freeze-*.txt` is written after 30 seconds without a frame (`NCAA_HANG_SECS`). New:
