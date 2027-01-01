@@ -663,6 +663,7 @@ int main(int argc, char** argv)
 #endif
     ppu_recomp_register();   /* lifted function table -> address map */
     ncaa_menus_link();       /* the call through which the menus reach this program (menus.cpp) */
+    ncaa_memory_link();      /* the game's requests for memory (memory.cpp) */
     ps3_load_prx_modules();  /* this game's lifted system PRX, if it has any */
     ppu_hle_init();          /* firmware import NID -> HLE handlers */
     ppu_sysprx_register();   /* boot-critical CRT */

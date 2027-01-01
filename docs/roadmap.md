@@ -225,13 +225,14 @@ It is the minimum promise. A mod author also has to know that a crash is theirs 
 
 #### GAME-3: Know how much memory is left
 
-Size M; step 4; needs [GAME-1](#game-1); not started; before: Spiky hands fault.
+Size M; step 4; needs [GAME-1](#game-1); partly built; before: Spiky hands fault.
 
 The game still lives inside a PlayStation 3's memory plan. Mods will ask for more than the original did, so this fault gets more likely, not less.
 
-**Today:** One start failed to get 7,480 bytes, and the players' hands were broken for that whole match. Seen once, cause unknown.
+**Today:** Found and fixed on January 1, 2027: two threads wanted the same pool right after the intro, and a start that lost this race loaded for ever. A request now waits for
+room, and if none comes, the game ends with a message and a report ([memory.md](memory.md)). In December one start failed to get 7,480 bytes, and the players' hands were broken for that whole
+match. That may have been the same race. Every failed request is in the log, with its size and its pool.
 
-- Log every failed request with its size and who asked
 - Record the lowest free amount of each memory pool during a match
 - Find what ran out and fix it
 

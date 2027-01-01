@@ -198,7 +198,7 @@ recorded frames, 18 are byte-identical before and after and the two with rings a
 **Not checked with the grass options:** shimmer while the camera moves, rain and snow, live daylight, the Direct3D debug layer.
 
 **Known fault, not fixed: spikes on hands.** In one live match gloves and hands were stretched into long spikes. While the game started, one block of memory (7480 bytes)
-could not be reserved, so the shape of the hand was never loaded. It happened before any stadium was loaded, so the grass is not the cause. Seen in one match; why the memory ran out is not known.
+could not be reserved, so the shape of the hand was never loaded. It happened before any stadium was loaded, so the grass is not the cause. Seen in one match. The cause may be the race that [memory.md](memory.md) describes, fixed on January 1, 2027.
 
 **Not checked:** a full game with any of these options, rain, Dynasty and Road to Glory screens, any graphics card but the RTX 4070, and
 HDR by eye on more than one display.

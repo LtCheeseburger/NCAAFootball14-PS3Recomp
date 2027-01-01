@@ -23,3 +23,4 @@ struct ncaa_menu_part {
 extern const ncaa_menu_part* ncaa_menus;                             /* null: the menus as they are. Set before ncaa_mods_start */
 void ncaa_menus_start(void);
 void ncaa_menus_link(void);                                          /* when the game's program and its list of functions are there */
+void ncaa_memory_link(void);                                         /* memory.cpp: the same */

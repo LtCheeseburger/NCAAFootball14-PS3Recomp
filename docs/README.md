@@ -9,6 +9,7 @@
 | [inputs.md](inputs.md) | The game files you need, their checksums, and how to decrypt the program |
 | [setup-program.md](setup-program.md) | The setup, `game.dll`, the folder `game`, updates, building the launcher, making a release |
 | [mods.md](mods.md) | Mods: the `.cfbrmod` format, the folder `mods`, how the loader works |
+| [memory.md](memory.md) | The game's own memory: why some starts loaded for ever, and what happens when there is no room |
 | [menus.md](menus.md) | Our entries in the game's own menus: how they get there and how they reach the program |
 | [picture-options.md](picture-options.md) | Every picture option and what it costs |
 | [in-between-pictures.md](in-between-pictures.md) | More than 60 pictures a second at the same game speed |

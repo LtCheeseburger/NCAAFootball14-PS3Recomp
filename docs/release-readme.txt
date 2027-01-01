@@ -12,7 +12,14 @@ New on January 1
     Revamped and refused the real one.
   - "Mods" in the launcher installs mods (.cfbrmod), switches them on and off
     and removes them. Your game files are not changed. This replaces "Install
-    mod" for .pkg files.
+    mod" for .pkg files. Mods can replace or add single files, such as a new
+    uniform with its own preset, and several mods work together.
+  - The game's own main menu has "Mods" and "Exit Game", and its Settings
+    menu has "PC Settings": resolution, picture options and frame rate.
+  - After the intro, a start could load for ever on a busy PC. The fault is
+    in the original game. It is fixed.
+  - A broken mod file is left out, and the launcher says why. If the game does
+    not get to its menu twice in a row, the newest mods are switched off.
   - Setup copies your game files into the folder "game" beside the program,
     and the game reads them there. Your own folders are no longer needed
     after that. Already set up? Press "Copy the game files here".

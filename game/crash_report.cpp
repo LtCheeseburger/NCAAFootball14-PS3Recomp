@@ -23,6 +23,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include "mods.h"
 #pragma comment(lib, "dbghelp.lib")
 
 extern "C" unsigned cellGcm_flip_request_count(void);   /* libs/video/cellGcmSys.c */
@@ -279,6 +280,21 @@ static void on_device_lost(const char* where, long reason)
     CloseHandle(f);
 }
 
+/* The game's own memory has no room (memory.cpp). It cannot go on without, so this ends it, and the player learns why. */
+extern "C" void ncaa_report_no_memory(unsigned bytes, unsigned seconds)
+{
+    if (InterlockedExchange(&s_crashed, 1)) Sleep(INFINITE);
+    char base[MAX_PATH], text[1400], after[48] = "";
+    if (seconds) _snprintf_s(after, sizeof after, _TRUNCATE, ", not even after %u seconds,", seconds);
+    _snprintf_s(text, sizeof text, _TRUNCATE, "The game has no room in its memory for %.1f MB%s and cannot go on.\n\n"
+        "Mods with very large files can cause this. Mods that are on: %s.", bytes / 1048576.0, after, ncaa_mods_names());
+    fprintf(stderr, "ERROR: %s\n", text); fflush(stderr);
+    HANDLE f = open_report("no-memory", base);
+    if (f != INVALID_HANDLE_VALUE) { put(f, "%s\r\n", text); write_dump(f, base, NULL); put_guest_state(f); CloseHandle(f); }
+    if (!GetEnvironmentVariableA("NCAA_NO_DIALOG", NULL, 0)) MessageBoxA(NULL, text, "NCAA Football 14", MB_OK | MB_ICONERROR | MB_SETFOREGROUND);
+    _exit(3);
+}
+
 /* NCAA_HANG_MEM=1: the game's memory beside a freeze report, for our own tests only: it holds game data. */
 static void write_guest_memory(const char* base)
 {
@@ -467,4 +483,5 @@ extern "C" void ncaa_report_start(void)
 extern "C" { volatile long g_ncaa_test_freeze = 0; }
 extern "C" void ncaa_report_start(void) {}
 extern "C" bool ncaa_report_closing(void) { return false; }
+extern "C" void ncaa_report_no_memory(unsigned, unsigned) { abort(); }
 #endif

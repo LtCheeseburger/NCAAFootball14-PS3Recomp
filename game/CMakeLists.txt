@@ -200,6 +200,7 @@ add_executable(${PROJECT_NAME}
     perf_log.cpp        # performance log for other hardware (run/perf, docs/perf-test.md)
     mods.cpp            # the mod loader (docs/mods.md)
     menus.cpp           # our entries in the game's menus (docs/menus.md)
+    memory.cpp          # a request for memory that fails waits
     options.cpp         # the PC options in run\\, for those menus
     shader_programs.cpp # the disc's shader programs, for pipelines built ahead of time (tools/pipelines.txt)
     reflections.cpp     # no reflection rebuilds that would draw the same picture again
