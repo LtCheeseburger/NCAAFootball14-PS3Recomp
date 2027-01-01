@@ -41,13 +41,13 @@ def number(name):
     return h
 
 
-def archive(files, shift=0):
-    """An archive with these files: number -> bytes, all packed."""
+def archive(files, shift=0, packed=True):
+    """An archive with these files: number -> bytes."""
     at, data, d = 64 + 17 * len(files) + 4, b'', b'type'
     at += -at % (1 << shift)
     for n, c in files.items():
-        z = zlib.compress(c); z += bytes(-len(z) % (1 << shift))
-        d += struct.pack('<BBQ', 17, 0, n) + ((at + len(data)) >> shift).to_bytes(3, 'little') + len(z).to_bytes(2, 'little') + (len(c) & 0xFFFF).to_bytes(2, 'little'); data += z
+        z = zlib.compress(c) if packed else c; z += bytes(-len(z) % (1 << shift))
+        d += struct.pack('<BBQ', 16 + packed, 0, n) + ((at + len(data)) >> shift).to_bytes(3, 'little') + len(z).to_bytes(2, 'little') + (len(c) & 0xFFFF).to_bytes(2, 'little'); data += z
     h = b'BGFA1.05' + struct.pack('<IIQQ', 0, len(files), 64, len(d)) + bytes([0, 1, 8, 3, 2, 2, shift, 0]) + struct.pack('<II', 1, 0) + bytes(16)
     return (h + d).ljust(at, b'\0') + data
 
@@ -141,10 +141,23 @@ def main():
             assert len([n for n in os.listdir(os.path.join(mods, '.cache'))]) == 1; return got[1], open(at, 'rb').read() if os.path.exists(at) else None
         one, two = cached('on mid\n'), cached('on low\n'); assert one[1] == own and two[1] is None and one[0] != two[0], (one, two)
         assert cached('on high\non mid\n')[1] == own and cached('on mid\n') == one
-        # A single file that belongs in that cache: the game builds a new one, from what the two mods have.
-        assert cached('on mid\non low\n')[1] is None
+        # A single file that belongs in that cache goes in there. The rest of it stays as the other mod brought it.
+        write('mods/mid/update/USRDIR/hdcache/__dataversion', b'mid'); write('disc/PS3_GAME/USRDIR/data/ps3/__dataversion', b'disc')
+        at, new = cached('on mid\non low\n'); new = files_in(new); assert new[D] == b'low d' and zlib.decompress(new[N]) == game[N] and len(new) == 2, new
+        assert open(os.path.join(t, *at.strip('/').split('/')[:-1], '__dataversion'), 'rb').read() == b'disc'
+        # The other way round the cache is the mod's own one: D is not the game's there.
+        assert cached('on low\non mid\n')[1] == own
+        # Without a mod's cache it is the package in the game's archive, and the game sees the same changes in both places.
+        common = 0x5E565F6AAF17EB99; package = archive({D: b'deep', N: b'other'}, 4, packed=False); i = disc + '/PS3_GAME/USRDIR/qkl_interface.ast'
+        write('disc/PS3_GAME/USRDIR/qkl_interface.ast', archive({common: package, N: b'n'}, 4, packed=False))
+        new = files_in(cached('on low\n')[1]); assert new[D] == b'low d' and new[N].rstrip(b'\0') == b'other' and len(new) == 2, new
+        run('on high\n')                                                     # throws that cache away: the next start is a first one again
+        for start in ('first', 'second'):
+            got, err = run('on low\n', 'read:' + i); got = files_in(bytes.fromhex(got[1])); assert files_in(got[common]) == new and got[N].rstrip(b'\0') == b'n', (start, got)
+            assert ("the game's cache: 1 files" in err) == (start == 'first'), (start, err)
+        two = cached('on low\n')
         write('mods/high/assets/deep.ast', b'high d'); got, _ = run('on mid\non high\n', *ask); got = files_in(bytes.fromhex(got[1]))
-        assert got[D] == b'high d' and zlib.decompress(got[N]) == game[N] and got[B] == b'mid b', got
+        assert got[D] == b'high d' and got[N] == game[N] and got[B] == b'mid b', got
         write('mods/low/assets/JERSEY_A.ast', b'another'); assert cached('on low\n')[0] != two[0]
         got, _ = run('off low\n', c); assert got[1].startswith('/hdd/'), got
     print('mods: ok')

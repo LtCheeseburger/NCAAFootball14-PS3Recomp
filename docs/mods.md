@@ -86,17 +86,19 @@ a name on the PS3 into a path on the PC (`sys_fs.c`, `cellFs.c`, `ppu_fs.cpp`); 
 - What the game writes to a file that a mod brings is written in the mod's folder.
 - A single file: when the game reads an archive's list of contents, the loader gives it a list in which that entry points behind the end of the
   archive, and serves the mod's file there. The archive on the disk stays as it is. The log says `qkl_boot.ast: 3 files come from mods`.
-- **The game's cache.** The game copies 64 common files, the main menu among them, into `USRDIR\hdcache\hdcache.ast` and then reads them from
-  there. Copies would outlive their mod, so each list of mods has a cache of its own in `mods\.cache`; the game builds it at the first start with
-  that list. Revamped brings a finished cache. It is used as it is, unless another mod replaces a file that belongs in it. Then the game builds a
-  new one; five files that only Revamped's cache has are taken from there. The cache itself cannot be changed piece by piece: the game checks it as a whole.
+- **The game's cache.** The game copies 64 common files, the main menu's scripts among them, into `USRDIR\hdcache\hdcache.ast` and then reads them
+  only from there. The cache is a copy of one package in `qkl_interface.ast` (number `5E565F6AAF17EB99`). Copies would outlive their mod, so each list
+  of mods has a cache of its own in `mods\.cache`. Revamped brings a finished one, which is used as it is. When a mod replaces a file that belongs in
+  the cache, the loader puts that file into a copy of it at the first start with that list, and gives the game the same package in `qkl_interface.ast` at
+  every start. Both are needed: with a changed cache alone, the game made it again from the archive and the mod's file was gone.
 - The update archive of a mod is unpacked when the game first opens it, because the key for it comes from the game. At that first start the loader does
   not know yet what the archive changes, so a single file of an earlier mod may still win over it. The log says so, and the next start is right.
 - The list of shaders to prepare is read from the mod's `qkl_boot.ast` too (`game/shader_programs.cpp`).
 - Crash reports and performance logs name the mods that are on.
 - Off: no mod switched on, or `NCAA_MODS=0`. Then the loader is not in the way at all.
 
-Seen in the running game on January 1, 2027: a menu package with moved tiles, on the original game and with Revamped. Tested on made-up files only: a
+Seen in the running game on January 1, 2027: a menu package with moved tiles, on the original game and with Revamped. A script added to the
+main menu, which the game reads from its cache, with Revamped, on the first start and on later ones. Tested on made-up files only: a
 uniform in a DLC folder, and a mod below Revamped.
 
 Only `ppu_fs.cpp`'s folder listing knows about mods. The game lists folders in no other way.

@@ -11,8 +11,9 @@
  * mod's file. Uniforms that were added later lie on their own in the folders of USRDIR\\DLC. Their file names give the same
  * numbers, and a mod's file is opened in place of such a file.
  *
- * The game keeps copies of some files in update\USRDIR\hdcache. Those would outlive the mod that they came from, so each
- * list of mods has a cache of its own, in mods\.cache. It starts from the mod's own one if that brings one.
+ * The game keeps copies of 64 common files, the main menu's scripts among them, in update\USRDIR\hdcache, and reads them
+ * from there only. Those would outlive the mod that they came from, so each list of mods has a cache of its own, in
+ * mods\.cache. It starts from the mod's own one if that brings one, and gets the mods' single files that belong in it.
  *
  * The folders are read once, before the game starts. A file added while the game runs counts from the next start on. */
 #define NOMINMAX
@@ -43,6 +44,8 @@ std::unordered_map<std::string, std::map<std::string, std::string>> folders;   /
 std::string names = "none";
 std::unordered_map<uint64_t, Single> singles;                    /* what the game gets for a number */
 const char CACHE[] = "update/usrdir/hdcache", DLC[] = "update/usrdir/dlc/";
+const char INTERFACE[] = "disc/ps3_game/usrdir/qkl_interface.ast", VERSION[] = "disc/ps3_game/usrdir/data/ps3/__dataversion";
+const uint64_t COMMON = 0x5E565F6AAF17EB99ull;                   /* the package in INTERFACE that the game's cache is a copy of */
 std::string game_root[2], cache;
 
 std::string key(const char* path)
@@ -155,9 +158,10 @@ HANDLE open_file(const std::string& path)
     return CreateFileA(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
 }
 
-/* An archive's list of contents (the BGFA format, as in tools/scorebug_fix.py). Every number has a width of its own. */
+/* An archive's list of contents (the BGFA format, as in tools/scorebug_fix.py). Every number has a width of its own.
+ * An archive can lie inside another one: places count from its own start, `base`. */
 struct Archive {
-    uint64_t size = 0, at = 0, width = 0;
+    uint64_t base = 0, size = 0, at = 0, width = 0;
     uint32_t count = 0;
     int flag = 0, off = 0, stored = 0, diff = 0, shift = 0;
     std::vector<uint8_t> list;                                   /* the entries, without the types in front of them */
@@ -167,16 +171,24 @@ struct Archive {
     int off_at() const { return 9 + flag; }
     uint64_t offset_of(uint32_t i) { return get(i, off_at(), off) << shift; }
     uint64_t stored_of(uint32_t i) { return get(i, off_at() + off, stored); }
-    bool read(HANDLE h)
+    /* Point an entry to a file that is not packed. */
+    void put(uint32_t i, uint64_t place, uint64_t bytes)
+    {
+        uint8_t* e = entry(i) + off_at();
+        const uint64_t o = place >> shift, zero = 0;
+        entry(i)[0] &= ~1;
+        memcpy(e, &o, off); memcpy(e + off, &bytes, stored); memcpy(e + off + stored, &zero, diff);
+    }
+    bool read(HANDLE h, uint64_t from = 0, uint64_t length = 0)
     {
         uint8_t b[64]; LARGE_INTEGER z; uint64_t dir, bytes; uint32_t tags, name;
-        if (h == INVALID_HANDLE_VALUE || !GetFileSizeEx(h, &z) || read_at(h, 0, b, 64) != 64 || memcmp(b, "BGFA", 4)) return false;
+        if (h == INVALID_HANDLE_VALUE || !GetFileSizeEx(h, &z) || read_at(h, from, b, 64) != 64 || memcmp(b, "BGFA", 4)) return false;
         memcpy(&count, b + 12, 4); memcpy(&dir, b + 16, 8); memcpy(&bytes, b + 24, 8); memcpy(&tags, b + 40, 4); memcpy(&name, b + 44, 4);
         flag = b[33]; off = b[35]; stored = b[36]; diff = b[37]; shift = b[38];
-        width = 1ull + b[33] + b[34] + b[35] + b[36] + b[37] + b[39] + name; size = (uint64_t)z.QuadPart; at = dir + 4ull * tags;
+        width = 1ull + b[33] + b[34] + b[35] + b[36] + b[37] + b[39] + name; base = from; size = length ? length : (uint64_t)z.QuadPart; at = dir + 4ull * tags;
         if (b[34] != 8 || off > 8 || stored > 8 || diff > 8 || shift > 32 || bytes > 1u << 28 || 4ull * tags + count * width > bytes || dir + bytes > size) return false;
         list.resize((size_t)(count * width));
-        return read_at(h, at, list.data(), list.size()) == list.size();
+        return read_at(h, base + at, list.data(), list.size()) == list.size();
     }
 };
 
@@ -190,14 +202,25 @@ struct View {
 std::mutex views_lock;
 std::unordered_map<std::string, View*> views;
 
-/* The files of the game's archives that a mod's archive has in another version. Only those of `ask` are compared. */
-void changed_by(const std::string& theirs, const std::string& ours, const std::unordered_set<uint64_t>& ask, std::unordered_set<uint64_t>& out)
+/* The package COMMON in an archive. size 0: there is none. */
+Single common_in(const std::string& path)
 {
-    HANDLE a = open_file(theirs), b = open_file(ours);
+    Single out = { path, 0, 0 };
+    HANDLE h = open_file(path);
+    Archive a;
+    if (a.read(h)) for (uint32_t i = 0; i < a.count; i++) if (a.number(i) == COMMON && !(a.entry(i)[0] & 1)) { out.size = a.stored_of(i); out.from = a.offset_of(i); }
+    if (h != INVALID_HANDLE_VALUE) CloseHandle(h);
+    return out;
+}
+
+/* The files of the game's archives that a mod's archive has in another version. Only those of `ask` are compared. */
+void changed_by(const Single& theirs, const Single& ours, const std::unordered_set<uint64_t>& ask, std::unordered_set<uint64_t>& out)
+{
+    HANDLE a = open_file(theirs.path), b = open_file(ours.path);
     Archive x, y;
-    if (x.read(a)) {
+    if (x.read(a, theirs.from, theirs.size)) {
         std::unordered_map<uint64_t, uint32_t> at;
-        if (y.read(b)) for (uint32_t i = 0; i < y.count; i++) at.emplace(y.number(i), i);
+        if (y.read(b, ours.from, ours.size)) for (uint32_t i = 0; i < y.count; i++) at.emplace(y.number(i), i);
         for (uint32_t i = 0; i < x.count; i++) {
             const uint64_t n = x.number(i);
             if (!ask.count(n) || out.count(n)) continue;
@@ -206,7 +229,7 @@ void changed_by(const std::string& theirs, const std::string& ours, const std::u
             std::vector<uint8_t> p(1 << 20), q(1 << 20);
             for (uint64_t k = 0, size = same ? x.stored_of(i) : 0; same && k < size; k += p.size()) {
                 const size_t part = (size_t)std::min<uint64_t>(p.size(), size - k);
-                same = read_at(a, x.offset_of(i) + k, p.data(), part) == part && read_at(b, y.offset_of(o->second) + k, q.data(), part) == part && !memcmp(p.data(), q.data(), part);
+                same = read_at(a, x.base + x.offset_of(i) + k, p.data(), part) == part && read_at(b, y.base + y.offset_of(o->second) + k, q.data(), part) == part && !memcmp(p.data(), q.data(), part);
             }
             if (!same) out.insert(n);
         }
@@ -233,10 +256,11 @@ void choose_singles(void)
             if (ask.empty()) break;
             if (p.second.compare(0, m.root.size() + 1, m.root + "\\")) continue;
             if (const uint64_t n = dlc_number(p.first)) { if (ask.count(n)) taken.insert(n); continue; }
-            if (ends(p.first, ".ast") && !ends(p.first, "/hdcache.ast")) changed_by(p.second, game_file(p.first), ask, taken);
+            if (ends(p.first, "/hdcache.ast")) changed_by({ p.second, 0, 0 }, common_in(game_file(INTERFACE)), ask, taken);
+            else if (ends(p.first, ".ast")) changed_by({ p.second, 0, 0 }, { game_file(p.first), 0, 0 }, ask, taken);
             if (!ends(p.first, ".ast.edat")) continue;
             /* The update archive. The toolkit unpacks it when the game first opens it, with the key that the game has. */
-            if (GetFileAttributesA((p.second + ".dec").c_str()) != INVALID_FILE_ATTRIBUTES) changed_by(p.second + ".dec", game_file(p.first) + ".dec", ask, taken);
+            if (GetFileAttributesA((p.second + ".dec").c_str()) != INVALID_FILE_ATTRIBUTES) changed_by({ p.second + ".dec", 0, 0 }, { game_file(p.first) + ".dec", 0, 0 }, ask, taken);
             else fprintf(stderr, "[mods] %s: its update archive is not unpacked yet, so what it replaces counts from the next start on\n", m.id.c_str());
         }
     }
@@ -255,7 +279,7 @@ void* file(const char* host)
     }
     const size_t dlc = k.find("/usrdir/dlc/");                   /* a single file, not an archive of the game */
     if (dlc != std::string::npos && k.find('/', dlc + 12) != std::string::npos) return NULL;
-    if (ends(k, "/hdcache.ast")) return NULL;                     /* the game checks it as a whole, and built it from the others */
+    if (ends(k, "/hdcache.ast")) return NULL;                     /* it has the mods' files in it: fill_cache() */
     std::lock_guard<std::mutex> hold(views_lock);
     const auto known = views.find(k);
     if (known != views.end()) return known->second;
@@ -279,10 +303,7 @@ void* file(const char* host)
                 v->pieces.push_back({ at = end, s->second.size, s->second.from, f });
                 end = (end + s->second.size + step - 1) / step * step;
             }
-            uint8_t* e = a.entry(i);
-            const uint64_t o = at >> a.shift, zero = 0;
-            e[0] &= ~1;                                          /* not packed */
-            memcpy(e + a.off_at(), &o, a.off); memcpy(e + a.off_at() + a.off, &s->second.size, a.stored); memcpy(e + a.off_at() + a.off + a.stored, &zero, a.diff);
+            a.put(i, at, s->second.size);
         }
         if (full) fprintf(stderr, "[mods] %s has no room for %d more files\n", host, full);
         if (v->pieces.empty()) { delete v; v = NULL; }
@@ -322,6 +343,44 @@ void delete_folder(const std::string& path)
     RemoveDirectoryA(path.c_str());
 }
 
+/* The cache of this list of mods. Without files of a mod for it: the mod's own one, or none, and then the game makes it.
+ * Otherwise a copy with those files behind its end. The game's archive has to give the same package (choose_cache): with
+ * a changed cache alone, the game made it again from the archive. */
+void fill_cache(const std::string& bring, const std::string& made, const std::string& use)
+{
+    auto active = [](const char* k) { const auto p = places.find(k); return p != places.end() ? p->second : game_file(k); };
+    const Single from = bring.empty() ? common_in(active(INTERFACE)) : Single{ bring + "\\hdcache.ast", 0, 0 };
+    HANDLE h = open_file(from.path);
+    Archive a;
+    std::vector<uint8_t> all;
+    size_t put = 0;
+    if ((from.size || !bring.empty()) && a.read(h, from.from, from.size) && a.size < 1u << 30) for (uint32_t i = 0; i < a.count; i++) {
+        const auto s = singles.find(a.number(i));
+        if (s == singles.end() || (a.off < 8 && (a.size + (put + 1) * 65536 + s->second.size) >> a.shift >> 8 * a.off) || (a.stored < 8 && s->second.size >> 8 * a.stored)) continue;
+        if (all.empty()) { all.resize((size_t)a.size); if (read_at(h, a.base, all.data(), all.size()) != all.size()) { put = 0; break; } }
+        const size_t step = std::max<size_t>(16, (size_t)1 << a.shift), at = (all.size() + step - 1) / step * step;
+        all.resize(at + (size_t)s->second.size);
+        HANDLE f = open_file(s->second.path);
+        const bool good = f != INVALID_HANDLE_VALUE && read_at(f, s->second.from, all.data() + at, (size_t)s->second.size) == s->second.size;
+        if (f != INVALID_HANDLE_VALUE) CloseHandle(f);
+        if (good) { a.put(i, at, s->second.size); put++; }
+    }
+    if (h != INVALID_HANDLE_VALUE) CloseHandle(h);
+    if (!put) {
+        if (!bring.empty()) for (const char* n : { "__dataversion", "hdcache.ast" }) CopyFileA((bring + "\\" + n).c_str(), (cache + "\\" + n).c_str(), TRUE);
+        return;
+    }
+    memcpy(all.data() + a.at, a.list.data(), a.list.size());
+    const std::string part = made + ".part";                     /* a start that is cut off here leaves no half file under the name */
+    FILE* f = fopen(part.c_str(), "wb");
+    bool good = f && fwrite(all.data(), 1, all.size(), f) == all.size();
+    if (f) good = !fclose(f) && good;
+    if (!good || !MoveFileExA(part.c_str(), made.c_str(), MOVEFILE_REPLACE_EXISTING)) { fprintf(stderr, "[mods] cannot write %s\n", made.c_str()); DeleteFileA(part.c_str()); return; }
+    CopyFileA(made.c_str(), use.c_str(), FALSE);
+    CopyFileA(active(VERSION).c_str(), (cache + "\\__dataversion").c_str(), FALSE);
+    fprintf(stderr, "[mods] the game's cache: %zu files come from mods\n", put);
+}
+
 /* One folder in mods\.cache for these mods in this order with these files. The others there are old ones of ours. */
 void choose_cache(const std::string& top)
 {
@@ -346,17 +405,6 @@ void choose_cache(const std::string& top)
         for (const auto& a : m.assets) { mix(&a.first, 8); mix_file(a.second.path); }
         if (own) bring = m.root + "\\update\\USRDIR\\hdcache"; else if (archives) bring.clear();
     }
-    /* The game checks its cache as a whole, so nothing in there can be exchanged. If a mod's single file belongs in it, the
-     * game builds a new one, and the files in the mod's cache (some are in none of its archives) become single files too. */
-    if (!bring.empty() && !singles.empty()) {
-        HANDLE b = open_file(bring + "\\hdcache.ast");
-        Archive a;
-        bool in_it = false;
-        if (a.read(b)) for (uint32_t i = 0; i < a.count; i++) in_it |= singles.count(a.number(i)) != 0;
-        for (uint32_t i = 0; in_it && i < a.count; i++) if (!(a.entry(i)[0] & 1)) singles.emplace(a.number(i), Single{ bring + "\\hdcache.ast", a.stored_of(i), a.offset_of(i) });
-        if (b != INVALID_HANDLE_VALUE) CloseHandle(b);
-        if (in_it) bring.clear();
-    }
     for (const auto& one : std::map<uint64_t, Single>(singles.begin(), singles.end())) { mix(&one.first, 8); mix(one.second.path.c_str(), one.second.path.size()); }
     char name[20]; snprintf(name, sizeof name, "%016llx", (unsigned long long)h);
     const std::string all = top + "\\.cache";
@@ -368,8 +416,12 @@ void choose_cache(const std::string& top)
         FindClose(l);
     }
     cache = all + "\\" + name;
-    if (!CreateDirectoryA(cache.c_str(), NULL)) { if (GetLastError() != ERROR_ALREADY_EXISTS) cache.clear(); return; }
-    if (!bring.empty()) for (const char* n : { "__dataversion", "hdcache.ast" }) CopyFileA((bring + "\\" + n).c_str(), (cache + "\\" + n).c_str(), TRUE);
+    if (!CreateDirectoryA(cache.c_str(), NULL) && GetLastError() != ERROR_ALREADY_EXISTS) { cache.clear(); return; }
+    const std::string made = cache + "\\common.ast", use = cache + "\\hdcache.ast";
+    if (GetFileAttributesA(use.c_str()) == INVALID_FILE_ATTRIBUTES) fill_cache(bring, made, use);
+    /* At every start: the game compares its cache with the archive, and makes it again if the two differ. */
+    WIN32_FILE_ATTRIBUTE_DATA d;
+    if (GetFileAttributesExA(made.c_str(), GetFileExInfoStandard, &d)) singles[COMMON] = Single{ made, d.nFileSizeLow, 0 };
 }
 
 void over(char* host, size_t cap)
