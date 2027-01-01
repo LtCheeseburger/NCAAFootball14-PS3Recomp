@@ -631,6 +631,7 @@ int main(int argc, char** argv)
     ncaa_report_start();      /* crash, freeze and lost graphics device reports */
     { const char *disc = getenv("PS3_VFS_ROOT"), *hdd = getenv("PS3_HDD0_ROOT");       /* before the first game file is opened */
       char update[1024] = ""; if (hdd && *hdd) snprintf(update, sizeof update, "%s/game/BLUS31159", hdd);
+      ncaa_menus_start();     /* our entries in the game's menus, which the mod loader puts in place */
       ncaa_mods_start(disc, update); }
     ncaa_slow_frames_start();
     ncaa_perf_start();        /* the performance log (NCAA_PERF_LOG=0: off) */
@@ -660,6 +661,7 @@ int main(int argc, char** argv)
     if (!ncaa_game_load()) return 1;   /* the lifted code is in game.dll: game/game_host.cpp */
 #endif
     ppu_recomp_register();   /* lifted function table -> address map */
+    ncaa_menus_link();       /* the call through which the menus reach this program (menus.cpp) */
     ps3_load_prx_modules();  /* this game's lifted system PRX, if it has any */
     ppu_hle_init();          /* firmware import NID -> HLE handlers */
     ppu_sysprx_register();   /* boot-critical CRT */

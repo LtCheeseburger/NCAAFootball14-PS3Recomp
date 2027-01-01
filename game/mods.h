@@ -1,6 +1,17 @@
-/* The mod loader (mods.cpp). */
+/* The mod loader (mods.cpp), and our entries in the game's menus (menus.cpp). */
 #pragma once
+#include <stddef.h>
+#include <stdint.h>
 #include <string>
+#include <vector>
 void        ncaa_mods_start(const char* disc, const char* update);   /* before anything opens a game file */
 const char* ncaa_mods_names(void);                                   /* "cfbr, grass" or "none", for reports */
 std::string ncaa_mod_file(const std::string& path);                  /* the mod's file for one of the game's, or the same path */
+
+struct ncaa_menu_part {
+    bool (*add)(std::vector<uint8_t>& consts, std::vector<uint8_t>& movie);                  /* put our script into a menu file */
+    bool (*unpack)(const uint8_t* from, size_t size, std::vector<uint8_t>& to, size_t most);  /* zlib */
+};
+extern const ncaa_menu_part* ncaa_menus;                             /* null: the menus as they are. Set before ncaa_mods_start */
+void ncaa_menus_start(void);
+void ncaa_menus_link(void);                                          /* when the game's program and its list of functions are there */

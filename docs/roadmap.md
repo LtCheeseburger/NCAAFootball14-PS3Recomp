@@ -905,9 +905,12 @@ It shows what a list, a toggle and a slider look like in memory, before we build
 
 #### MENU-2: Menu functions of our own
 
-Size M; step 6; needs [MENU-1](#menu-1), [CODE-4](#code-4); not started; before: PC6.
+Size M; step 6; needs [MENU-1](#menu-1), [CODE-4](#code-4); started; before: PC6.
 
 A menu script asks for a function by name. If we answer for a new name, menus can reach our code. Mods get the same ability.
+
+**Today:** Our menu script reaches the program through a call that the game no longer needs, and it can quit the game ([menus.md](menus.md)).
+Settings, and the same for mods, are open.
 
 - Answer calls to our own class: quit, read a setting, change a setting, apply
 - Pass everything else through unchanged
@@ -918,14 +921,13 @@ A menu script asks for a function by name. If we answer for a new name, menus ca
 
 #### MENU-3: Exit Game
 
-Size M; step 6; needs [MENU-2](#menu-2), [MENU-5](#menu-5); not started; before: PC7.
+Size M; step 6; needs [MENU-2](#menu-2), [MENU-5](#menu-5); started; before: PC7.
 
 The clearest sign that this is a PC game.
 
-**Today:** Closing the window already ends the game properly.
+**Today:** The main menu has an Exit Game tile that asks and then closes the game properly, seen with CFBR V21 ([menus.md](menus.md)).
+Not tried on the original game.
 
-- First: Circle on the main menu asks, and Yes quits
-- Then a real tile, in place of Ultimate Team, which cannot work without EA's servers
 - Quit to Desktop in the pause menu, with a warning
 
 **Done when:** Exit works from the main menu and from pause, on both discs, and never during a save.
@@ -954,7 +956,9 @@ Size L; step 6; needs [ASSET-3](#asset-3); not started; before: PC10.
 
 Needed for every new button or screen, ours and everyone else's.
 
-**Today:** OpenCFX Editor changes texts, colours and positions, and can swap Play and Stop. It cannot add anything to a script.
+**Today:** OpenCFX Editor changes texts, colours and positions, and can swap Play and Stop. `tools/menu_script.py` and `game/menus.cpp` add
+a script of ours to a menu file on the player's own PC, and the game takes a file that grew ([menus.md](menus.md)). It is for our own
+script so far, and cannot add layout.
 
 - Add script and layout to a menu in the player's own copy
 - Apply the change to whatever version is installed, original or Revamped
