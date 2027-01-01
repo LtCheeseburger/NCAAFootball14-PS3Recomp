@@ -1018,6 +1018,49 @@ static void gx_out_resize(void)
     bt_chain(0);
 }
 
+/* Options that change while the title runs. A change waits here, in one word each, for the graphics thread, which takes it
+ * between two frames (gx_options_take). `out`: only the output pass uses it, and that is there or not from the start on. The
+ * programs they need are compiled at their first use (gx_pso). Everything else is built into textures, pipelines or the
+ * swap chain, and needs a new start. */
+static const struct { const char* name; unsigned at; int out; } s_gx_live[] = {
+    { "RSX_BRIGHTNESS", offsetof(rsx_enhance, brightness), 1 }, { "RSX_CONTRAST", offsetof(rsx_enhance, contrast), 1 },
+    { "RSX_SATURATION", offsetof(rsx_enhance, saturation), 1 }, { "RSX_UPSCALE", offsetof(rsx_enhance, fsr), 1 },
+    { "RSX_HDR_WHITE", offsetof(rsx_enhance, hdr_white), 1 }, { "RSX_AA", offsetof(rsx_enhance, aa), 0 },
+    { "RSX_SHARPEN", offsetof(rsx_enhance, sharpen), 0 }, { "RSX_BLOOM", offsetof(rsx_enhance, bloom), 0 },
+    { "RSX_GLARE", offsetof(rsx_enhance, glare), 0 }, { "RSX_DOF", offsetof(rsx_enhance, dof), 0 },
+    { "RSX_AO", offsetof(rsx_enhance, ao), 0 } };
+#define GX_LIVE (int)(sizeof s_gx_live / sizeof s_gx_live[0])
+static volatile LONG s_gx_new[sizeof s_gx_live / sizeof s_gx_live[0]], s_gx_news;       /* the values; a bit for each that waits */
+static __declspec(thread) const char *s_gx_name, *s_gx_value;
+static const char* gx_one_setting(const char* name) { return strcmp(name, s_gx_name) ? NULL : s_gx_value; }
+
+int rsx_d3d12_backend_option(const char* name, const char* value)
+{
+    rsx_enhance s; char bad[64]; LONG word;
+    s_gx_name = name; s_gx_value = value;
+    rsx_enhance_parse(&s, gx_one_setting, bad, sizeof bad);
+    if (bad[0] || !s_d3d.hwnd) return 0;
+    if (!strcmp(name, "RSX_FULLSCREEN")) return PostMessageA(s_d3d.hwnd, WM_GX_FULLSCREEN, (WPARAM)s.fullscreen, 0) != 0;
+    for (int i = 0; i < GX_LIVE; i++) {
+        if (strcmp(name, s_gx_live[i].name)) continue;
+        if (s_gx.state < 0 || (s_gx_live[i].out && !s_out.on)) return 0;
+        memcpy(&word, (const char*)&s + s_gx_live[i].at, sizeof word);
+        InterlockedExchange(&s_gx_new[i], word); InterlockedOr(&s_gx_news, 1L << i);
+        return 1;
+    }
+    return 0;
+}
+
+static void gx_options_take(void)
+{
+    if (!s_gx_news) return;
+    const LONG news = InterlockedExchange(&s_gx_news, 0);
+    for (int i = 0; i < GX_LIVE; i++) if (news >> i & 1) {
+        const LONG word = s_gx_new[i];
+        memcpy((char*)&s_gfx + s_gx_live[i].at, &word, sizeof word);
+    }
+}
+
 /* The display target must be readable by a pixel shader. The buffer is left ready to be shown. With `save`, returns a
  * texture ready to be copied from that holds the picture in 8 bits: the buffer, or in HDR one of ours. */
 static ID3D12Resource* gx_out_draw(u32 fi, int save)

@@ -1054,9 +1054,11 @@ static void window_fullscreen(HWND hwnd, int on)
     }
 }
 
+#define WM_GX_FULLSCREEN (WM_APP + 1)       /* rsx_d3d12_backend_option, from another thread: wp = 1 or 0 */
 static LRESULT CALLBACK d3d12_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 {
     switch (msg) {
+    case WM_GX_FULLSCREEN: window_fullscreen(hwnd, wp != 0); return 0;
     case WM_SYSKEYDOWN:      /* Alt+Enter: between a window and the whole display */
         if (wp == VK_RETURN && (lp & (1 << 29)) && !(lp & (1 << 30))) { window_fullscreen(hwnd, -1); return 0; }
         break;
@@ -2097,6 +2099,7 @@ static void grave_collect(u64 done)      /* done: the last batch the GPU has fin
 /* The picture was handed to the recorder: what follows from showing it is still to be done. */
 static int s_unsettled;
 static void gx_out_resize(void);
+static void gx_options_take(void);
 /* The extra pictures (rsx_d3d12_between.h) of the batch before the last may still read the half that is written next. On a busy card that
  * is several ms, and right after a picture the title mostly has nothing to draw yet. So the wait is made by whatever needs the half first. */
 static int s_half_owed; static double s_half_waited;
@@ -2133,7 +2136,7 @@ static void frame_settle(void)
     if (!s_unsettled) return;
     s_unsettled = 0; rec_sync();
     if (FAILED(s_rec.shown)) device_lost_check("Present");
-    gx_out_resize();
+    gx_out_resize(); gx_options_take();
     next_buffer();
 }
 static void move_to_next_frame(void)
@@ -9194,7 +9197,7 @@ skip_dump_consider: ;
                                               s_d3d.tearing ? DXGI_PRESENT_ALLOW_TEARING : 0);
         did_present = SUCCEEDED(hr);
         if (!did_present) device_lost_check("Present");
-        if (!s_unsettled) gx_out_resize();
+        if (!s_unsettled) { gx_out_resize(); gx_options_take(); }
     }
     { static unsigned long long rf = 0, pr = 0; rf++; pr += did_present;
       if (rf % 200 == 0) fprintf(stderr, "[PRESENTS] render_frames=%llu presented=%llu last_draws=%u%c",

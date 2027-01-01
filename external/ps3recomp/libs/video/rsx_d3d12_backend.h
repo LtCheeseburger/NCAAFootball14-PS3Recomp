@@ -46,6 +46,10 @@ void rsx_d3d12_backend_shutdown(void);
 /* Process Win32 messages. Returns 0 normally, -1 if window closed. */
 int rsx_d3d12_backend_pump_messages(void);
 
+/* A picture option, as its variable and a value for it, while the title runs: for a host with a settings screen. Any
+ * thread. Returns 1 when it shows from the next frame on, 0 when it needs a new start (and then nothing changes). */
+int rsx_d3d12_backend_option(const char* name, const char* value);
+
 /* Force a present (useful for debugging). */
 void rsx_d3d12_backend_present(void);
 

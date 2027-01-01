@@ -1006,6 +1006,9 @@ Found on December 31, 2026, by `tests/test_vm_watch.c` under load: 1 missed writ
 forces the order with two threads: the old code fails every time, the new one passes. With the released version the fault is there
 (releases of December 30 and 31; the one of January 1 has the fix). No fault in a picture was ever traced to it.
 
+Open: on January 1, 2027, with this fix in, one run beside other tests missed 1 write in 456,563 again, and the next run passed. Reading the order of the steps
+once more showed no further gap. Not looked into: whether a store that another processor made just before the pages were closed can become visible after the copy.
+
 Upstream candidate: yes, with patch 0110.
 
 ## A title's own files over the game's
@@ -1041,3 +1044,15 @@ Upstream candidate: yes, both.
 whether the title ends itself on request or has to be ended. We use 75 for "start the game again" ([menus.md](menus.md)). Unset, nothing changes.
 
 Upstream candidate: yes.
+
+## Picture options that change while the title runs
+
+`libs/video/rsx_d3d12_backend.h`, `rsx_d3d12_backend.c`, `rsx_d3d12_enhance.h`. The picture options were read once, at the start. `rsx_d3d12_backend_option(name, value)`
+takes one from any thread and says whether it shows from the next frame on. Those that are a number for a pass of ours (brightness, sharpening, edge smoothing and the
+like) wait in one word each, and the graphics thread takes them between two frames; a pass's program is compiled at its first use, as before. Full screen goes to the
+window's own thread. The others are built into textures, pipelines or the swap chain: the answer is 0, and nothing changes. A host that never calls it runs as before.
+
+Seen in the running game: brightness, contrast and color while the slider moves, and full screen on and off. Edge smoothing and sharpening were taken, but not looked at in a
+match. Two recordings come out byte for byte as before.
+
+Upstream candidate: yes, for any port with a settings screen.
