@@ -85,6 +85,8 @@ Mods
   into a mod, here in one line:
     python\python.exe -I tools\make_mod.py "D:\path\to\the.pkg" --id cfbr
       --name "College Football Revamped" --version V21
+      --texts tools\cfbr_v21_texts.json
+  The last part brings the words that V21 changes, such as CFP for BCS.
   Did you use "Install mod" in the release of December 31? The mod in the
   folder "installed" keeps working as it is.
 
