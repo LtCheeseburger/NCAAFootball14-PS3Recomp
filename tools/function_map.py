@@ -17,7 +17,8 @@ import name_functions
 import code_facts
 BUILD = ROOT / 'build'
 DB = BUILD / 'functions.sqlite'
-ELF_SHA = '7e91ba62d99f61e5da2aa05c3cd8879ad85ceaf5d464e3c42cf082fc238ca2ec'
+# EA's own v1.02 program, and the copy this project began with: the same code, ten texts of College Football Revamped.
+ELF_SHA = ('741bef3cacbdcf63f8f13f3b5ee7f6fc7bd455748fef229b91cd8852e664b0e3', '7e91ba62d99f61e5da2aa05c3cd8879ad85ceaf5d464e3c42cf082fc238ca2ec')
 DEFINITION = re.compile(rb'^void (\w*func_([0-9A-Fa-f]{8}))\((ppu|spu)_context\* ctx\) \{', re.M)
 REFERENCE = re.compile(rb'func_([0-9A-Fa-f]{8})')
 CALL = re.compile(rb'ctx->lr = 0x([0-9A-Fa-f]{8}); (?:\{ int ncaa_vt_guard[^\r\n]*?\} )?[^;\r\n]*?(?:func_([0-9A-Fa-f]{8})|ps3_indirect_call(?:_to)?)\(ctx\b')
@@ -96,7 +97,7 @@ def descriptor_runs(db,elf,segments):
 
 def metadata(db):
     elf = (ROOT/'inputs/EBOOT.ELF').read_bytes()
-    if hashlib.sha256(elf).hexdigest() != ELF_SHA:
+    if hashlib.sha256(elf).hexdigest() not in ELF_SHA:
         raise ValueError('Unrecognized ELF. Keep address annotations version-specific.')
     folder = BUILD/'analysis/EBOOT'
     def load(key):
@@ -156,7 +157,7 @@ def leaf_contract(first,second):
 
 def refresh(db):
     elf = (ROOT/'inputs/EBOOT.ELF').read_bytes()
-    if hashlib.sha256(elf).hexdigest() != ELF_SHA:
+    if hashlib.sha256(elf).hexdigest() not in ELF_SHA:
         raise ValueError('Unrecognized ELF')
     db.execute("delete from label where confidence not in ('import','entry')")
     for row in json.loads((ROOT/'docs/function-names.json').read_text()):
@@ -469,7 +470,7 @@ def materialized_addresses(words, start):
 def index_references(db):
     import bisect
     elf = (ROOT/'inputs/EBOOT.ELF').read_bytes()
-    if hashlib.sha256(elf).hexdigest()!=ELF_SHA:
+    if hashlib.sha256(elf).hexdigest() not in ELF_SHA:
         raise ValueError('Address scan requires the pinned v1.02 ELF')
     entries = [a for a, in db.execute("select addr from fn where module='ppu' order by addr")]
     tables = {a for a, in db.execute('select distinct run_start from slot')}
@@ -580,7 +581,7 @@ def syscall_number(read_word,pc):
 def index_syscalls(db):
     import bisect
     elf=(ROOT/'inputs/EBOOT.ELF').read_bytes()
-    if hashlib.sha256(elf).hexdigest()!=ELF_SHA:
+    if hashlib.sha256(elf).hexdigest() not in ELF_SHA:
         raise ValueError('System call scan requires the pinned v1.02 ELF')
     directory=ROOT/'external/ps3recomp/runtime/syscalls'
     header='\n'.join((directory/file).read_text(encoding='utf8')

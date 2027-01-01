@@ -7,7 +7,7 @@
 
 [input]
 # Path to the decrypted PS3 ELF (EBOOT.BIN after SELF decryption)
-elf_path = "../inputs/EBOOT.ELF"   # official v1.02, sha256 7e91ba62...
+elf_path = "../inputs/EBOOT.ELF"   # official v1.02, sha256 741bef3c...
 
 # Optional: path to the game's PARAM.SFO for metadata
 # sfo_path = "path/to/PARAM.SFO"

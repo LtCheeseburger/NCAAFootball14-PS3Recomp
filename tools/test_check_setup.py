@@ -32,8 +32,10 @@ def run(tmp):
 with tempfile.TemporaryDirectory() as tmp:
     exe, disc_exe, up_exe = b'\x7fELF' + b'e' * 996, b'SCE\0' + b'd' * 600, b'SCE\0' + b'u' * 500
     digest = lambda b: (len(b), c.hashlib.sha256(b).hexdigest())
+    exe = exe[:600] + b'BCS Bowl\0\0\0\0' + exe[612:]
     c.ELF, c.DISC_EXE, c.UPDATE_EXE = digest(exe), digest(disc_exe), digest(up_exe)
-    c.ELF_SDK = (500, exe[500:504])
+    c.ELF_SDK, c.ELF_TEXTS = ((500, 4),), ((600, 12),)
+    c.ELF_CODE = digest(exe[:500] + bytes(4) + exe[504:600] + bytes(12) + exe[612:])[1]
     c.SNAPSHOT, c.MIRROR = os.path.join(tmp, 'run', 'setup.json'), os.path.join(tmp, 'mirror')
     elf, disc, game = os.path.join(tmp, 'EBOOT.ELF'), os.path.join(tmp, 'disc'), os.path.join(tmp, 'game')
     usr = os.path.join(disc, 'PS3_GAME', 'USRDIR')
@@ -66,6 +68,9 @@ with tempfile.TemporaryDirectory() as tmp:
         expect(lambda: put(elf, other), 'EBOOT.ELF', 'not the v1.02 program')
     good(); put(elf, exe[:500] + b'\0\x34\0\1' + exe[504:])                       # signed again, another SDK number
     assert run(tmp) == (0, '', ''), run(tmp)
+    good(); put(elf, exe[:600] + b'NY6 Bowl\0\0\0\0' + exe[612:])                    # a mod's texts
+    assert run(tmp) == (0, '', ''), run(tmp)
+    expect(lambda: put(elf, exe[:600] + b'NY6 Bowls of' + exe[612:]), 'EBOOT.ELF', 'not the v1.02 program')      # too long for its place
     good(); put(os.path.join(usr, 'EBOOT.BIN'), b'another'); code, errors, notes = run(tmp)   # not used by the game
     assert code == 0 and 'disc EBOOT.BIN is not the original' in notes, (errors, notes)
     good(); run(tmp)

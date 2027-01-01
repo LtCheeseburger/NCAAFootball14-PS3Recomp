@@ -15,12 +15,16 @@ MIRROR = os.path.join(ROOT, 'run', 'dev_hdd0', 'game', 'BLUS31159')
 OWN = os.path.join(ROOT, 'game', 'dev_hdd0', 'game', 'BLUS31159')
 TITLE = 'BLUS31159'
 # Official files (docs/inputs.md): name -> size, SHA-256
-ELF = (30077256, '7e91ba62d99f61e5da2aa05c3cd8879ad85ceaf5d464e3c42cf082fc238ca2ec')
-# Where the program names the SDK it was made with, and what the official file says. Tools that sign the update again
-# for modified consoles write another number here. Nothing reads it, so it is left out of the comparison.
-ELF_SDK = (0x1BB268C, bytes.fromhex('00330001'))
+ELF = (30077256, '741bef3cacbdcf63f8f13f3b5ee7f6fc7bd455748fef229b91cd8852e664b0e3')
+# The same program with these places empty. Two hold the number of the SDK it was made with: tools that sign the update
+# again for modified consoles write another one, and nothing reads it. The others are the ten texts that College Football
+# Revamped changes ("BCS" to "CFP" and the like). The code is the same everywhere, and so is the game.dll made from it.
+ELF_CODE = '1388be0a94d86d0afb302d9dd7ef5e2fdec48810af5a0e673d95184c5186cd07'
+ELF_SDK = ((0x1BB268C, 4), (0x1BB26B4, 4))
+ELF_TEXTS = ((0x16E9DE4, 8), (0x16F4B7C, 16), (0x16F6724, 8), (0x1700A84, 24), (0x1700A9C, 24), (0x1700AB4, 24), (0x1714590, 24),
+             (0x17145D8, 8), (0x17145F0, 8), (0x1750F44, 16))
 DISC_EXE = (12985984, '27fb330ac0134ed94ae3a7eb4f0096fc398e8752ed6d23ee41b32aa3cefe117a')
-UPDATE_EXE = (12971120, '5b7c8350b12d45f78e3a419e3e2f7ed587406412a4a45d334e1faca39c441ddb')
+UPDATE_EXE = (30080000, 'c5843784ee057f9c0073b72a1f956b3431dcd2c3effc08e36ab4b693b3a7806d')
 ARCHIVES = ('qkl_boot.ast', 'qkl_fe2ig.ast', 'qkl_interface.ast', 'qkl_misc.ast', 'qkl_stream.ast')
 # The patch archive. The game opens DLC\qkl_patch.ast.edat of the update folder ("dlc:\qkl_patch" in the program);
 # with that one there it never opens the disc folder's qkl_patch.ast, which a disc copy need not have.
@@ -153,12 +157,15 @@ def check_exe():
         return bad(f'{elf}: this is still the encrypted EBOOT.BIN', fix)
     if data[:4] != b'\x7fELF':
         return bad(f'{elf}: this is not a PS3 program', fix)
-    at, sdk = ELF_SDK
-    same = data[:at] + sdk + data[at + len(sdk):]
-    if len(data) != ELF[0] or hashlib.sha256(same).hexdigest() != ELF[1]:
-        found = hashlib.sha256(data).hexdigest()[:12]
-        return bad(f'{elf}: not the v1.02 program ({len(data):,} bytes, SHA-256 {found}...)', original)
-    ok('EBOOT.ELF is the official v1.02 program' + ('' if same == data else ', signed again: that is fine'))
+    found = hashlib.sha256(data).hexdigest()
+    if (len(data), found) == ELF:
+        return ok('EBOOT.ELF is the official v1.02 program')
+    code = bytearray(data)
+    for at, n in ELF_SDK + ELF_TEXTS: code[at:at + n] = bytes(n)
+    # Every text has to end inside its place.
+    if len(data) != ELF[0] or hashlib.sha256(code).hexdigest() != ELF_CODE or any(data[at + n - 1] for at, n in ELF_TEXTS):
+        return bad(f'{elf}: not the v1.02 program ({len(data):,} bytes, SHA-256 {found[:12]}...)', original)
+    ok('EBOOT.ELF is the v1.02 program, signed again or with the texts of College Football Revamped: that is fine')
 
 
 def check_disc():
