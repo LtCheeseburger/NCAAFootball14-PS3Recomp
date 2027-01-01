@@ -79,7 +79,7 @@ Mods
   file. You can also drop it on NCAA14-Launcher.exe. The mod goes to its own
   folder in "mods" and your game files stay as they are. Switch it off there
   and the next start is the original game again. If two mods bring the same
-  file, the lower one in the list wins. No new setup is needed.
+  file, the higher one in the list wins. No new setup is needed.
   You have a mod as a PS3 package (.pkg), such as the College Football
   Revamped V21 installer? Open a command window in this folder and turn it
   into a mod, here in one line:
