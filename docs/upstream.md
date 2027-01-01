@@ -1007,3 +1007,13 @@ forces the order with two threads: the old code fails every time, the new one pa
 (releases of December 30 and 31; the one of January 1 has the fix). No fault in a picture was ever traced to it.
 
 Upstream candidate: yes, with patch 0110.
+
+## A title's own files over the game's
+
+`include/ps3emu/vfs_layer.h`, `runtime/syscalls/sys_fs.c`, `libs/filesystem/cellFs.c`, `runtime/ppu/ppu_fs.cpp`. One pointer, `ps3_vfs_over`. The three
+path translators hand their finished host path to it, so a mod loader can put another file in its place, and `cellFsReaddir` and
+`cellFsGetDirectoryEntries` list a folder from it when it adds something there. Without a layer the pointer is NULL and nothing changes.
+Our loader is `game/mods.cpp` ([mods.md](mods.md)). `sys_fs_readdir` and the toolkit's own `cellFsReaddir` in `libs/filesystem` do not ask it: this game lists its
+folders through `ppu_fs.cpp`.
+
+Upstream candidate: yes, for any port with mods.

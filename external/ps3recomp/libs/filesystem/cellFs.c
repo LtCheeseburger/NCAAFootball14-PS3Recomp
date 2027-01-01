@@ -16,6 +16,7 @@
 #include "../../runtime/ppu/ppu_memory.h"   /* GUEST_PTR, vm_write*: guest EA -> host */
 #include "../../runtime/memory/vm_watch.h"
 #include "ps3emu/log_first.h"
+#include "ps3emu/vfs_layer.h"
 
 /* glibc's <sys/stat.h> exposes st_atime/st_mtime/st_ctime as macros that expand
  * to st_atim.tv_sec etc.  They collide with the identically named members of the
@@ -206,6 +207,7 @@ static int translate_path(const char* ps3_path, char* host_buf, size_t buf_size)
 
     extern void ps3_vfs_ps3game_fallback(char* path, size_t cap);
     ps3_vfs_ps3game_fallback(translated, sizeof(translated));
+    if (ps3_vfs_over) ps3_vfs_over->path(translated, sizeof(translated));
     const size_t final_size = strlen(translated) + 1;
     if (final_size > buf_size) {
         host_buf[0] = '\0';

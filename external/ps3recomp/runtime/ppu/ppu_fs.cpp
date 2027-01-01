@@ -82,6 +82,7 @@ extern "C" void     vm_write32(uint64_t a, uint32_t v);
 extern "C" void     vm_write64(uint64_t a, uint64_t v);
 #include "../platform/win32_backtrace.h"   /* RtlCaptureStackBackTrace / GetModuleHandleA on POSIX */
 #include "ps3emu/log_first.h"
+#include "ps3emu/vfs_layer.h"
 #include "ps3emu/ps3_env_once.h"   /* ps3_env_once: each switch looked up once */
 #include "../memory/vm_watch.h"    /* vm_host_write_begin/_end around reads into guest memory */
 
@@ -140,7 +141,7 @@ extern "C" void ps3_vfs_ps3game_fallback(char* path, size_t cap);
 
 /* Translate a guest path to a host path under ppu_vfs_root. Known PS3 mount
  * prefixes are stripped; the rest is appended to the root. */
-static void host_path(char* out, size_t cap, const char* guest)
+static void path_on_disk(char* out, size_t cap, const char* guest)
 {
     const char* rel = guest;
     /* /dev_hdd0 overlays the installed game-update dir (a disc title patched to
@@ -214,6 +215,12 @@ static void host_path(char* out, size_t cap, const char* guest)
     ps3_vfs_ps3game_fallback(out, cap);
 }
 
+static void host_path(char* out, size_t cap, const char* guest)
+{
+    path_on_disk(out, cap, guest);
+    if (ps3_vfs_over) ps3_vfs_over->path(out, cap);
+}
+
 /* ---- fd / dir handle tables ---- */
 #define FS_MAX 256
 static FILE* g_files[FS_MAX];
@@ -238,6 +245,7 @@ static void fs_set_dir(int fd, FILE* f, uint8_t dir)
     g_fd_dir[fd] = dir;
 }
 static char  g_dir_path[FS_MAX][1024];   /* host path per open dir (for readdir stat) */
+static void* g_dir_layer[FS_MAX];        /* the list of a folder that the layer adds to (vfs_layer.h) */
 
 /* Guest threads open, read and close concurrently (FIOS media threads, audio
  * streamers). Allocation and release take this lock, so two opens can no longer
@@ -786,8 +794,25 @@ static void cellFsOpendir(ppu_context* ctx)
     int fd = fd_alloc_dir(d);
     if (fd < 0) { closedir(d); ctx->gpr[3] = (uint64_t)(int64_t)CELL_FS_EMFILE; return; }
     strncpy(g_dir_path[fd], hpath, sizeof g_dir_path[fd] - 1);
+    g_dir_layer[fd] = ps3_vfs_over ? ps3_vfs_over->open(hpath) : nullptr;
     if (fd_ptr) vm_write32(fd_ptr, (uint32_t)fd);
     ctx->gpr[3] = CELL_OK;
+}
+
+/* The next entry of an open folder: its host path in `full`, and its name there. nullptr: the end, or errno. */
+static const char* next_entry(int fd, DIR* d, char* full, size_t cap)
+{
+    if (void* list = g_dir_layer[fd]) {
+        const char* path = ps3_vfs_over->next(list);
+        if (!path) return nullptr;
+        snprintf(full, cap, "%s", path);
+    } else {
+        struct dirent* e = readdir(d);
+        if (!e) return nullptr;
+        snprintf(full, cap, "%s/%s", g_dir_path[fd], e->d_name);
+    }
+    for (char* p = full + strlen(full); p > full; p--) if (p[-1] == '/' || p[-1] == '\\') return p;
+    return full;
 }
 
 /* CellFsDirent: d_type(1) d_namlen(1) d_name[256]; total 0x102. */
@@ -798,20 +823,19 @@ static void cellFsReaddir(ppu_context* ctx)
     uint32_t nread_ptr = (uint32_t)ctx->gpr[5];
     DIR* d = fd_dir(fd);
     if (!d) { ctx->gpr[3] = (uint64_t)(int64_t)CELL_FS_EBADF; return; }
-    struct dirent* e = readdir(d);
-    if (!e) { if (nread_ptr) vm_write64(nread_ptr, 0); ctx->gpr[3] = CELL_OK; return; }
     char full[1300]; struct stat st;
-    snprintf(full, sizeof full, "%s/%s", g_dir_path[fd], e->d_name);
+    const char* name = next_entry(fd, d, full, sizeof full);
+    if (!name) { if (nread_ptr) vm_write64(nread_ptr, 0); ctx->gpr[3] = CELL_OK; return; }
     /* "." and ".." are always directories: a title that walks a tree skips the
      * dot entries by type and name, and one typed as a file would be handed
      * to its file handler. Not left to stat("<dir>//.") resolving. */
-    const int dot = e->d_name[0] == '.' && (!e->d_name[1] || (e->d_name[1] == '.' && !e->d_name[2]));
+    const int dot = name[0] == '.' && (!name[1] || (name[1] == '.' && !name[2]));
     uint8_t type = (dot || (stat(full, &st) == 0 && (st.st_mode & S_IFDIR)))
                    ? CELL_FS_TYPE_DIR : CELL_FS_TYPE_REG;
-    size_t nl = strlen(e->d_name); if (nl > 255) nl = 255;
+    size_t nl = strlen(name); if (nl > 255) nl = 255;
     vm_base[dirent + 0] = type;
     vm_base[dirent + 1] = (uint8_t)nl;
-    for (size_t i = 0; i < nl; i++) vm_base[dirent + 2 + i] = (uint8_t)e->d_name[i];
+    for (size_t i = 0; i < nl; i++) vm_base[dirent + 2 + i] = (uint8_t)name[i];
     vm_base[dirent + 2 + nl] = 0;
     if (nread_ptr) vm_write64(nread_ptr, 0x102);
     ctx->gpr[3] = CELL_OK;
@@ -842,13 +866,12 @@ static void cellFsGetDirectoryEntries(ppu_context* ctx)
     ctx->gpr[3] = CELL_OK;
     for (; count < bytes / 312; ++count) {
         errno = 0;
-        struct dirent* entry = readdir(d);
-        if (!entry) {
+        char path[1300];
+        const char* name = next_entry((int)fd, d, path, sizeof path);
+        if (!name) {
             if (errno) ctx->gpr[3] = 0x8001002Bu; // CELL_EIO
             break;
         }
-        char path[1300];
-        snprintf(path, sizeof path, "%s/%s", g_dir_path[fd], entry->d_name);
         struct stat st;
         if (stat(path, &st) != 0) {
             ctx->gpr[3] = 0x8001002Bu; // entry disappeared or cannot be inspected
@@ -862,11 +885,11 @@ static void cellFsGetDirectoryEntries(ppu_context* ctx)
         vm_write64(out + 0x0C, uint64_t(st.st_atime));
         vm_write64(out + 0x14, uint64_t(st.st_mtime));
         vm_write64(out + 0x1C, uint64_t(st.st_ctime));
-        size_t length = strlen(entry->d_name);
+        size_t length = strlen(name);
         if (length > 255) length = 255;
         vm_base[out + 52] = directory ? CELL_FS_TYPE_DIR : CELL_FS_TYPE_REG;
         vm_base[out + 53] = uint8_t(length);
-        memcpy(vm_base + out + 54, entry->d_name, length);
+        memcpy(vm_base + out + 54, name, length);
     }
     vm_write32(count_ptr, count);
 }
@@ -878,6 +901,7 @@ static void cellFsClosedir(ppu_context* ctx)
     if (fd >= 0 && fd < FS_MAX) {
         std::lock_guard<std::mutex> hold(g_fd_lock);
         d = g_dirs[fd];
+        if (d && g_dir_layer[fd]) { ps3_vfs_over->close(g_dir_layer[fd]); g_dir_layer[fd] = nullptr; }
         __atomic_store_n(&g_dirs[fd], (DIR*)nullptr, __ATOMIC_RELEASE);
     }
     if (d) closedir(d);

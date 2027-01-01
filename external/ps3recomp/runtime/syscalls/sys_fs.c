@@ -6,6 +6,7 @@
 #include "../../libs/filesystem/edat.h"
 #include "../memory/vm.h"
 #include "../platform/ps3_dev_flash.h"
+#include "ps3emu/vfs_layer.h"
 #include <string.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -166,7 +167,9 @@ void ps3_vfs_ps3game_fallback(char* path, size_t cap)
     snprintf(path, cap, "%s", alt);
 }
 
-void sys_fs_translate_path(const char* ps3_path, char* host_path, int host_path_size)
+const ps3_vfs_layer* ps3_vfs_over = NULL;   /* include/ps3emu/vfs_layer.h */
+
+static void translate_to_disk(const char* ps3_path, char* host_path, int host_path_size)
 {
     /* Lazily adopt PS3_VFS_ROOT if the root is still the default ".", so this
      * sys_fs layer points at the same place as the cellFs layer (ppu_vfs_root). */
@@ -317,6 +320,12 @@ void sys_fs_translate_path(const char* ps3_path, char* host_path, int host_path_
             snprintf(host_path, (size_t)host_path_size, "%s", alt2);
     }
     ps3_vfs_ps3game_fallback(host_path, (size_t)host_path_size);
+}
+
+void sys_fs_translate_path(const char* ps3_path, char* host_path, int host_path_size)
+{
+    translate_to_disk(ps3_path, host_path, host_path_size);
+    if (ps3_vfs_over) ps3_vfs_over->path(host_path, (size_t)host_path_size);
 }
 
 /* ---------------------------------------------------------------------------
