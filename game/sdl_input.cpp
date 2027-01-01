@@ -3,7 +3,7 @@
  * A host thread owns SDL: it initialises the gamepad subsystem, pumps events
  * (hotplug, button and axis updates) at about 250 Hz, and writes a snapshot of
  * each of the four host ports. cellPad asks for that snapshot through the host
- * provider hook (patches/ps3recomp/0023-cellpad-host-provider.patch), which
+ * provider hook (toolkit change 0023, docs/upstream.md), which
  * runs on guest threads and must not block, so it only copies under a mutex.
  *
  * Any SDL3-supported pad works: Xbox (XInput/GameInput), DualShock 3/4,

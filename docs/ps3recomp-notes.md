@@ -1,6 +1,8 @@
 # ps3recomp notes (as relevant to NCAA 14)
 
-Pinned: `external/ps3recomp` @ `de4f090328ea08bef6b2f15caec0b85e343a7ece` (2026-11-06). Bump only on purpose.
+`external/ps3recomp` started as https://github.com/sp00nznet/ps3recomp at `de4f090328ea08bef6b2f15caec0b85e343a7ece` (2026-11-06, MIT). Since December 31, 2026 it is an ordinary
+folder of this repository: first that version unchanged, then our 127 changes, one commit each. To see all of them together:
+`git diff $(git log --grep "^Toolkit: ps3recomp as it was" --format=%h) HEAD -- external/ps3recomp`. Take a newer version only on purpose.
 
 ## Build (verified 2026-11-19)
 

@@ -117,7 +117,7 @@ def check_tools():
     if os.path.isfile(toolkit):
         ok('ps3recomp toolkit')
     else:
-        bad('external/ps3recomp is empty', 'run: git submodule update --init external/ps3recomp')
+        bad('external/ps3recomp is empty', 'run: git checkout HEAD -- external/ps3recomp')
     free = shutil.disk_usage(ROOT).free / 1e9
     if free < 15:
         bad(f'{free:.0f} GB free on {os.path.splitdrive(ROOT)[0]}', 'free 15 GB: the generated code and the build need it')

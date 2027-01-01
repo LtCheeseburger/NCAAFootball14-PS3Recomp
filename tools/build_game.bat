@@ -8,7 +8,6 @@ if not defined NCAA_GEN set "NCAA_GEN=%ROOT%\build\gen\ppu_v102"
 if not defined NCAA_BUILD set "NCAA_BUILD=%ROOT%\build\game"
 rem A job takes about 1 GB and up to 4 for a short time. 5 jobs: 24 minutes on a Ryzen 9 9900X.
 if not defined NCAA_JOBS set "NCAA_JOBS=6"
-python -I "%ROOT%\tools\apply_patches.py" || exit /b 3
 python -I "%ROOT%\tools\ppu_hotfix.py" "%NCAA_GEN%" || exit /b 4
 python -I "%ROOT%\tools\spu_hotfix.py" "%ROOT%\build\gen\spu_all" || exit /b 5
 cmake -S "%ROOT%\game" -B "%NCAA_BUILD%" -G Ninja "-DRECOMP_DIR=%NCAA_GEN%" -DCMAKE_BUILD_TYPE=RelWithDebInfo -DCMAKE_C_COMPILER=clang-cl -DCMAKE_CXX_COMPILER=clang-cl "-DSPU_DIR=%ROOT%\build\gen\spu_all" || exit /b 1

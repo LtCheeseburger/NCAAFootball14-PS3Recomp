@@ -4,7 +4,7 @@ Each script explains itself at its top. Run Python scripts with `python -I`.
 
 | Job | Files |
 |---|---|
-| Set up and build | `check_setup.py`, `apply_patches.py`, `lift_all.py` (with `extract_spu_modules.py`, `lift_spu_modules.py`, `lift_spu_elf_segments.py`), `ppu_hotfix.py`, `spu_hotfix.py`, `native_vmx.py`, `ppu_rewrite.py`, `build_game_dll.py`, `build_game.bat` |
+| Set up and build | `check_setup.py`, `lift_all.py` (with `extract_spu_modules.py`, `lift_spu_modules.py`, `lift_spu_elf_segments.py`), `ppu_hotfix.py`, `spu_hotfix.py`, `native_vmx.py`, `ppu_rewrite.py`, `build_game_dll.py`, `build_game.bat` |
 | What a player runs | `setup_game.py`, `make_hdd0_view.py`, `run_game.bat` |
 | Release | `make_release.py`, `pipeline_list.py` with its list `pipelines.txt` |
 | Test | `run_tests.py` runs every `test_*.py`; `run_toolkit_tests.py` runs the toolkit's own |

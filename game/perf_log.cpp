@@ -36,8 +36,8 @@
 #ifndef NCAA_VERSION
 #define NCAA_VERSION "unknown"
 #endif
-#ifndef NCAA_PATCHES
-#define NCAA_PATCHES 0
+#ifndef NCAA_COMMIT
+#define NCAA_COMMIT "unknown"
 #endif
 
 extern "C" uint8_t* vm_base;
@@ -291,7 +291,7 @@ const char* game_drive()
 
 IDXGIAdapter3* put_computer()
 {
-    put("NCAA Football 14 recompilation, performance log 1\r\nbuild: %s, %d toolkit patches\r\n", NCAA_VERSION, NCAA_PATCHES);
+    put("NCAA Football 14 recompilation, performance log 1\r\nbuild: %s, commit %s\r\n", NCAA_VERSION, NCAA_COMMIT);
     put("%s", processor().c_str());
     MEMORYSTATUSEX m = { sizeof m }; GlobalMemoryStatusEx(&m);
     put("memory: %llu MB, %llu MB free at the start\r\n", m.ullTotalPhys >> 20, m.ullAvailPhys >> 20);
@@ -482,7 +482,7 @@ extern "C" void ncaa_describe_run(char* to, size_t size)
 {
     static const std::string cpu = processor();      /* made at the start: a crashed program may have no heap left */
     const int scene = s_scene.load();
-    _snprintf_s(to, size, _TRUNCATE, "build: %s, %d toolkit patches\r\n%sscene: %s, %u draws in the last frame\r\n", NCAA_VERSION, NCAA_PATCHES,
+    _snprintf_s(to, size, _TRUNCATE, "build: %s, commit %s\r\n%sscene: %s, %u draws in the last frame\r\n", NCAA_VERSION, NCAA_COMMIT,
                 cpu.c_str(), scene < 0 ? "unknown" : scene == MENU ? "menu or loading" : SCENE[scene], s_draws.load());
 }
 

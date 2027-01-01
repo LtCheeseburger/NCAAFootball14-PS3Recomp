@@ -239,10 +239,23 @@ endif()
 
 # Named in the performance log, so that logs of different builds are not mixed up.
 set(NCAA_VERSION "PerfTest-Dev")
-file(GLOB NCAA_PATCH_FILES CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/../patches/ps3recomp/*.patch")
-list(LENGTH NCAA_PATCH_FILES NCAA_PATCH_COUNT)
+find_package(Git QUIET)
+set(NCAA_COMMIT "unknown")
+if(GIT_FOUND)
+    execute_process(COMMAND "${GIT_EXECUTABLE}" rev-parse --short=9 HEAD WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+                    OUTPUT_VARIABLE NCAA_GIT_HEAD OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
+    if(NCAA_GIT_HEAD)
+        set(NCAA_COMMIT "${NCAA_GIT_HEAD}")
+    endif()
+    # A new commit configures again, so that the name stays right.
+    execute_process(COMMAND "${GIT_EXECUTABLE}" rev-parse --path-format=absolute --git-path logs/HEAD WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+                    OUTPUT_VARIABLE NCAA_GIT_LOG OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
+    if(EXISTS "${NCAA_GIT_LOG}")
+        set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${NCAA_GIT_LOG}")
+    endif()
+endif()
 set_property(SOURCE perf_log.cpp APPEND PROPERTY COMPILE_DEFINITIONS
-             NCAA_VERSION="${NCAA_VERSION}" NCAA_PATCHES=${NCAA_PATCH_COUNT})
+             NCAA_VERSION="${NCAA_VERSION}" NCAA_COMMIT="${NCAA_COMMIT}")
 
 option(NCAA_TRACE_CALLS "Compile optional PPU indirect dispatch tracing (patch 0056)" OFF)
 if(NCAA_TRACE_CALLS)

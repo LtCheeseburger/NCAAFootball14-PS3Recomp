@@ -1,5 +1,5 @@
 FidelityFX Super Resolution 1.0. The shaders easu_ps and rcas_ps in ps3recomp's
-libs/video/rsx_enhance.h (patches/ps3recomp/0085) are written after AMD's ffx_fsr1.h.
+libs/video/rsx_enhance.h (external/ps3recomp) are written after AMD's ffx_fsr1.h.
 
 Copyright (c) 2021 Advanced Micro Devices, Inc. All rights reserved.
 

@@ -4,7 +4,7 @@ The local SQLite database is a map of generated code. A generated function can r
 
 ## Explore the index
 
-Run from the repository root with Python 3.10 or newer. Build needs the local v1.02 ELF, build/analysis/EBOOT loader output, the generated ppu_v102 and spu_all trees and the ps3recomp submodule. Keep build/functions.sqlite local. It can be recreated without editing the generated files.
+Run from the repository root with Python 3.10 or newer. Build needs the local v1.02 ELF, build/analysis/EBOOT loader output, the generated ppu_v102 and spu_all trees and the toolkit in external/ps3recomp. Keep build/functions.sqlite local. It can be recreated without editing the generated files.
 
 ```powershell
 python tools/function_map.py build

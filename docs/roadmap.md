@@ -28,7 +28,7 @@ There are 59 items in six areas. Five of them can wait for 1.1 without breaking 
 The merge, a cleanup step, and your first four decisions.
 
 - **The speed work is in the main version.** A fresh copy takes all 127 patches and ends up with exactly the tested toolkit. The loose pieces are committed, each on a branch of its own. ([GAME-10](#game-10))
-- **Cleaning up is a step of its own.** It comes right after the merge. Our own code turned out small, about 19,000 lines. The weight is in the 127 toolkit patches, their 224 switches and nine overlapping plans. ([GAME-11](#game-11))
+- **Cleaning up is a step of its own.** It comes right after the merge. Our own code turned out small, about 19,000 lines. The weight was in the 127 toolkit patches and nine overlapping plans, and still is in 224 switches. ([GAME-11](#game-11))
 - **All PC menus are part of 1.0.** You want mouse, sharp letters and PC wording in the first full release. That is three more items, and 1.0 comes later because of them. ([MENU-8](#menu-8))
 - **Mods get a format of their own.** You chose a new format over extending .cfxmod. OpenCFX Editor needs an export for it. ([ASSET-2](#asset-2))
 - **Road to Glory no longer holds up 1.0.** One evening shows what works, and a label says so. ([GAME-7](#game-7))
@@ -111,7 +111,7 @@ Finished work that exists in one uncommitted folder can be lost in a minute. And
 
 | Branch | What | Before it can be merged |
 |---|---|---|
-| `online-server-testing` | Two test games log in to a community server | Its toolkit change has the number 0100, which is taken |
+| `online-server-testing` | Two test games log in to a community server | Its toolkit change is still a patch file (0100) and has to become a commit |
 | `function-names` | A name for every function | The decision about EA's own names, and two files that quote a few |
 | `web-broadcast` | A match on a website, with its own cameras | A game built with `broadcast/tap/webcast-host.patch` |
 | `helmet-pop-off` | Helmets that come off | [CODE-10](#code-10), once mods can be loaded |
@@ -124,26 +124,23 @@ Finished work that exists in one uncommitted folder can be lost in a minute. And
 
 <a id="game-11"></a>
 
-#### GAME-11: Our own toolkit copy instead of 127 patches
+#### GAME-11: The toolkit as a folder instead of 127 patches
 
-Size L; step 2; needs [GAME-10](#game-10); not started.
+Size M; step 2; needs [GAME-10](#game-10); partly built.
 
-This is where most of the weight is. Whoever wants to change the picture has to find out which of 61 patches touched a line, and the mod and menu work will add more.
+This was most of the weight. Whoever wanted to change the picture had to find out which of 61 patches touched a line, and the mod and menu work would have added more.
 
-**Changed on December 31:** New. It comes from your wish to clean up before building on.
+**Changed on December 31:** The toolkit is in this repository, not in one of its own. One copy then holds everything, and there is nothing to fetch or to patch.
 
-**Today:** Our changes to the toolkit are 127 patch files. 61 of them change the same renderer file, which now has almost 13,000 lines. Only 7% of the added lines were replaced by a later patch, so squashing them alone would save little.
+**Today:** `external/ps3recomp` is an ordinary folder. Its history starts with the original toolkit, followed by our 127 changes as one commit each, so every line says which change it came from. The renderer is still one file of almost 13,000 lines.
 
-- Put the toolkit with our changes into a repository of its own, as ordinary commits
+- Done: the 127 patches are commits, and the result is the tested toolkit, file by file
 - Move our features, such as the picture options and the pictures in between, out of the large renderer file into files of their own
-- Point the build and the release tools at it
 - Offer the general fixes to the toolkit's author, on your word
 
-**Done when:** The patch folder is gone. The toolkit was the same, file by file, before the split. After it, recorded frames look identical, all tests pass, and ten starts and a full game are clean.
+**Done when:** After the split, recorded frames look identical, all tests pass, and ten starts and a full game are clean.
 
-**First test:** Turn the 127 patches into commits and compare the result with today's toolkit. Nothing may differ.
-
-**Risk:** Updates from the toolkit's author have to be merged by hand, as today. Some toolkit folders belong to the setup recipe. A change there makes every player run setup again, so it waits for CODE-2.
+**Risk:** Updates from the toolkit's author have to be merged by hand, as before. Some toolkit folders belong to the setup recipe. A change there makes every player run setup again, so it waits for CODE-2.
 
 <a id="game-12"></a>
 

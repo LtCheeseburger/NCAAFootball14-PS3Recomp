@@ -21,8 +21,7 @@ line per page. Pages in `docs/history/` are old plans and measurements: never ta
 | Path | What |
 |---|---|
 | `game/` | Our program: start, crash reports, performance log, controllers, hooks. `game/dll/` is what `game.dll` needs around the translated code |
-| `external/ps3recomp` | The toolkit: a PS3's system calls, graphics (`libs/video`), sound and SPU (`runtime/spu`). A submodule, pinned |
-| `patches/ps3recomp/` | Our changes to the toolkit, applied in order. [docs/upstream.md](docs/upstream.md) explains each one |
+| `external/ps3recomp` | The toolkit: a PS3's system calls, graphics (`libs/video`), sound and SPU (`runtime/spu`). Somebody else's project with our changes in it: [docs/upstream.md](docs/upstream.md) explains each one |
 | `launcher/` | The Rust launcher: setup, settings, saves, mod packages |
 | `tools/` | Translate, build, test, measure and release. [tools/README.md](tools/README.md) groups them |
 | `docs/` | Reference pages, `research/` for later work, `history/` for old plans |
@@ -53,8 +52,9 @@ Run them in PowerShell from the repository root. Builds do not work from Git Bas
 - **Files that make every player run setup again:** the scripts listed in `recipe()` in `tools/setup_game.py`, the toolkit's `tools/`,
   `runtime/spu` and `runtime/ppu`, and `game/dll/`. Even a changed comment counts. Collect such changes for one release
   ([CODE-2](docs/roadmap.md#code-2)).
-- **The toolkit:** git shows `external/ps3recomp` as modified because the patches are applied there. Do not commit that. A change is a new
-  patch with the next number, and a section in [docs/upstream.md](docs/upstream.md).
+- **The toolkit:** `external/ps3recomp` is an ordinary folder. Change it and commit, with a message that starts with `Toolkit:`, and add a section
+  to [docs/upstream.md](docs/upstream.md). The first 127 changes were patch files: "patch 0083" in a page or a comment is the commit
+  `git log --grep "Toolkit 0083"` finds.
 - **The game's own code** is changed in `tools/ppu_hotfix.py`, never in the generated files: the next translation would undo it.
 - **Graphics changes** are checked on recorded frames first: the original picture must come out the same, byte for byte.
 - **Anything that can freeze or crash** needs ten starts in a row and one full game before a release.

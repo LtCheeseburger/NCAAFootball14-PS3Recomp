@@ -1,4 +1,8 @@
-# Candidate upstream ps3recomp fixes
+# Changes to the toolkit
+
+Every change we made to ps3recomp: the fault, the fix, and how it was checked. "Patch 0083" is the commit that
+`git log --grep "Toolkit 0083"` finds; the patch files themselves are gone since December 31, 2026. Many are candidates for the
+toolkit's author.
 
 ## build_spu_workloads.py: KeyError with --merge-chunks and no --extra-funcs
 `tools/build_spu_workloads.py` line ~178 prints `extra_funcs[img]` inside the `if args.merge_chunks:` block, so any image without an `--extra-funcs` entry raises `KeyError`. Fix: `extra_funcs.get(img)`, or move the print under `if img in extra_funcs`. Hit 2026-11-19 lifting `EAExpressionSPU.elf`; workaround: run without `--merge-chunks`.
