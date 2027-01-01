@@ -134,7 +134,7 @@ The tool does the same checks as the game, and packs nothing when there is a fil
 file up, and the files that a list names. For a mod on top of another one: `--game game --game mods\cfbr --needs cfbr`.
 
 College Football Revamped V21 as a mod: 2,420 files, 7.8 GB, everything of `CFBR_PC_DISC_EASY_INSTALLER_V21.pkg` except its
-`EBOOT.BIN`. That program differs from EA's in ten texts ([inputs.md](inputs.md#pinned-binary)): CFP Rankings for BCS Rankings, NY6 Bowl, AP and others. The mod
+`EBOOT.BIN`. A player who has that installer makes the mod from it in about 6 minutes. That program differs from EA's in ten texts ([inputs.md](inputs.md#pinned-binary)): CFP Rankings for BCS Rankings, NY6 Bowl, AP and others. The mod
 brings them as [words](#words-in-the-program) (`--texts tools\cfbr_v21_texts.json`), so they are there with the mod and gone without it.
 It is for the original game. Who has CFBR in the game files already does not need it, and setup and the launcher say so
 ([how they tell](setup-program.md#which-edition-the-files-are)).
@@ -220,7 +220,10 @@ Later that day, in the running game:
 - A mod of 1 GB, which puts Alabama's home jersey behind 4 GB.
 - Two starts cut off before the main menu: the third switched the new mod off and said so.
 
-All of it from folders with German and Japanese letters in their names. Not tried: a match in a uniform that a mod added.
+- A match in a uniform that a mod added: Auburn at Alabama, with Alabama in a yellow jersey and a preset of its own, on top of the full Revamped mod and four more mods.
+  The numbers on the jerseys are right.
+
+All of it from folders with German and Japanese letters in their names.
 
 Only `ppu_fs.cpp`'s folder listing knows about mods. The game lists folders in no other way.
 
