@@ -1,2 +1,4 @@
-# git apply needs the patches byte for byte: autocrlf rewrote some to CRLF and the series stopped applying.
+# Text is stored with LF, whatever a PC's Git is set to. Without this, a Git without autocrlf lists every file as changed.
+* text=auto
+# A patch has to stay byte for byte, or git apply refuses it.
 *.patch -text

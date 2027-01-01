@@ -2,7 +2,7 @@
 import os, subprocess
 from pathlib import Path
 root=Path(__file__).resolve().parents[1]
-out=root/'build/texture-checksum';out.mkdir(exist_ok=True)
+out=root/'build/texture-checksum';out.mkdir(parents=True, exist_ok=True)
 p=Path(os.environ.get('RSX_TEST_BACKEND',str(root/'external/ps3recomp/libs/video/rsx_d3d12_backend.c')))
 s=p.read_text(encoding='utf-8');start=s.index('static u32 tex_csum(');end=s.index('/* The DXGI format',start)
 c=s.index('static u32 vp_tex_chain_csum(');chain=s[s.index('static int tex_csum_turns('):s.index('\n}\n',c)+3]

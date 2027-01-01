@@ -7,7 +7,7 @@ sys.path.insert(0,str(root/'external/ps3recomp/tools'))
 from wrap_spu_elf import wrap
 lifter=Path(os.environ.get('SPU_TEST_LIFTER',root/'external/ps3recomp/tools/spu_lifter.py'))
 lift_env={**os.environ,'PYTHONPATH':str(root/'external/ps3recomp/tools')}
-out=root/'build/pic-return'; out.mkdir(exist_ok=True)
+out=root/'build/pic-return'; out.mkdir(parents=True, exist_ok=True)
 for name,words in [('a',[0x24004080,0x24FF8081,0x1CF80081,0x35200180,0x1C004A14,0x3400C080,0x1C080081,0x35000000]),('b',[0x1C00450A,0x35000000])]:
     raw=bytes(0x30)+b''.join(struct.pack('>I',w) for w in words)
     elf=out/(name+'.elf'); elf.write_bytes(wrap(raw,base=0x80,entry=0xB0))

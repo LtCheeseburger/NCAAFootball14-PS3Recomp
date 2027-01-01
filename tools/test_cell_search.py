@@ -4,7 +4,7 @@ from pathlib import Path
 import subprocess
 root = Path(__file__).resolve().parents[1]
 out = root / 'build/search-test'
-out.mkdir(exist_ok=True)
+out.mkdir(parents=True, exist_ok=True)
 source = r'''#include "cellSearch.h"
 #include <assert.h>
 #include <stdint.h>

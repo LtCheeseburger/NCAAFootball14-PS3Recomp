@@ -4,7 +4,7 @@ from pathlib import Path
 root=Path(__file__).resolve().parents[1]
 spu=root/'external/ps3recomp/runtime/spu'
 out=root/'build/mfc-cache'
-out.mkdir(exist_ok=True)
+out.mkdir(parents=True, exist_ok=True)
 s=(spu/'tests/test_spu_mfc_lookup_cache.c').read_text().replace('#include <sys/mman.h>','')
 s=s.replace('#include "../../platform/win32_compat.h"','#include "'+(spu.parent/'platform/win32_compat.h').as_posix()+'"')
 s=s.replace('mmap(NULL, sizeof(spu_context), PROT_NONE, MAP_PRIVATE | MAP_ANON, -1, 0)','VirtualAlloc(NULL, sizeof(spu_context), MEM_RESERVE | MEM_COMMIT, PAGE_NOACCESS)')
