@@ -1,5 +1,5 @@
-NCAA Football 14 for Windows: test release "PerfTest-Dev", January 1
-====================================================================
+NCAA Football 14 for Windows: test release "ModTest-Alpha", January 1
+=====================================================================
 
 This package holds NO game code and NO game data. It turns YOUR OWN copy of
 NCAA Football 14 (PS3, BLUS31159) into a PC version, on your PC, once.

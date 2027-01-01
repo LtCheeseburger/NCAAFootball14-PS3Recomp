@@ -247,7 +247,7 @@ if(MSVC)
 endif()
 
 # Named in the performance log, so that logs of different builds are not mixed up.
-set(NCAA_VERSION "PerfTest-Dev")
+set(NCAA_VERSION "ModTest-Alpha")
 find_package(Git QUIET)
 set(NCAA_COMMIT "unknown")
 if(GIT_FOUND)
