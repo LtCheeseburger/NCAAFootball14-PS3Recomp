@@ -240,6 +240,11 @@ if(WIN32 AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/app.rc")
     target_sources(${PROJECT_NAME} PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/app.rc")
 endif()
 
+# File names in any language. The linker merges it with the manifest that it makes.
+if(MSVC)
+    target_sources(${PROJECT_NAME} PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/ncaa14.manifest")
+endif()
+
 # Named in the performance log, so that logs of different builds are not mixed up.
 set(NCAA_VERSION "PerfTest-Dev")
 find_package(Git QUIET)

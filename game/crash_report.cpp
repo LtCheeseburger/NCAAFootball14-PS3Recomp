@@ -213,7 +213,7 @@ static void put_jobs(HANDLE f)
 /* The toolkit's state dumps print to stderr. Point stderr at the report while they run. */
 static void put_guest_state(HANDLE f)
 {
-    char run[1024]; ncaa_describe_run(run, sizeof run);
+    char run[2048]; ncaa_describe_run(run, sizeof run);
     put(f, "\r\n"); DWORD wrote; WriteFile(f, run, (DWORD)strlen(run), &wrote, NULL);
     put_jobs(f);
     put(f, "\r\nGuest threads inside a system call:\r\n");
@@ -381,10 +381,12 @@ static bool report_freeze(char base[MAX_PATH], const char* why)
 }
 
 /* main.cpp: the player closed the window. Most do that long before NCAA_HANG_SECS. */
-extern "C" void ncaa_report_closing(void)
+extern "C" bool ncaa_report_closing(void)
 {
     char base[MAX_PATH];
-    if (s_last_frame && cellGcm_flip_request_count() && GetTickCount64() - s_last_frame >= 5000) report_freeze(base, ", then the window was closed");
+    if (!s_last_frame || !cellGcm_flip_request_count() || GetTickCount64() - s_last_frame < 5000) return false;
+    report_freeze(base, ", then the window was closed");
+    return true;
 }
 
 static DWORD WINAPI watch_frames(LPVOID p)
@@ -430,7 +432,7 @@ static DWORD WINAPI watch_frames(LPVOID p)
 extern "C" void ncaa_report_start(void)
 {
     s_start = GetTickCount64();
-    char run[1024]; ncaa_describe_run(run, sizeof run);
+    char run[2048]; ncaa_describe_run(run, sizeof run);
     const char* dir = getenv("NCAA_REPORT_DIR");
     GetFullPathNameA(dir && *dir ? dir : "run\\reports", sizeof s_dir, s_dir, NULL);
     for (char* p = s_dir + 3; *p; p++)          /* make each parent; past the drive */
@@ -464,5 +466,5 @@ extern "C" void ncaa_report_start(void)
 #else
 extern "C" { volatile long g_ncaa_test_freeze = 0; }
 extern "C" void ncaa_report_start(void) {}
-extern "C" void ncaa_report_closing(void) {}
+extern "C" bool ncaa_report_closing(void) { return false; }
 #endif

@@ -433,6 +433,7 @@ recomp.menu.__recompMainMenu = recomp.menu._GetMainMenuDataProvider;
 recomp.menu._GetMainMenuDataProvider = function ()
 {
     this.__recompMainMenu();
+    recomp.Ask("main-menu", "", "");
     recomp.inSettings = false;
     recomp.AddPlaces();
     recomp.AddSmallTile(this, 200, "Mods", recomp.ShowMods);

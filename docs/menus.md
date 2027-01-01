@@ -9,8 +9,8 @@ Not tried: a dynasty's own recruiting board after the Mods screen was open, and 
 
 ## The Mods screen
 
-It is EA's recruiting board with our mods as its rows: the order on the left, a box with a check mark for on, and the text of the selected mod on the right. The one
-higher up wins. Cross switches, R2 and then up and down moves, Circle leaves. After a change it asks whether to start the game again; that takes about half a minute
+It is EA's recruiting board with our mods as its rows: the order on the left, a box with a check mark for on, and the text of the selected mod on the right, or what
+is wrong with it ([what is left out](mods.md#what-is-left-out)). The one higher up wins. Cross switches, R2 and then up and down moves, Circle leaves. After a change it asks whether to start the game again; that takes about half a minute
 with CFBR. "Later" keeps the change for the next start.
 
 - The board's picture asks for its script when it starts (`MakeLogicModifier`). `recomp.ShowMods` opens the board with a mark, and the changed

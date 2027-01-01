@@ -12,8 +12,12 @@ as one jersey. What it cannot do yet is at the end.
 2. It is switched on. Press **Back**, then **PLAY**.
 
 If two mods change the same thing, the one higher in the list wins, and the page names the file. So put a jersey of your own above College
-Football Revamped. The game has the same list: **Mods** on the main menu. Saves and rosters that a mod brings go to your saves;
-they stay when the mod is removed.
+Football Revamped. A new mod goes to the top by itself, and one that brings whole archives, as Revamped does, to the bottom. The game has the same
+list: **Mods** on the main menu. Saves and rosters that a mod brings go to your saves; they stay when the mod is removed.
+
+If something is wrong with a mod, the launcher says so under **PLAY**, and the **Mods** page and the Mods screen say what. The game leaves out the files that
+it could not use and runs with the rest. If it does not get to its main menu twice in a row, the next start switches off the mods that are new since it last
+did, or all of them if none is new ([the safe start](#the-safe-start)).
 
 ## The folder `mods`
 
@@ -42,13 +46,63 @@ says for each file which archive it replaces one in, or that it is new.
 
 **New files.** A file whose name the game has nowhere is added to the game's files. It is used once something asks for it by that name: a list of uniform
 parts such as `MONTAN_MixAndMatch.xml`, or a jersey that a changed list names. It can be a package (it begins with `BGFA`) or XML (it begins with `<?xml`).
-Anything else is left out, and the log says so.
+Anything else is left out ([what is left out](#what-is-left-out)).
 
 **Who wins.** The mod highest in the list that changes the file. A mod that brings whole archives, as Revamped does, counts for the
-files that are different from the game's own in there, and not for the thousands that it only copied.
+files that are different from the game's own in there, and not for the thousands that it only copied. Lists of uniform parts are the exception: they are
+[put together](#a-new-uniform-with-a-preset-of-its-own).
 
 A folder that you put there yourself shows up in the launcher, switched off. So a mod can be worked on as a plain folder: change a
 file, start the game again.
+
+## A new uniform with a preset of its own
+
+Each team has a list of its uniform parts, `<TEAM>_MixAndMatch`, such as `ALBAMA_MixAndMatch.xml`. It names the presets (`officialType`), and for each
+part its file (`bigfile`), the 3D model in that file (`scene`) and the presets that wear it (`official`). A mod with a new uniform brings the files of the
+new parts, and the preset in one of two ways:
+
+```
+night-uniform\
+  mod.json
+  assets\
+    ALBAMA_JERSEY_2027_NIGHT_big.ast        the new parts, each under a name that the game does not have yet
+    ALBAMA_HELMET_2027_NIGHT_big.ast
+    ALBAMA_MixAndMatch.xml                  way 1: the team's whole list, with the preset and its parts added
+    ALBAMA_Pack_Night_MixAndMatch.xml       way 2: a list of its own, with only the new preset and the parts that it wears
+```
+
+Way 2 is the better one: it is short, and it fits the original game and Revamped alike. Any name between `_Pack` and `_MixAndMatch` will do.
+
+```xml
+<?xml version="1.0" ?><root>
+  <partType name="jersey"/>
+  <partType name="helmet"/>
+  <officialType name="Night"/>
+  <part name="Night" shade="dark" type="jersey">
+    <bigfile name="ALBAMA_JERSEY_2027_NIGHT_big"/>
+    <scene name="ALBAMA_JERSEY_2027_NIGHT"/>
+    <!-- the other lines of a jersey, as the team's own list has them -->
+    <official name="Night"/>
+  </part>
+  <part name="Crimson" type="helmet">
+    <!-- a part that the team has already, worn by the new preset too -->
+    <bigfile name="ALBAMA_helmet_2007_red_big"/>
+    <scene name="ALBAMA_HELMET_2007_RED"/>
+    <official name="Night"/>
+  </part>
+</root>
+```
+
+- **Several mods for one team work together.** The loader works out what each mod changed in the list and puts that into the list that the game would read
+  without it: the game's own, or Revamped's. All presets are there, whatever the order of the mods. If two change the same preset, the higher one wins. A list
+  of its own that names a preset of the team, such as `Home`, changes only the kinds of parts that it has.
+- **`scene` has to be the name of the 3D model inside the file.** Somebody who copies a jersey of another team under a new name has to write that model's name
+  there. The game waits for ever for a model that is not in the file: the player on the screen does not change any more (seen in the running game). The
+  loader leaves such a part out and says so.
+- The team's first preset stays the first. Change Uniform opens with its name, over the home uniform.
+- The game itself reads extra lists only as `_Pack0_` to `_Pack9_`, and only when it found a folder of uniforms in `USRDIR\DLC` (`0x00057DB0`). The original game
+  has none. So the loader puts every extra list into the team's own one. The result lies in `mods\.cache\lists`, for a look.
+- `NCAA_MOD_MERGE=0` turns this off: then the highest mod's list is used as it is.
 
 ## `mod.json`
 
@@ -63,6 +117,9 @@ file, start the game again.
 }
 ```
 
+A mod that goes on top of another one says so with `"needs": ["cfbr"]`, the ids of those mods. If one is not switched on, the launcher says it before the
+install, and the Mods page after the next start. The mod is used all the same.
+
 `format`, `game`, `id` and `name` are needed. `id` is the folder's name: small letters, digits, `-` and dots. A package with a higher
 `format` is refused with "needs a newer version", so new fields that change how a mod loads raise that number.
 
@@ -72,6 +129,9 @@ file, start the game again.
 like the one above, or turns the PS3 package (`.pkg`) of a mod installer into a mod. The file is a plain ZIP, so any ZIP tool can make or open one; files
 are stored without compression, because the game's archives are compressed already. Programs (`EBOOT.BIN`, `.self`, `.sprx`, `.elf`, `.dll`) are left out by
 the tool and by the launcher: setup makes the PC program from the player's own `EBOOT.ELF`.
+
+The tool does the same checks as the game, and packs nothing when there is a file that the game would leave out. `--game <folder game>` lets it look each
+file up, and the files that a list names. For a mod on top of another one: `--game game --game mods\cfbr --needs cfbr`.
 
 College Football Revamped V21 as a mod: 2,420 files, 7.8 GB, everything of `CFBR_PC_DISC_EASY_INSTALLER_V21.pkg` except its
 `EBOOT.BIN`. That program differs from EA's in ten texts ([inputs.md](inputs.md#pinned-binary)): CFP Rankings for BCS Rankings, NY6 Bowl, AP and others. The mod
@@ -89,6 +149,29 @@ Some texts are not in a file but in the game's program. A mod lists those it cha
 
 `at` is the address in the v1.02 program, `from` the whole text there, and `to` may not be longer. An entry that does not fit is left out, and the log says how many
 were changed. The later mod wins here too.
+
+## What is left out
+
+The game trusts its files. One that is cut off can crash it, and one without the right 3D model lets it wait for ever. So the loader looks at every mod before the
+game does:
+
+| What | Then |
+|---|---|
+| A whole archive (`qkl_*.ast`) is cut off or damaged | the mod is not used at all: half of it would be worse than none |
+| A single file is empty, cut off, encrypted with another key, or of another kind (package, text, tables) than the one it replaces | the game's own file is used |
+| A single file is without a 3D model that the replaced one has, and no mod's list names one that it has | the game's own file is used |
+| A new file is neither a package nor XML | it is left out |
+| A list names a file that is nowhere, or a 3D model that is not in the file | that part is left out, and then a preset without a jersey |
+
+`mods\.cache\report.txt` has the reasons, one line each: the id, `ok`, `info` or `bad`, and the text. The launcher and the Mods screen read it. EA's and Revamped's
+own archives and lists pass these checks, apart from Revamped's two lists without an end tag, which the loader mends. `NCAA_MOD_CHECK=0` turns the checks off.
+
+## The safe start
+
+Each start with mods writes their ids to `mods\.cache\start.txt`, and the main menu takes that file away again. If it is still there after two starts in a row, the
+next one switches off the mods that are not in `good.txt`, the list of the last start that worked. If all of them are in it, it switches all off. Closing the
+window in the first three minutes does not count, unless the picture stood still. Only `mods.txt` changes, so the mod can be switched on again.
+`NCAA_SAFE_START=0`: never.
 
 ## How it works
 
@@ -111,10 +194,13 @@ a name on the PS3 into a path on the PC (`sys_fs.c`, `cellFs.c`, `ppu_fs.cpp`); 
   they came from. The game has a switch of its own: this function (`0x00406AC8`) does nothing when byte `0x13E` of the cache's object is set, as
   EA's function at `0x004179C0` does. `no_disk_cache` in `game/main.cpp` sets it while the first videos play. The start takes as long as before (29 seconds to
   the main menu). `NCAA_HDCACHE=1` brings the cache back; then a mod's single files that belong in it do not show.
-- The update archive of a mod is unpacked when the game first opens it, because the key for it comes from the game. At that first start the loader does
-  not know yet what the archive changes, so a single file of an earlier mod may still win over it. The log says so, and the next start is right.
+- The update archive of a mod is unpacked at the first start with it. The key is the one that the game gives the system for such files. The loader needs it
+  earlier and reads it where the game has it, in the player's own program (`0x01C80259`). Revamped's 522 MB take 6 seconds.
+- Mods' files lie behind the end of an archive. Revamped's largest one has 3.6 GB, and the places in it are numbers of 4 bytes. If the files of mods go beyond
+  4 GB, the loader writes that list with 5 bytes for each place, which the game reads as well (`0x00EAD050`).
+- Folders can have names in any language: `game/ncaa14.manifest` makes the program use UTF-8 (Windows 10 from 1903 on).
 - The list of shaders to prepare is read from the mod's `qkl_boot.ast` too (`game/shader_programs.cpp`).
-- Crash reports and performance logs name the mods that are on.
+- Crash reports and performance logs name the mods that are on, and the last eight files of mods that the game read.
 - Off: no mod switched on, or `NCAA_MODS=0`. Then the loader is not in the way at all.
 
 Seen in the running game on January 1, 2027: a menu package with moved tiles, on the original game and with Revamped. The same program and the same game folder
@@ -123,7 +209,18 @@ files on top of Revamped, without the game's cache. New files: Revamped brings 1
 `MONTAN_MixAndMatch`, for FCS teams that somebody puts into the game by changing its team table. As single files they work like in Revamped's own archive: with Alabama's
 short name changed to `MONTAN` in a test mod, Change Uniform shows Montana's uniforms. In a DLC folder the game does not find such a list, neither as
 `.xml.edat` nor as `.ast.edat`. Tested on made-up files only: a
-uniform in a DLC folder, and a mod below Revamped. Not tried without the game's cache: a match.
+uniform in a DLC folder, and a mod below Revamped.
+
+Later that day, in the running game:
+
+- A whole match with the full Revamped mod, played by the computer: Mississippi State at Alabama, two-minute quarters and overtime. 81,000 pictures, no fault, one
+  pause over a quarter second after the loading.
+- Three mods with a new preset for Alabama each, two with the whole list and one with a list of its own, together with two broken mods, on Revamped and on
+  the original game: all three presets with their jerseys, and nothing of the broken ones.
+- A mod of 1 GB, which puts Alabama's home jersey behind 4 GB.
+- Two starts cut off before the main menu: the third switched the new mod off and said so.
+
+All of it from folders with German and Japanese letters in their names. Not tried: a match in a uniform that a mod added.
 
 Only `ppu_fs.cpp`'s folder listing knows about mods. The game lists folders in no other way.
 
@@ -132,4 +229,4 @@ Only `ppu_fs.cpp`'s folder listing knows about mods. The game lists folders in n
 - **One picture inside a package.** A mod replaces a whole package, such as a jersey with all its textures: [ASSET-5](roadmap.md#asset-5).
 - **Changing mods while the game runs.** The list is read at the start. The [Mods screen](menus.md#the-mods-screen) starts the game again by itself.
 - **Code mods** (`.dll`) and changes to single rows of data: [CODE-3](roadmap.md#code-3), [ASSET-6](roadmap.md#asset-6).
-- **Settings of a mod**, needed other mods, and saves that remember their mods: [ASSET-9](roadmap.md#asset-9).
+- **Settings of a mod**, and saves that remember their mods: [ASSET-9](roadmap.md#asset-9).

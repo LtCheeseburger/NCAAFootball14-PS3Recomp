@@ -111,7 +111,7 @@ void ps3_indirect_call(ppu_context* ctx);
 extern PPU_THREAD_LOCAL void (*g_trampoline_fn)(void*);
 void ps3_host_quit(const char* why);
 extern int ps3_host_exit_code;                                   /* cellSysutil.c */
-void ncaa_report_closing(void);
+bool ncaa_report_closing(void);
 }
 
 namespace {
@@ -134,6 +134,14 @@ uint32_t game(ppu_context* ctx, uint32_t fn, uint32_t with)
 
 enum { RESTART = 75 };                                           /* exit code: tools/run_game.bat starts the game again */
 std::vector<ncaa_mod_entry> list;                                /* the Mods screen: the first row wins, so the other way round than mods.txt */
+
+/* A text that fits on the page beside the list. The launcher has room for all of it. */
+static std::string brief(const std::string& s)
+{
+    if (s.size() <= 150) return s;
+    const size_t end = s.rfind(' ', 120);
+    return s.substr(0, end == std::string::npos ? 120 : end) + " ... The launcher says more.";
+}
 
 /* PC Settings. a: an option, or a page; b: more. */
 std::string setting(const std::string& what, const std::string& a, const std::string& b)
@@ -189,6 +197,7 @@ std::string command(const std::string& what, const std::string& a, const std::st
         if (what == "restart") ps3_host_exit_code = RESTART;
         ncaa_report_closing(); ps3_host_quit(what == "exit" ? "Exit Game in the menus" : "restart for the menus");
     }
+    else if (what == "main-menu") ncaa_mods_arrived();
     else if (what == "mods") {
         list = ncaa_mods_list(); std::reverse(list.begin(), list.end());
         built_in(list);
@@ -203,7 +212,7 @@ std::string command(const std::string& what, const std::string& a, const std::st
         if (b == "on") return m.on ? "1" : "0";
         if (b == "locked") return m.locked ? "1" : "0";
         if (b == "version") return m.version;
-        if (b == "about") return m.name + (m.version.empty() ? "" : "\n" + m.version) + (m.author.empty() ? "" : "\nby " + m.author) + (m.about.empty() ? "" : "\n\n" + m.about);
+        if (b == "about") return m.name + (m.version.empty() ? "" : "\n" + m.version) + (m.author.empty() ? "" : "\nby " + m.author) + (!m.problem.empty() ? "\n\nProblem: " + brief(m.problem) : m.about.empty() ? "" : "\n\n" + m.about);
     }
     else if (what == "mod-switch" && row < list.size() && list[row].good && !list[row].locked) list[row].on = !list[row].on;
     else if (what == "mod-move") {

@@ -16,7 +16,7 @@ CALL = re.compile(r'(?<![\w.>])(fread|fread_s|fgets|_read|ReadFile|ReadFileEx|Re
 # file: calls that fill the program's own memory (or change the protection of memory that is not the game's, or run before it does)
 OWN = {
     'game/main.cpp': {'VirtualAlloc': 2},                    # the arena itself; its first-touch handler, behind the watch's own
-    'game/mods.cpp': {'ReadFile': 1, 'fgets': 2, 'fread': 1}, # read() runs inside fs_timed_read, whose callers announce; mods.txt twice; mod.json
+    'game/mods.cpp': {'ReadFile': 1, 'fread': 1},            # read() runs inside fs_timed_read, whose callers announce; the loader's own small files
     'game/options.cpp': {'fread': 1},                        # picture.txt and performance.txt
     'game/menus.cpp': {'fgets': 1},                          # edition.txt
     'game/perf_log.cpp': {'DeviceIoControl': 1},
@@ -32,7 +32,7 @@ OWN = {
     'runtime/syscalls/lv2_register.c': {'fread': 1},
     'libs/codec/cellGifDec.c': {'fread': 1}, 'libs/codec/cellJpgDec.c': {'fread': 1}, 'libs/codec/cellPngDec.c': {'fread': 1},
     'libs/filesystem/cellFsUtility.c': {'fread': 1},
-    'libs/filesystem/edat.c': {'fread': 6},
+    'libs/filesystem/edat.c': {'fread': 7},
     'libs/font/cellFont.c': {'fread': 1},
     'libs/input/cellPad.c': {'fgets': 1},
     'libs/network/cellHttp.c': {'recv': 1},

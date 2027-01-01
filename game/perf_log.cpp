@@ -33,6 +33,7 @@
 #include "mods.h"
 #ifdef NCAA_NO_MODS       /* rsx_replay, which has no mod loader */
 const char* ncaa_mods_names(void) { return "none"; }
+const char* ncaa_mods_recent(void) { return ""; }
 #endif
 #pragma comment(lib, "dxgi.lib")
 #pragma comment(lib, "powrprof.lib")
@@ -486,8 +487,9 @@ extern "C" void ncaa_describe_run(char* to, size_t size)
 {
     static const std::string cpu = processor();      /* made at the start: a crashed program may have no heap left */
     const int scene = s_scene.load();
-    _snprintf_s(to, size, _TRUNCATE, "build: %s, commit %s\r\nmods: %s\r\n%sscene: %s, %u draws in the last frame\r\n", NCAA_VERSION, NCAA_COMMIT, ncaa_mods_names(),
-                cpu.c_str(), scene < 0 ? "unknown" : scene == MENU ? "menu or loading" : SCENE[scene], s_draws.load());
+    const char* const last = ncaa_mods_recent();
+    _snprintf_s(to, size, _TRUNCATE, "build: %s, commit %s\r\nmods: %s\r\n%s%s%s%sscene: %s, %u draws in the last frame\r\n", NCAA_VERSION, NCAA_COMMIT, ncaa_mods_names(),
+                *last ? "files of mods read last: " : "", last, *last ? "\r\n" : "", cpu.c_str(), scene < 0 ? "unknown" : scene == MENU ? "menu or loading" : SCENE[scene], s_draws.load());
 }
 
 extern "C" void ncaa_perf_start(void)

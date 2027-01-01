@@ -308,7 +308,7 @@ static unsigned ncaa_processors(void)
     if (!n) { SYSTEM_INFO si; GetSystemInfo(&si); n = si.dwNumberOfProcessors; }
     return n;
 }
-extern "C" void ncaa_report_closing(void);      /* game/crash_report.cpp: closing a frozen game writes its report */
+extern "C" bool ncaa_report_closing(void);      /* game/crash_report.cpp: closing a frozen game writes its report. True: it was frozen */
 extern "C" volatile long g_ncaa_test_freeze;   /* game/crash_report.cpp: NCAA_REPORT_TEST=freeze */
 
 static DWORD WINAPI frame_clock(LPVOID)
@@ -426,7 +426,7 @@ static DWORD WINAPI frame_clock(LPVOID)
                 rsx_ok = 0;              /* window closed */
                 /* ...so quit, as the console's Quit Game does, instead of
                  * leaving the game running with no window. */
-                ncaa_report_closing();
+                ncaa_mods_closed(ncaa_report_closing());
                 ps3_host_quit("window closed");
                 continue;
             }
@@ -631,7 +631,7 @@ int main(int argc, char** argv)
     { const char *disc = getenv("PS3_VFS_ROOT"), *hdd = getenv("PS3_HDD0_ROOT");       /* before the first game file is opened */
       char update[1024] = ""; if (hdd && *hdd) snprintf(update, sizeof update, "%s/game/BLUS31159", hdd);
       ncaa_menus_start();     /* our entries in the game's menus, which the mod loader puts in place */
-      ncaa_mods_start(disc, update); }
+      ncaa_mods_start(disc, update, argv[1]); }
     ncaa_slow_frames_start();
     ncaa_perf_start();        /* the performance log (NCAA_PERF_LOG=0: off) */
     ncaa_shaders_start();     /* pipelines built ahead of time, during the intro and the menus */
