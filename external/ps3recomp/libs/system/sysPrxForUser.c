@@ -199,7 +199,8 @@ void sys_process_exit(s32 exitcode)
     /* The host asked for the end (ps3_host_quit) and may want another code than the title's. */
     extern int ps3_host_quitting(void);
     extern int ps3_host_exit_code;
-    exit(ps3_host_quitting() && ps3_host_exit_code ? ps3_host_exit_code : exitcode);
+    extern void ps3_host_end(int code);
+    ps3_host_end(ps3_host_quitting() && ps3_host_exit_code ? ps3_host_exit_code : exitcode);
 }
 
 s32 sys_process_getpid(void)

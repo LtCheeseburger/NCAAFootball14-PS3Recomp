@@ -1130,3 +1130,12 @@ through those pages again and again, 7 of 11 rounds went wrong with the old comp
 that the comparison was at fault.
 
 `TEX_CSUM_WORD=1` is the old way. On four recorded frames the pictures are the same byte for byte, and so is the time per frame. Test: `tools/test_dynamic_texture_checksum.py`. Upstream candidate: yes.
+
+## Closing the program cannot hang
+
+`libs/system/cellSysutil.c/.h` (`ps3_host_end`, new), `sysPrxForUser.c`. The process ended with `exit()`. On Windows that can wait for ever: the title's threads still run while the handlers and destructors take
+things apart, and then Windows stops those threads wherever they are, perhaps inside a driver or the heap, whose own clean-up waits for them. The window is gone, and the program stays in memory. Now the
+handlers run and the files are written out, for two seconds at most, and then Windows ends the process without asking its parts. Saves are finished before any of this, as they were.
+
+NCAA 14 stayed in memory after one of about thirty closings, in Revamped, after a match. Where it hung was not seen, so this is the cure for the whole kind and not for a known cause. Test: `test_host_end.c`,
+where a hang of both kinds ends in time and `exit()` stays for ever. `PS3_QUIT_PLAIN=1` is the old way. Upstream candidate: yes.

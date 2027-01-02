@@ -733,6 +733,33 @@ s32 cellSysutilIsMeetingApp(void)
 /* What this process ends with after ps3_host_quit, also when the title ends itself on request. Set it before the call. */
 int ps3_host_exit_code = 0;
 
+/* End the process. On Windows exit() may never come back: the guest's threads still run while the atexit handlers and the
+ * C++ destructors take things apart, and ExitProcess then stops those threads wherever they are, perhaps inside a driver or
+ * the heap, whose own clean-up waits for them for ever. The window is gone by then, and the program stays in memory. So:
+ * the handlers run and the files are flushed, but for no longer than two seconds, and then Windows ends the process without
+ * asking anybody in it. PS3_QUIT_PLAIN=1 is the plain exit(). */
+#ifdef _WIN32
+#include <process.h>
+static DWORD WINAPI end_late(LPVOID code)
+{
+    Sleep(2000);
+    TerminateProcess(GetCurrentProcess(), (UINT)(UINT_PTR)code);
+    return 0;
+}
+#endif
+void ps3_host_end(int code)
+{
+#ifdef _WIN32
+    const char* e = getenv("PS3_QUIT_PLAIN");
+    if (!(e && *e == '1')) {
+        HANDLE h = CreateThread(NULL, 0, end_late, (LPVOID)(UINT_PTR)(UINT)code, 0, NULL);
+        if (h) { CloseHandle(h); _cexit(); }                     /* the handlers and the files, without the end */
+        TerminateProcess(GetCurrentProcess(), (UINT)code);
+    }
+#endif
+    exit(code);
+}
+
 #ifdef _WIN32
 static DWORD WINAPI host_quit_thread(LPVOID unused)
 #else
@@ -775,7 +802,7 @@ static void* host_quit_thread(void* unused)
     printf("[quit] the game did not exit on its own; ending it (save in flight: %s, waited %d ms) -> exit %d\n",
            ps3_savedata_busy() ? "yes, gave up" : "no", waited, ps3_host_exit_code);
     fflush(NULL);
-    exit(ps3_host_exit_code);
+    ps3_host_end(ps3_host_exit_code);
 #ifdef _WIN32
     return 0;
 #else
@@ -800,5 +827,5 @@ void ps3_host_quit(const char* why)
     if (pthread_create(&th, NULL, host_quit_thread, NULL) == 0) { pthread_detach(th); return; }
 #endif
     fflush(NULL);
-    exit(ps3_host_exit_code);
+    ps3_host_end(ps3_host_exit_code);
 }

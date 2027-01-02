@@ -137,6 +137,8 @@ void cellSysutilQueueEvent(int slot, u32 status, u32 param);
  * does nothing. ps3_host_quitting(): 1 once asked. */
 void ps3_host_quit(const char* why);
 int  ps3_host_quitting(void);
+/* exit() that cannot hang. */
+void ps3_host_end(int code);
 
 /* value_ea / buf_ea are GUEST addresses, not host pointers: both write into
  * the title's own memory through vm_write*. Spelt u32 so a caller cannot
