@@ -99,7 +99,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('--host', required=True)
     ap.add_argument('--out', required=True, help='a new folder')
-    ap.add_argument('--name', default='NCAA14-ModTest-Alpha')
+    ap.add_argument('--name', default='NCAA14-ModTest-Alpha-2')
     ap.add_argument('--no-zip', action='store_true')
     a = ap.parse_args()
     out = os.path.join(os.path.abspath(a.out), a.name)

@@ -22,7 +22,7 @@ These can't update themselves. Do it by hand once:
 2. Close the game and the launcher.
 3. Copy everything in the new folder into your old folder. Let Windows replace the files.
 
-You don't need a new setup for ModTest-Alpha.
+You don't need a new setup for ModTest-Alpha or ModTest-Alpha-2.
 
 To get a copy of your game files that belongs to the recomp, click **Copy the game files here** in the launcher afterward. [ASTra](Make-a-mod-with-ASTra.md) can then change them without touching your originals.
 

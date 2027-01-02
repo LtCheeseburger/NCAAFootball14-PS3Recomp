@@ -1,8 +1,26 @@
-NCAA Football 14 for Windows: test release "ModTest-Alpha", January 1
-=====================================================================
+NCAA Football 14 for Windows: test release "ModTest-Alpha-2", January 2
+=======================================================================
 
 This package holds NO game code and NO game data. It turns YOUR OWN copy of
 NCAA Football 14 (PS3, BLUS31159) into a PC version, on your PC, once.
+
+New on January 2
+  - After setup the launcher asks for College Football Revamped. Choose
+    cfbr-v21.cfbrmod, and it is installed over the copy of your game files:
+    always on, with a lock in the list of mods. It does not ask when you have
+    it already. Keep your own folders: only they bring the original game back.
+  - A Dynasty could stop for ever while it loaded. The cause is found and
+    fixed.
+  - A logo on the field could be noise for a whole match. That is fixed.
+  - The crowd no longer flickers through its poses with a frame rate above 60.
+  - Questions the PS3 itself used to ask, such as about a damaged save, are
+    shown now, and you answer them.
+  - A controller that runs flat or comes unplugged in a match pauses the game.
+  - "Exit Game" is called "Quit" and has the game's red button, "Mods" has a
+    picture of its own, and the game always closes completely.
+  From ModTest-Alpha: press the gold update button in the launcher. By hand,
+  copy everything in this ZIP's folder into your old folder. No new setup is
+  needed, and Revamped in your list of mods keeps working.
 
 New on January 1
   - In rare moments a shape or texture could be drawn from data that was
@@ -25,9 +43,7 @@ New on January 1
     after that. Already set up? Press "Copy the game files here".
   - The launcher says when there is a newer release, and installs it if you
     want. From now on you need not copy files yourself.
-  - After setup the launcher asks for College Football Revamped and installs
-    it over the copy of your game files. Keep your own folders: only they
-    bring the original game back. The ranking is called CFP with it.
+  - With College Football Revamped, the ranking is called CFP.
   If you have the release of December 30 or 31: copy everything in this
   ZIP's folder into your old folder and let Windows replace the files.
   Your setup, settings and saves stay. No new setup is needed.

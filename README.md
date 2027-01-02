@@ -13,7 +13,7 @@ built on [ps3recomp](https://github.com/sp00nznet/ps3recomp) with a D3D12 backen
 
 ## Status
 
-**January 1, 2027 · [ModTest-Alpha](https://github.com/LtCheeseburger/NCAAFootball14-PS3Recomp/releases/tag/ModTest-Alpha) · Windows x64**
+**January 2, 2027 · [ModTest-Alpha-2](https://github.com/LtCheeseburger/NCAAFootball14-PS3Recomp/releases/tag/ModTest-Alpha-2) · Windows x64**
 
 > **Have a different PC? [Send a performance log](docs/perf-test.md).** The game writes one small text
 > file per run. It shows us what holds the frame rate back on your processor and graphics card.
@@ -26,7 +26,7 @@ versions up to December 25. The program of this release started ten times in a r
 quarters without a fault, on the same PC, with Revamped and five more mods switched on. Nobody has played it by hand for long yet. Expect crashes and freezes. Every mode opens, but a
 Road to Glory career was only played for one game. Online play and Ultimate Team are not available: [every screen](docs/screens.md).
 
-The [release](https://github.com/LtCheeseburger/NCAAFootball14-PS3Recomp/releases/tag/ModTest-Alpha) is a ZIP with a
+The [release](https://github.com/LtCheeseburger/NCAAFootball14-PS3Recomp/releases/tag/ModTest-Alpha-2) is a ZIP with a
 setup program. `ncaa14.exe` holds only our own code. The recompiled game, `game.dll`, is made on your PC
 from your own copy: [how that works](docs/setup-program.md).
 
@@ -60,7 +60,7 @@ You need Windows 10 or 11 x64, a Direct3D 12 graphics card, 8 GB of memory (16 i
 setup, your own disc dump (BLUS31159), the official v1.02 update, and RPCS3 to decrypt the update's program once.
 
 1. Install the v1.02 update in RPCS3 ([where to get it](wiki/Set-up-the-game.md#1-get-the-update)) and decrypt its `USRDIR\EBOOT.BIN`: [steps](wiki/Set-up-the-game.md#2-decrypt-the-program).
-2. Download the ZIP from the [release page](https://github.com/LtCheeseburger/NCAAFootball14-PS3Recomp/releases/tag/ModTest-Alpha)
+2. Download the ZIP from the [release page](https://github.com/LtCheeseburger/NCAAFootball14-PS3Recomp/releases/tag/ModTest-Alpha-2)
    and extract all of it to a folder of your own.
 3. Start `NCAA14-Launcher.exe`, choose the disc folder, the update folder and the decrypted `EBOOT.ELF`, and press **SET UP**.
    It runs once and shows about how long is left: 7 minutes on a Ryzen 9 9900X, longer on smaller PCs.
@@ -96,7 +96,7 @@ git clone https://github.com/LtCheeseburger/NCAAFootball14-PS3Recomp.git
 cd NCAAFootball14-PS3Recomp
 ```
 
-The source ZIP from GitHub works as well. For exactly the release, add `--branch ModTest-Alpha` and follow the README inside.
+The source ZIP from GitHub works as well. For exactly the release, add `--branch ModTest-Alpha-2` and follow the README inside.
 
 0. At any point, `python -I tools\check_setup.py` lists what is still missing or wrong, names the file, and says how to fix it.
 1. Decrypt the v1.02 EBOOT to `inputs\EBOOT.ELF` (steps and expected SHA-256 in [docs/inputs.md](docs/inputs.md)).

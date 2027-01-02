@@ -620,7 +620,7 @@ impl Launcher {
     fn version_line(&mut self, ui: &mut egui::Ui, busy: bool) {
         let (mut look, mut get, mut apply, mut later) = (false, false, false, false);
         ui.horizontal(|ui| {
-            let tag = self.tag.as_deref().unwrap_or("ModTest-Alpha").to_uppercase();
+            let tag = self.tag.as_deref().unwrap_or("ModTest-Alpha-2").to_uppercase();
             ui.label(RichText::new(format!("PC RECOMPILATION  ·  {tag}")).color(GOLD).strong());
             if self.tag.is_none() || busy { return; }
             match &self.update {
