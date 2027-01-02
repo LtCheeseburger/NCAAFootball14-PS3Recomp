@@ -134,7 +134,12 @@ enum Mod {
 
 /// What setup's progress bar is showing.
 #[derive(Clone, Copy, Default, PartialEq)]
-enum Job { #[default] Setup, Copy, Download, Update }
+enum Job { #[default] Setup, Copy, Cfbr, Download, Update }
+
+impl Job {
+    /// Runs tools/setup_game.py, which continues where it was when it was stopped.
+    fn of_setup(self) -> bool { matches!(self, Job::Setup | Job::Copy | Job::Cfbr) }
+}
 
 /// A newer release on GitHub (tools/update.py). `ready`: downloaded, with the number of files it changes and whether setup must run again.
 struct Update { tag: String, bytes: u64, ready: Option<(usize, bool)> }
@@ -162,6 +167,8 @@ struct Launcher {
     elf: String,
     game_update: String,
     copy: bool,            // setup copies the game files into the folder game beside this program
+    cfbr: String,          // the file of College Football Revamped that was chosen last
+    without: bool,         // Play without it was pressed: it is not asked for again
     ready: bool,
     status: String,
     problems: Vec<String>,
@@ -263,7 +270,7 @@ impl Launcher {
     fn save_paths(&self) {
         let dir = self.root.join("run");
         let _ = fs::create_dir_all(&dir);
-        let _ = fs::write(dir.join("launcher.txt"), format!("{}\n{}\n{}\ncopy={}\n", self.disc, self.elf, self.game_update, self.copy as u8));
+        let _ = fs::write(dir.join("launcher.txt"), format!("{}\n{}\n{}\ncopy={}\ncfbr={}\nwithout-cfbr={}\n", self.disc, self.elf, self.game_update, self.copy as u8, self.cfbr, self.without as u8));
     }
 
     fn command(&self, program: PathBuf) -> Command {
@@ -298,8 +305,40 @@ impl Launcher {
                 return;
             }
         }
-        let args: &[&str] = if job == Job::Copy { &[r"tools\setup_game.py", "--copy-only"] } else { &[r"tools\setup_game.py"] };
+        let file = self.cfbr.clone();
+        let args: &[&str] = match job {
+            Job::Copy => &[r"tools\setup_game.py", "--copy-only"],
+            Job::Cfbr => &[r"tools\setup_game.py", "--copy-only", "--cfbr", &file],
+            _ => &[r"tools\setup_game.py"],
+        };
         self.start_job(job, args, "setup.log");
+    }
+
+    /// The game is set up, and College Football Revamped is neither in its files nor switched on as a mod.
+    fn lacks_cfbr(&self) -> bool { self.ready && self.edition.kind != "cfbr" && !self.mods.iter().any(|m| m.on && m.about.id == "cfbr") }
+
+    /// Its install was stopped: some of the files in the folder game are its own, others still the original (tools/install_cfbr.py).
+    fn cfbr_unfinished(&self) -> bool {
+        let own = self.root.join("game/built-in");
+        own.join("files.txt").is_file() && !own.join("mod.json").is_file() && !elsewhere(&self.root, self.disc.trim())
+    }
+
+    /// Asks for the file of College Football Revamped. What is found goes over the copy of the game files at once.
+    fn find_cfbr(&mut self) {
+        let d = rfd::FileDialog::new().set_title("Find cfbr-v21.cfbrmod").add_filter("College Football Revamped (.cfbrmod)", &["cfbrmod"]);
+        let Some(file) = match Path::new(&self.cfbr).parent() { Some(p) if p.is_dir() => d.set_directory(p), _ => d }.pick_file() else { return };
+        self.problems.clear();
+        match mods::open(&file) {
+            Ok(p) if p.about.id == "cfbr" => self.install_cfbr(&file),
+            Ok(p) => self.status = format!("This is {}, not College Football Revamped. Other mods are installed with the button Mods.", p.about.title()),
+            Err(e) => self.status = e,
+        }
+    }
+
+    fn install_cfbr(&mut self, file: &Path) {
+        self.cfbr = file.to_string_lossy().into_owned();
+        self.without = false;
+        self.start_setup(Job::Cfbr);
     }
 
     /// Runs a script that tells its steps and its progress in lines that begin with @.
@@ -318,7 +357,7 @@ impl Launcher {
         let mut child = match child {
             Ok(c) => c,
             Err(e) => {
-                self.status = format!("{} could not start: {e}", if matches!(job, Job::Setup | Job::Copy) { "Setup" } else { "The update" });
+                self.status = format!("{} could not start: {e}", if job.of_setup() { "Setup" } else { "The update" });
                 return;
             }
         };
@@ -348,7 +387,7 @@ impl Launcher {
                 .creation_flags(NO_WINDOW)
                 .status();
             let _ = child.wait();
-            self.status = if matches!(s.job, Job::Setup | Job::Copy) { "Setup stopped. It continues where it was when you start it again." } else { "The download was stopped. Nothing was changed." }.into();
+            self.status = if s.job.of_setup() { "Setup stopped. It continues where it was when you start it again." } else { "The download was stopped. Nothing was changed." }.into();
         }
     }
 
@@ -374,22 +413,34 @@ impl Launcher {
         if let Ok(Some(code)) = child.try_wait() {
             while let Ok(l) = rx.recv_timeout(Duration::from_millis(200)) { take(l, s); }
             /* The copy comes first and is whole when setup names it, also when a later step fails. */
-            let moved = !s.folders.is_empty();
+            let before = (self.disc.clone(), self.game_update.clone(), self.elf.clone());
             for (kind, path) in std::mem::take(&mut s.folders) {
                 match kind.as_str() { "disc" => self.disc = path, "update" => self.game_update = path, "elf" => self.elf = path, _ => {} }
             }
+            let moved = before != (self.disc.clone(), self.game_update.clone(), self.elf.clone());
             if s.done && s.job == Job::Download {
                 if let Some(u) = self.update.as_mut() { u.ready = s.ready; }
             } else if s.done && s.job == Job::Update {
                 self.restart = true;
             } else if s.done {
-                let here = if moved { " The game files are in the folder game now, and the game reads them there. Your own folders are no longer needed." } else { "" };
-                self.status = if s.job == Job::Copy { here.trim_start().into() } else { format!("Setup is complete.{here}") };
+                let here = if moved { " The game files are in the folder game now, and the game reads them there. It no longer needs your own folders." } else { "" };
                 let found = Edition::read(&self.root);
-                let found = found.says(&self.mods);
-                if s.job == Job::Setup && !found.is_empty() { self.status += &format!("\n{found}"); }
+                self.status = match s.job {
+                    Job::Copy => here.trim_start().into(),
+                    Job::Cfbr => format!("College Football Revamped {} is in your game files now. Keep your own disc and update folders: only they bring the original game back.{here}", found.version).replace("  ", " "),
+                    _ => format!("Setup is complete.{here}"),
+                };
+                /* The original game needs no words: the screen asks for College Football Revamped next. */
+                if s.job == Job::Setup && found.kind != "base" && !found.text.is_empty() { self.status += &format!("\n{}", found.text); }
+                /* The rosters that it brings, once: then they are the player's. */
+                let brought = self.root.join("game/built-in/saves");
+                if brought.is_dir() {
+                    let all = saves::bring_in(&saves::root(&self.home), &brought);
+                    if all.iter().all(|r| r.is_ok()) { let _ = fs::remove_dir_all(&brought); }
+                    for line in all { self.status += &format!("\n{}", line.unwrap_or_else(|e| e)); }
+                }
             } else {
-                self.status = s.failed.clone().unwrap_or(format!("{} ended early ({code}).", if matches!(s.job, Job::Setup | Job::Copy) { "Setup" } else { "The update" }));
+                self.status = s.failed.clone().unwrap_or(format!("{} ended early ({code}).", if s.job.of_setup() { "Setup" } else { "The update" }));
                 let bad: Vec<String> = s.lines.iter()
                     .filter(|l| l.contains("  BAD ") || l.contains("Fix: "))
                     .map(|l| l.replace("  BAD  ", "").trim().to_owned()).collect();
@@ -398,6 +449,7 @@ impl Launcher {
             self.setup = None;
             self.save_paths();
             self.check_ready();
+            self.mods = mods::list(&self.mods_dir());       /* setup switches off a mod that is in the game files now */
         }
     }
 
@@ -466,10 +518,12 @@ impl Launcher {
             let by = if p.about.author.is_empty() { String::new() } else { format!(" by {}", p.about.author) };
             ui.label(RichText::new(p.about.title()).strong());
             note(ui, &format!("{} files, {}{by}.", p.count(), mods::size(p.bytes())));
-            note(ui, "It goes to the folder mods beside this program. Your game files are not changed, and you can switch it off or remove it at any time.");
+            let over = p.about.id == "cfbr";       /* it becomes a part of the game files, as at setup */
+            note(ui, if over { "It goes over the copy of your game files in the folder game and is always on from then. Your own folders are not changed." }
+                else { "It goes to the folder mods beside this program. Your game files are not changed, and you can switch it off or remove it at any time." });
             if p.skipped > 0 { note(ui, &format!("{} of its files are programs or do not belong to the game. They are left out.", p.skipped)); }
-            if p.about.id == "cfbr" && self.edition.kind == "cfbr" { note(ui, &self.edition.text); }
-            if self.mods.iter().any(|m| m.about.id == p.about.id) { note(ui, "You have this mod already. The new one takes its place."); }
+            if over && self.edition.kind == "cfbr" { note(ui, &self.edition.text); }
+            if !over && self.mods.iter().any(|m| m.about.id == p.about.id) { note(ui, "You have this mod already. The new one takes its place."); }
             for need in &p.about.needs {
                 if self.mods.iter().any(|m| m.on && m.about.id == *need) || (need == "cfbr" && self.edition.kind == "cfbr") { continue; }
                 let name = self.mods.iter().find(|m| m.about.id == *need).map_or(if need == "cfbr" { "College Football Revamped" } else { need }, |m| &m.about.name);
@@ -481,7 +535,9 @@ impl Launcher {
                 cancel = ui.button("Cancel").clicked();
             });
             if !self.status.is_empty() { ui.label(&self.status); }
-            if go { if let Some(Mod::Ask(p)) = self.package.take() { self.install_package(p); } }
+            if go { if let Some(Mod::Ask(p)) = self.package.take() {
+                if over { self.mods_open = false; self.install_cfbr(&p.file); } else { self.install_package(p); }
+            } }
             if another { self.choose_package(); }
             if cancel { self.package = None; }
             return;
@@ -896,7 +952,7 @@ impl eframe::App for Launcher {
                 });
                 if !busy && self.files_elsewhere() {
                     if self.ready {
-                        if ui.button("Copy the game files here").on_hover_text("Into the folder game beside this program. The game then reads them there, and your own folders are no longer needed.").clicked() {
+                        if ui.button("Copy the game files here").on_hover_text("Into the folder game beside this program. The game then reads them there and no longer needs your own folders.").clicked() {
                             self.start_setup(Job::Copy);
                         }
                     } else {
@@ -916,8 +972,19 @@ impl eframe::App for Launcher {
                         ui.label(RichText::new(minutes(s.left)).color(GREY));
                     });
                     if s.job == Job::Setup { ui.label(RichText::new("You can use the PC meanwhile. This is needed once.").small().color(GREY)); }
+                } else if self.cfbr_unfinished() {
+                    ui.label("The install of College Football Revamped was stopped halfway.");
+                    if ui.add_sized(big, gold("CONTINUE")).clicked() {
+                        if Path::new(&self.cfbr).is_file() { self.start_setup(Job::Cfbr); } else { self.find_cfbr(); }
+                    }
+                } else if self.lacks_cfbr() && !self.without && self.game.is_none() {
+                    ui.label(RichText::new("Next: College Football Revamped").strong());
+                    ui.label(RichText::new("Find the file cfbr-v21.cfbrmod. It is then unpacked over the copy of your game files and is always on. Your own folders are not changed.").small().color(GREY));
+                    if ui.add_sized(big, gold("FIND cfbr-v21.cfbrmod")).clicked() { self.find_cfbr(); }
+                    if ui.button("Play without it").on_hover_text("The original game. You can still add it later.").clicked() { self.without = true; self.status.clear(); self.save_paths(); }
                 } else if self.ready {
                     if ui.add_enabled_ui(!busy, |ui| ui.add_sized(big, gold("PLAY"))).inner.clicked() { self.play(); }
+                    if !busy && self.lacks_cfbr() && ui.button("Add College Football Revamped…").clicked() { self.find_cfbr(); }
                     ui.label(RichText::new("Road to Glory was only tried for one game. Online and Ultimate Team are not available.").small().color(GREY));
                 } else if ui.add_sized(big, gold("SET UP")).clicked() {
                     self.start_setup(Job::Setup);
@@ -970,6 +1037,8 @@ fn main() -> eframe::Result {
         let mut next = |var: &str| lines.next().filter(|s| !s.is_empty()).or_else(|| env::var(var).ok()).unwrap_or_default();
         let (disc, elf, game_update) = (next("NCAA14_DISC"), next("NCAA_ELF"), next("NCAA14_GAME"));
         let copy = !saved.lines().any(|l| l == "copy=0");
+        let cfbr = saved.lines().find_map(|l| l.strip_prefix("cfbr=")).unwrap_or_default().to_owned();
+        let without = saved.lines().any(|l| l == "without-cfbr=1");
         let tag = fs::read(root.join("release.json")).ok().and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok())
             .and_then(|v| v.get("tag").and_then(|t| t.as_str()).map(str::to_owned));
         let picture = |name: &str, png: &[u8]| -> Result<egui::TextureHandle, image::ImageError> {
@@ -1008,7 +1077,7 @@ fn main() -> eframe::Result {
                 o
             }
         };
-        let mut l = Launcher { home, picture, picture_open: false, perf, perf_open: false, pc, last: None, root, disc, elf, game_update, copy, ready: false, status: String::new(), problems: vec![],
+        let mut l = Launcher { home, picture, picture_open: false, perf, perf_open: false, pc, last: None, root, disc, elf, game_update, copy, cfbr, without, ready: false, status: String::new(), problems: vec![],
             game: None, setup: None, package: None, mods: vec![], mods_open: false, removing: None, edition: Edition::default(), tag, update: None, asked: None, restart: false, saves: None, backdrop, logo };
         l.check_ready();
         mods::tidy(&l.mods_dir());

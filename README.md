@@ -66,11 +66,12 @@ setup, your own disc dump (BLUS31159), the official v1.02 update, and RPCS3 to d
    It runs once and shows about how long is left: 7 minutes on a Ryzen 9 9900X, longer on smaller PCs.
    You can use the PC meanwhile, and it continues where it was if you stop it. Setup copies your game files into the folder
    `game` beside the program (7 to 10 GB), and the game reads them there: [how](docs/setup-program.md#the-folder-game).
-4. Press **PLAY**. Then please [send the performance log](docs/perf-test.md).
+4. The launcher asks for College Football Revamped (`cfbr-v21.cfbrmod`). Find the file, and it is installed over that copy. Or press **Play without it**.
+5. Press **PLAY**. Then please [send the performance log](docs/perf-test.md).
 
-Your own dump of the original game is all it needs: the disc and EA's official v1.02 update. College Football Revamped is then a mod that you
-switch on and off. A copy that has it installed already, as people use it in RPCS3, works too: setup sees that, and it stays a fixed part of your
-game. [How setup tells](docs/setup-program.md#which-edition-the-files-are). If your copy has other mods in it, [go back to clean files](wiki/Set-up-the-game.md#if-your-copy-has-other-mods-in-it) first.
+Your own dump of the original game is all it needs: the disc and EA's official v1.02 update. College Football Revamped then goes over
+the copy and is always on: [how to get the file](wiki/Play-with-College-Football-Revamped.md). A copy that has it installed already, as people use it in RPCS3, works too: setup sees that and does not
+ask. [How setup tells](docs/setup-program.md#which-edition-the-files-are). If your copy has other mods in it, [go back to clean files](wiki/Set-up-the-game.md#if-your-copy-has-other-mods-in-it) first.
 
 **Mods** in the launcher installs mods (`.cfbrmod`) and switches them on and off. Your game files are not changed: [how](wiki/Install-and-manage-mods.md).
 To make your own, use [ASTra](https://github.com/LtCheeseburger/ASTra-Releases) 0.5.2 or newer: [how](wiki/Make-a-mod-with-ASTra.md).

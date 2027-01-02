@@ -7,7 +7,8 @@ setup program (launcher/) runs this and reads the lines that start with "@":
   @step <what happens now>     @progress <0-1000> <seconds left for the whole setup, or -1>
   @done                        @failed <one line>
   @folder <disc, update or elf> <where that is now>
-The game files are copied into the folder `game` first (copy_game.py); --copy-only does nothing else.
+The game files are copied into the folder `game` first (copy_game.py); --copy-only does nothing else. --cfbr names the file of
+College Football Revamped (cfbr-v21.cfbrmod), which the launcher asks for after setup: it goes over that copy (install_cfbr.py).
 A stopped setup continues with the files that are already compiled. The working
 files (about 3 GB) are deleted at the end, unless --keep is given.
 """
@@ -15,7 +16,7 @@ import argparse, ctypes, hashlib, math, os, re, shutil, subprocess, sys, threadi
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 if HERE not in sys.path: sys.path.insert(0, HERE)      # python -I leaves the script's folder out
-import build_game_dll, copy_game, ppu_rewrite
+import build_game_dll, copy_game, install_cfbr, ppu_rewrite
 ROOT = os.path.dirname(HERE)
 WORK = os.path.join(ROOT, 'build', 'setup')
 GEN = os.path.join(WORK, 'gen')
@@ -28,7 +29,7 @@ REF_LIFT = (3, 51, 1, 3, 2, 90, 2)
 REF_REWRITE, REF_COMPILE, REF_VIEW, REF_DELETE = (12, 24), (141, 14), 88, 5     # seconds, and how many ran at a time
 REF_LOOP = 0.024                                                                 # seconds for loop() there
 COPY_RATE = 120e6                # bytes a second, from one hard drive to another or to itself: a guess until the copy has begun
-DISK = ('copy', 'view', 'delete')       # steps that wait for the drive, not for the processor
+DISK = ('copy', 'mod', 'view', 'delete')       # steps that wait for the drive, not for the processor
 SAID = threading.Lock()
 
 
@@ -213,17 +214,47 @@ def run(cmd, marks=False, ref=None):
     return p.wait(), tail
 
 
-def copy_files(copy, plan):
-    """The game files go into the folder game, and everything after this takes them from there."""
-    if copy.need: step('copy', 'Copying your game files', plan)
-    try: now = copy.run(EST.report, say)
+def copy_files(copy, mod, plan):
+    """The game files go into the folder game, and everything after this takes them from there. College Football Revamped goes over
+    them; without it, and with the player's own folders chosen again, they are the original game again."""
+    back = not mod and os.path.isdir(install_cfbr.folder(ROOT)) and {'disc', 'update'} <= set(copy.parts)
+    if back:                                    # a stop on the way leaves it marked as unfinished
+        try: os.remove(os.path.join(install_cfbr.folder(ROOT), 'mod.json'))
+        except OSError: pass
+    try:
+        if copy.need: step('copy', 'Copying your game files', plan); plan = None
+        now = copy.run(EST.report, say)
+        if mod:
+            if mod.need: step('mod', f'Installing {mod.title} over the copy', plan)
+            mod.run(EST.report, say, copy.of_the_game)
+        elif back: install_cfbr.take_out(ROOT, copy.of_the_game(), say)
+    except install_cfbr.Bad as e: stop(str(e))
     except OSError as e: stop(f'The game files could not be copied: {e}')
-    if not copy.parts: return
+    if not copy.parts and not mod: return
     os.environ.update({v: now[k] for k, v in (('disc', 'NCAA14_DISC'), ('update', 'NCAA14_GAME'), ('elf', 'NCAA_ELF')) if now[k]})
+    os.environ.pop('NCAA_CFBR', None)
     code, _ = run([sys.executable, '-I', os.path.join(HERE, 'check_setup.py'), '--run'])
     if code: stop('The copy of the game files is not right. The list below says which file. Press the button to try again.')
     for kind, path in now.items():
         if path: say(f'@folder {kind} {path}')
+
+
+def choose_files(copying):
+    """What has to be copied, and what College Football Revamped brings."""
+    disc, update, elf = (os.environ.get(v) for v in ('NCAA14_DISC', 'NCAA14_GAME', 'NCAA_ELF'))
+    file, mod, leave = os.environ.get('NCAA_CFBR'), None, ()
+    here = all(p and copy_game.inside(p, os.path.join(ROOT, 'game')) for p in (disc, update))
+    if file:
+        # Only over the copy: the player's own files stay as they are.
+        if not copying and not here: stop(f'{install_cfbr.NAME} goes over the copy of your game files. Let setup make that copy first (--copy-only).')
+        try: mod = install_cfbr.Install(file, ROOT)
+        except install_cfbr.Bad as e: stop(str(e))
+        leave = mod.leave()
+    elif os.path.isdir(install_cfbr.folder(ROOT)):
+        outside = [p for p in (disc, update) if p and not copy_game.inside(p, ROOT)]
+        # Both folders chosen again: back to the original game. Only one of them: that half would not fit the other.
+        if len(outside) < 2: leave = {install_cfbr.key(install_cfbr.at(ROOT, n)) for n in install_cfbr.installed(ROOT)}
+    return copy_game.Copy(disc, update, elf, ROOT, leave) if copying or mod else None, mod
 
 
 def main():
@@ -233,24 +264,28 @@ def main():
     ap.add_argument('--jobs', type=int, default=0)
     ap.add_argument('--keep', action='store_true', help='keep the generated code and object files')
     ap.add_argument('--copy-only', action='store_true', help='copy the game files into the folder game and stop')
+    ap.add_argument('--cfbr', metavar='FILE', default=os.environ.get('NCAA_CFBR'), help='put College Football Revamped over that copy')
     ap.add_argument('--recipe', action='store_true', help='print what the build depends on and stop')
     a = ap.parse_args()
     if a.recipe:
         return print(recipe())
     os.environ['NCAA_ELF'] = os.path.abspath(a.elf)
+    if a.cfbr: os.environ['NCAA_CFBR'] = a.cfbr          # check_setup.py goes by it too
     py = sys.executable
 
     say('@step Checking your game files')
     say('@progress 0 -1')
     code, _ = run([py, '-I', os.path.join(HERE, 'check_setup.py'), '--run'])
     if code: stop('A game file is missing or not the right one. The list below says which, and what to do.')
-    copy = copy_game.Copy(os.environ.get('NCAA14_DISC'), os.environ.get('NCAA14_GAME'), os.environ['NCAA_ELF']) if copy_game.wanted() or a.copy_only else None
-    free, files = shutil.disk_usage(ROOT).free / 1e9, copy.need / 1e9 if copy else 0
-    need = files + (1 if a.copy_only else NEED_GB)
+    copy, mod = choose_files(copy_game.wanted() or a.copy_only)
+    free, files, theirs = shutil.disk_usage(ROOT).free / 1e9, copy.need / 1e9 if copy else 0, mod.need / 1e9 if mod else 0
+    room = files + (mod.room / 1e9 if mod else 0)
+    need = room + (1 if a.copy_only else NEED_GB)
     if free < need:
-        stop(f'{free:.0f} GB free on {os.path.splitdrive(ROOT)[0]}. Setup needs {need:.0f} GB' + (f', {files:.0f} of them for the copy of your game files.' if files >= 1 else ' for a while.'))
+        stop(f'{free:.0f} GB free on {os.path.splitdrive(ROOT)[0]}. Setup needs {need:.0f} GB' + (f', {room:.0f} of them for the game files.' if room >= 1 else ' for a while.'))
+    put = [('copy', [max(1., files * 1e9 / COPY_RATE)])] * (files > 0) + [('mod', [max(1., theirs * 1e9 / COPY_RATE)])] * (theirs > 0)
     if a.copy_only:
-        copy_files(copy, [('copy', [files * 1e9 / COPY_RATE])])
+        copy_files(copy, mod, put)
         EST.finish()
         say('@progress 1000 0')
         return say('@done')
@@ -271,12 +306,12 @@ def main():
     ours = bool(copy and 'update' in copy.parts) or os.path.normcase(os.path.abspath(os.environ.get('NCAA14_GAME') or '.')) == os.path.normcase(own)
     view = bool(os.environ.get('NCAA14_GAME')) and not ours and not os.path.isdir(os.path.join(ROOT, 'run', 'dev_hdd0', 'game', 'BLUS31159', 'USRDIR'))
     lift = [x * 8 / cores(jobs) if i == 1 else x for i, x in enumerate(REF_LIFT)]
-    plan = [('copy', [max(1., files * 1e9 / COPY_RATE)])] * (files > 0) + [('lift', lift)] * (not lifted) + [('rewrite', [planned(REF_REWRITE, given or ppu_rewrite.default_jobs())]),
+    plan = put + [('lift', lift)] * (not lifted) + [('rewrite', [planned(REF_REWRITE, given or ppu_rewrite.default_jobs())]),
             ('compile', [planned(REF_COMPILE, given or build_game_dll.default_jobs())])] + [('view', [REF_VIEW])] * view + [('delete', [REF_DELETE])] * (not a.keep)
     EST.guess = loop() / REF_LOOP
     threading.Thread(target=clock, daemon=True).start()
     if copy:
-        copy_files(copy, plan)
+        copy_files(copy, mod, plan)
         a.elf = os.environ['NCAA_ELF']
     if not lifted:
         step('lift', 'Translating the game program', plan)

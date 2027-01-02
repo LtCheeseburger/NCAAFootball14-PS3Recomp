@@ -1121,6 +1121,7 @@ static std::vector<std::string> switched_on(void)
 }
 
 /* College Football Revamped can also be part of the player's own game files (tools/check_setup.py). */
+static std::string built_in;        /* its mod.json, where setup put it over the copy of the game files */
 static bool cfbr_in_files(void)
 {
     const char* const dir = getenv("NCAA_OPTIONS");
@@ -1129,6 +1130,7 @@ static bool cfbr_in_files(void)
 
 void ncaa_mods_start(const char* disc, const char* update, const char* program)
 {
+    built_in = disc && *disc ? std::string(disc) + "\\..\\built-in\\mod.json" : "";
     const char* e = getenv("NCAA_MODS");
     if (!e || !*e || !strcmp(e, "0")) return;
     top = e; began = GetTickCount64();
@@ -1276,9 +1278,14 @@ bool ncaa_mods_changed(const std::vector<ncaa_mod_entry>& all)
 void ncaa_mods_words(uint8_t* memory, uint32_t size)
 {
     std::map<uint32_t, std::string> was;
-    for (const Mod& m : mods) {
+    /* College Football Revamped over the copy of the game files (tools/install_cfbr.py) has its texts beside them. It is there
+     * with NCAA_MODS=0 too. */
+    std::vector<std::pair<std::string, std::string>> all;
+    if (!built_in.empty()) all.push_back({ "the game files", built_in });
+    for (const Mod& m : mods) all.push_back({ m.id, m.root + "\\mod.json" });
+    for (const auto& m : all) {
         std::vector<std::map<std::string, std::string>> changes;
-        mod_texts(m.root + "\\mod.json", &changes);
+        mod_texts(m.second, &changes);
         size_t n = 0;
         for (auto& c : changes) {
             const uint32_t at = (uint32_t)strtoul(c["at"].c_str(), NULL, 16);
@@ -1292,7 +1299,7 @@ void ncaa_mods_words(uint8_t* memory, uint32_t size)
             memcpy(p, to.data(), to.size());
             n++;
         }
-        if (!changes.empty()) fprintf(stderr, "[mods] %s: %zu of %zu texts of the program changed\n", m.id.c_str(), n, changes.size());
+        if (!changes.empty()) fprintf(stderr, "[mods] %s: %zu of %zu texts of the program changed\n", m.first.c_str(), n, changes.size());
     }
 }
 

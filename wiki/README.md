@@ -18,7 +18,7 @@ The recomp is the Windows version of NCAA Football 14 that you make from your ow
 | | Page | What you have at the end |
 | --- | --- | --- |
 | 5 | [Install and manage mods](Install-and-manage-mods.md) | Mods that you switch on and off, with your game files unchanged |
-| 6 | [Play with College Football Revamped](Play-with-College-Football-Revamped.md) | Revamped V21 as a mod, or as a part of your game files |
+| 6 | [Play with College Football Revamped](Play-with-College-Football-Revamped.md) | Install Revamped V21 over the copy of your game files |
 | 7 | [Make a mod with ASTra](Make-a-mod-with-ASTra.md) | Your own change to the game in one `.cfbrmod` file |
 
 [ASTra](https://github.com/LtCheeseburger/ASTra-Releases) is the editor for the game's files. Its [own wiki](https://github.com/LtCheeseburger/ASTra-Releases/blob/main/wiki/README.md) shows how to change textures, uniforms, heads and animations. ASTra and the recomp use the same mod files.

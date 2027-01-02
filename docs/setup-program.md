@@ -93,6 +93,28 @@ it is pressed.
   any download. `NCAA_UPDATE_CHECK=0`: it asks only when **Check for updates** is pressed.
 - Releases up to December 31, 2026 have no updater. Their players copy the new files over the old ones by hand once more.
 
+## College Football Revamped
+
+When setup is done, the launcher asks for `cfbr-v21.cfbrmod` (**FIND cfbr-v21.cfbrmod**). The file that the player picks is unpacked over the copy in
+`game` at once (`setup_game.py --copy-only --cfbr <file>`, `tools/install_cfbr.py`). Revamped is then a part of the game files: a fixed row with a lock in the
+launcher and in the game's list of mods. Mods on top of it work as before. We cannot ship the file (7.8 GB, and not ours), so the player brings it.
+
+- It is not asked for when Revamped is there already: in the game files, or as a mod that is switched on. **Play without it** ends the asking
+  (`without-cfbr=1` in `run\launcher.txt`); **Add College Football Revamped…** below **PLAY** stays. A package with the id `cfbr` that is opened on the **Mods**
+  page goes the same way.
+- Only the copy is written to, never the player's own folders. A player without the copy gets it first. The file's checksums are compared, and a game file is
+  replaced only when its new version is whole.
+- `game\built-in\files.txt` lists every file it put there, and `game\built-in\mod.json`, its own, is written last. Without that one the install was stopped: the
+  launcher then shows **CONTINUE** instead of **PLAY**, and only the rest is unpacked.
+- The texts for the game's program come from that `mod.json` (`ncaa_mods_words` in `game/mods.cpp`), so EA's `EBOOT.ELF` says CFP too. They are there with
+  `NCAA_MODS=0` as well.
+- Its two rosters go to `game\built-in\saves`. The launcher brings them to the saves once and deletes that folder.
+- A newer version goes over the older one. What only the older one had is removed.
+- It took 20 seconds from one fast drive to the same one. It needs about 2 GB of space, because most of it takes the place of a file that is there.
+- **Back to the original game:** choose the player's own disc and update folders again, then **Copy the game files here**. That copies them over it and takes out what is
+  left of Revamped. Who has deleted them has no original any more: the copy was replaced.
+- Updating from an older release changes nothing for a player who has Revamped as a mod in `mods`. Installing it over the files switches that one off.
+
 ## Mods
 
 The launcher's **Mods** page installs mods and puts them in order: [mods.md](mods.md). The release of December 31, 2026 had **Install mod** for the PS3
@@ -110,14 +132,16 @@ game (0.3 s, `--edition`). The launcher and the game's list of mods read the ans
 | `DLC\qkl_patch.ast.edat` of the update folder, by size | 485,321,104 | 522,919,520 |
 | One text of `EBOOT.ELF` | BCS Rankings | CFP Rankings |
 
-- **Original:** the game is set up without mods. Setup and the Mods page say that CFBR is a mod for it, as long as it is not installed.
+- **Put there by setup:** the folder `game\built-in` says so, and which version it is ([above](#college-football-revamped)). The sizes do not count then, because
+  ASTra changes these files too. Only EA's five archives, put back by hand, make it the original again.
+- **Original:** the launcher asks for CFBR after setup, as long as it is not installed.
 - **CFBR:** it stays part of the game and stands in the list of mods with a lock. The mod is not needed. Other sizes with CFP in the program are
   another version of CFBR. With EA's program some menus keep saying BCS, and the answer says why.
 - **One half each:** the disc folder from one and the update folder from the other. Setup stops before it copies anything and says which folder to
   choose. Tried in the game both ways: it starts, but the menus mix 2013 and CFBR, with pictures missing.
 - **Anything else:** changed by another mod, and used as it is.
 
-Only the original can switch CFBR off. Who has it in the files and wants that needs their own untouched copy of the disc and EA's update, and the mod.
+CFBR in the files cannot be switched off. Who wants the original game needs their own untouched copy of the disc and EA's update.
 
 The patch archive: the game opens `DLC\qkl_patch.ast.edat` of the update folder (`dlc:\qkl_patch` in the program) and,
 with that one there, never the disc folder's `qkl_patch.ast`, which a disc copy with CFBR need not have.

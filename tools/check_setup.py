@@ -287,10 +287,25 @@ def which(path, sizes):
     return {sizes[0]: 'base', sizes[1]: 'cfbr'}.get(size, 'other')
 
 
+def built_in(disc):
+    """College Football Revamped as setup put it over the copy of the game files (install_cfbr.py), or None without it."""
+    own = os.path.join(os.path.dirname(os.path.abspath(disc)), 'built-in')
+    if not os.path.isfile(os.path.join(own, 'files.txt')): return None
+    try:
+        with open(os.path.join(own, 'mod.json'), encoding='utf-8') as f: about = json.load(f)
+    except (OSError, ValueError): return 'half', '', f'The install of {CFBR} over your game files was stopped halfway.'
+    # Somebody may have put EA's archives back by hand. Other sizes are all right: ASTra writes its changes into these files.
+    usr = os.path.join(disc, 'PS3_GAME', 'USRDIR')
+    if all(which(find(usr, name), sizes) == 'base' for name, sizes in SIZES.items()): return None
+    version = about.get('version', '')
+    return 'cfbr', version, f'Your game files have {CFBR} {version} in them: setup put it there. It is always on.'
+
+
 def edition():
     """Kind, version and a sentence for the player. Kinds: base, cfbr, changed (another mod), half (the folders do not
     belong together), and '' when the files cannot be told."""
     disc, game = os.environ.get('NCAA14_DISC'), os.environ.get('NCAA14_GAME') or MIRROR
+    if disc and (now := built_in(disc)): return now
     usr = os.path.join(disc or '', 'PS3_GAME', 'USRDIR')
     found = {which(find(usr, name), sizes) for name, sizes in SIZES.items()}
     if not disc or None in found: return '', '', ''
@@ -303,7 +318,7 @@ def edition():
         words = {WORDS[1]: 'base', WORDS[2]: 'cfbr'}.get(text)
     except OSError: pass
     if (disc, patch) == ('base', 'base'):
-        return 'base', '', f"Your game files are EA's original game. {CFBR} is a mod for it: cfbr-v21.cfbrmod."
+        return 'base', '', f"Your game files are EA's original game. {CFBR} can go over it: the launcher asks for cfbr-v21.cfbrmod."
     if (disc, patch) == ('cfbr', 'cfbr'):
         return 'cfbr', 'V21', f'Your game files have {CFBR} V21 in them already. You do not need it as a mod.' + (
             '' if words != 'base' else " Some menus say BCS instead of CFP, because EBOOT.ELF is EA's own and not the one of CFBR.")
@@ -324,7 +339,9 @@ def write_edition(now):
 def check_edition():
     now = edition()
     write_edition(now)
-    if now[0] == 'half':
+    if now[0] == 'half' and os.environ.get('NCAA_CFBR'): note(f'{now[2]} The file that you chose makes them whole')
+    elif now[0] == 'half' and 'stopped' in now[2]: bad(now[2], f'press Continue in the launcher, or choose its file again: it goes on where it was')
+    elif now[0] == 'half':
         update = os.environ.get('NCAA14_GAME') or MIRROR
         theirs = which(find(os.path.join(update, 'USRDIR', 'DLC'), PATCH_DLC), PATCH_SIZES) == 'cfbr'
         bad(f'{now[2]} ' + (f'The disc folder is the original, the update folder is from {CFBR}' if theirs else f'The disc folder is from {CFBR}, the update folder is the original'),

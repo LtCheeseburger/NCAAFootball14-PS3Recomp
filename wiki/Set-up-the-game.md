@@ -58,7 +58,10 @@ You see a new file, `EBOOT.elf`, beside it.
 
 The launcher shows about how long is left. You can use the PC meanwhile. If you stop, it continues later where it was.
 
-You see "Setup is complete."
+You see "Setup is complete." The launcher then asks for College Football Revamped:
+
+- To play Revamped V21, click **FIND cfbr-v21.cfbrmod** and choose the file. It is installed at once. [Where the file comes from](Play-with-College-Football-Revamped.md#make-the-file-from-the-installer)
+- For the original game, click **Play without it**. You can add Revamped later.
 
 ## 5. Play
 
@@ -101,12 +104,12 @@ Your saves stay: RPCS3 keeps them in another folder, `dev_hdd0\home`.
 
 ### Back to the original game
 
-This is the better way, because you can add Revamped as a mod afterward and switch it off again.
+This is the better way, because the launcher can add Revamped afterward.
 
 1. Close RPCS3. In `dev_hdd0\game`, rename the folder `BLUS31159` to `BLUS31159 old`.
 2. Install the update again, as in [part 1](#1-get-the-update).
 3. For the disc folder, use your original files. If a mod changed them, copy them from your disc again.
-4. Go on with part 2. For Revamped, [make it a mod](Play-with-College-Football-Revamped.md#make-the-mod-from-the-installer) after the setup.
+4. Go on with part 2. For Revamped, [make its file](Play-with-College-Football-Revamped.md#make-the-file-from-the-installer) and give it to the launcher after the setup.
 
 ### Back to clean V21
 

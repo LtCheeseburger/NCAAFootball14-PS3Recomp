@@ -194,6 +194,11 @@ def main():
         put('mods/abc/mod.json', '{"name": "Abc", "texts": [{"at": "0x10", "from": "BCS Bowl", "to": "Bowl"}, {"at": "0x20", "from": "Media", "to": "Papers"}, {"at": "0x30", "from": "BCS Rankings", "to": "CFP Rankings"}]}')
         for text, want in (('off zed\n', 'BCS Bowl|Media|BCS Rankings'), ('on zed\n', 'NY6 Bowl|AP|BCS Rankings'), ('on zed\non abc\n', 'Bowl|AP|CFP Rankings'), ('on abc\non zed\n', 'NY6 Bowl|AP|CFP Rankings')):
             got, err = run(text, 'words', 'mods'); assert got[1] == want and ('zed' not in text[3:] or 'off' in text or 'zed=Zed=' in got[2]), (text, got, err)
+        # College Football Revamped over the game files has its words beside the disc folder: below every mod, and without the mods too.
+        put('built-in/mod.json', '{"name": "CFBR", "texts": [{"at": "0x10", "from": "BCS Bowl", "to": "CFP Bowl"}, {"at": "0x30", "from": "BCS Rankings", "to": "CFP Rankings"}]}')
+        for text, more, want in (('off zed\n', {}, 'CFP Bowl|Media|CFP Rankings'), ('on zed\n', {}, 'NY6 Bowl|AP|CFP Rankings'), ('on zed\n', {'NCAA_MODS': '0'}, 'CFP Bowl|Media|CFP Rankings')):
+            got, err = run(text, 'words', **more); assert got[1] == want, (text, got, err)
+        os.remove(os.path.join(t, 'built-in', 'mod.json'))
         reliable(t, run, write, put)
     print('mods: ok')
 

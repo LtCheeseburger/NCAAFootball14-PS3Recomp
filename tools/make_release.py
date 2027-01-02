@@ -18,7 +18,7 @@ import build_game_dll, setup_game
 
 VC = r'C:\Program Files\Microsoft Visual Studio\2022'
 SCRIPTS = ('run_game.bat', 'setup_game.py', 'build_game_dll.py', 'lift_all.py', 'extract_spu_modules.py', 'lift_spu_modules.py',
-           'lift_spu_elf_segments.py', 'ppu_hotfix.py', 'native_vmx.py', 'spu_hotfix.py', 'ppu_rewrite.py', 'spu_modules.py', 'check_setup.py', 'copy_game.py', 'make_hdd0_view.py', 'perf_report.py',
+           'lift_spu_elf_segments.py', 'ppu_hotfix.py', 'native_vmx.py', 'spu_hotfix.py', 'ppu_rewrite.py', 'spu_modules.py', 'check_setup.py', 'copy_game.py', 'install_cfbr.py', 'make_hdd0_view.py', 'perf_report.py',
            'update.py', 'make_mod.py', 'cfbr_v21_texts.json')
 PY_DLLS = ('_ctypes.pyd', 'libffi-7.dll', 'libffi-8.dll', '_multiprocessing.pyd', '_socket.pyd', 'select.pyd', '_queue.pyd', 'unicodedata.pyd')
 PY_SKIP = {'test', 'tests', 'idlelib', 'tkinter', 'turtledemo', 'site-packages', '__pycache__', 'ensurepip', 'lib2to3', 'distutils',

@@ -25,7 +25,9 @@ New on January 1
     after that. Already set up? Press "Copy the game files here".
   - The launcher says when there is a newer release, and installs it if you
     want. From now on you need not copy files yourself.
-  - With College Football Revamped as a mod, the ranking is called CFP.
+  - After setup the launcher asks for College Football Revamped and installs
+    it over the copy of your game files. Keep your own folders: only they
+    bring the original game back. The ranking is called CFP with it.
   If you have the release of December 30 or 31: copy everything in this
   ZIP's folder into your old folder and let Windows replace the files.
   Your setup, settings and saves stay. No new setup is needed.
@@ -64,7 +66,11 @@ Set up and play
   4. Press SET UP. It takes 7 to 60 minutes, once, and the window says
      about how long is left. You can use the PC meanwhile. If you stop it,
      it continues later where it was.
-  5. Press PLAY. The keyboard works, and so do Xbox, PlayStation and Switch
+  5. The launcher asks for College Football Revamped. To play it, press
+     "FIND cfbr-v21.cfbrmod" and choose the file: it is installed over the
+     copy of your game files and is then always on. Or press "Play without
+     it". Where the file comes from: below, under Mods.
+  6. Press PLAY. The keyboard works, and so do Xbox, PlayStation and Switch
      controllers. The first start takes a minute or two longer: the window
      stays empty and its title shows how far it is. Leave it open. If you
      close it, the next start does that part again.
@@ -85,7 +91,7 @@ Mods
   file, the higher one in the list wins. No new setup is needed.
   You have a mod as a PS3 package (.pkg), such as the College Football
   Revamped V21 installer? Open a command window in this folder and turn it
-  into a mod, here in one line:
+  into a .cfbrmod file, here in one line:
     python\python.exe -I tools\make_mod.py "D:\path\to\the.pkg" --id cfbr
       --name "College Football Revamped" --version V21
       --texts tools\cfbr_v21_texts.json

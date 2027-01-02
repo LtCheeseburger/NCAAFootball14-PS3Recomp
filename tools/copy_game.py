@@ -64,10 +64,11 @@ def same(path, size, when):
 
 
 class Copy:
-    """What has to be copied from the player's own places. `need`: bytes still to copy."""
+    """What has to be copied from the player's own places. `need`: bytes still to copy. `leave`: full paths of files in the
+    folder game that stay as they are, because College Football Revamped brings its own (install_cfbr.py)."""
 
-    def __init__(self, disc, update, elf, root=ROOT):
-        self.root, self.to = root, places(root)
+    def __init__(self, disc, update, elf, root=ROOT, leave=()):
+        self.root, self.to, self.leave = root, places(root), leave
         self.list = os.path.join(root, 'game', 'copied.json')
         self.have = dict(disc=disc, update=update, elf=elf)
         try:
@@ -80,11 +81,18 @@ class Copy:
             else: found = files(src, of_the_disc if kind == 'disc' else of_the_update)
             # Size and date tell a file that was copied already, but not one of this folder from one of another.
             src = os.path.abspath(src)
-            todo = [r for r, (size, when) in sorted(found.items()) if self.other(kind, src) or not same(self.at(kind, r), size, when)]
+            todo = [r for r, (size, when) in sorted(found.items()) if not self.left(kind, r) and (self.other(kind, src) or not same(self.at(kind, r), size, when))]
             self.parts[kind] = (src, found, todo)
             self.need += sum(found[r][0] for r in todo)
 
     def other(self, kind, src): return os.path.normcase(self.before.get(kind, {}).get('from', '')) != os.path.normcase(src)
+
+    def left(self, kind, rel): return bool(self.leave) and os.path.normcase(os.path.abspath(self.at(kind, rel))) in self.leave
+
+    def of_the_game(self):
+        """Full paths of what the player's own folders have, as far as this or an earlier copy knows."""
+        known = {k: v.get('files', {}) for k, v in self.before.items()} | {k: found for k, (_, found, _) in self.parts.items()}
+        return [self.at(kind, r) for kind, names in known.items() for r in names]
 
     def at(self, kind, rel): return os.path.join(self.to[kind], rel) if rel else self.to[kind]
 
@@ -121,7 +129,7 @@ class Copy:
         names, gone = {r.lower() for r in new}, 0
         for rel, (size, when) in old.items():
             at = self.at(kind, rel)
-            if rel.lower() in names or not os.path.exists(at): continue
+            if rel.lower() in names or not os.path.exists(at) or self.left(kind, rel): continue
             if same(at, size, when): os.remove(at); gone += 1
             else: say(f'kept, changed since it was copied: {at}')
         return gone

@@ -55,7 +55,7 @@ Is a mod installed in ASTra for the recomp's files already? Remove it there firs
 | What happens | What to do |
 | --- | --- |
 | "Something is wrong with a mod. Mods says what." | Click **Mods**. The reason is in red below the mod. The game leaves out the files that it can't use and runs with the rest. |
-| "This file is not a mod package (.cfbrmod)." | Is it a `.pkg`? [Turn it into a mod](Play-with-College-Football-Revamped.md#make-the-mod-from-the-installer) first. Is it an `.astramod`? Open its project in ASTra 0.5.2 or newer and export it again. |
+| "This file is not a mod package (.cfbrmod)." | Is it a `.pkg`? [Turn it into a mod](Play-with-College-Football-Revamped.md#make-the-file-from-the-installer) first. Is it an `.astramod`? Open its project in ASTra 0.5.2 or newer and export it again. |
 | "The mod package is damaged. Download or copy it again." | Do that. |
 | "This mod needs a newer version of this program." | [Update the recomp](Update-the-recomp.md). |
 | "It is made for …, which is not switched on." | The mod builds on another one. Install that one and switch it on. |

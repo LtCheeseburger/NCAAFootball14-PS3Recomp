@@ -8,12 +8,14 @@ College Football Revamped V21 runs in the recomp. There are two ways. The launch
 
 | Your game files | What to do |
 | --- | --- |
-| The original disc and EA's update | Set up with them, then install Revamped as a mod. You can switch it off again. |
-| Revamped is in them already, as people use it in RPCS3 | Set up with them as they are. Revamped is a fixed part of your game, and you don't need the mod. |
+| The original disc and EA's update | Set up with them. The launcher then asks for `cfbr-v21.cfbrmod` and installs it over its copy of your game files. |
+| Revamped is in them already, as people use it in RPCS3 | Set up with them as they are. The launcher doesn't ask for the file. |
+
+Both ways, Revamped is a fixed part of the game: it has a lock in the list of mods and is always on.
 
 Choose both folders from the same kind. Setup stops if the disc folder is the original and the update folder is from Revamped, or the other way around.
 
-Do you want to switch Revamped off sometimes, but it is in your files? Then you need your own unchanged copy of the disc and EA's update.
+Keep your own unchanged copy of the disc and EA's update. You need it if you want the original game back.
 
 ## V21 already runs in your RPCS3
 
@@ -29,15 +31,15 @@ Do you want to switch Revamped off sometimes, but it is in your files? Then you 
 
 4. Click **SET UP**, then **PLAY**.
 
-Don't install EA's update over V21, because it replaces some of V21's files. Don't add V21 as a mod either.
+Don't install EA's update over V21, because it replaces some of V21's files.
 
 Did you change V21 with more mods? [Go back to clean V21](Set-up-the-game.md#back-to-clean-v21) first.
 
-## Make the mod from the installer
+## Make the file from the installer
 
 [Set up the recomp](Set-up-the-game.md) with the original game first.
 
-We don't offer Revamped for download. You make the mod from the V21 installer, the PS3 package `CFBR_PC_DISC_EASY_INSTALLER_V21.pkg`. You need about 8 GB of free space, and as much again to install it.
+We don't offer Revamped for download. You make the file from the V21 installer, the PS3 package `CFBR_PC_DISC_EASY_INSTALLER_V21.pkg`. You need about 8 GB of free space for it, and about 2 GB more to install it.
 
 1. In File Explorer, open the recomp's folder, the one with `NCAA14-Launcher.exe`.
 2. Click the address bar, type `cmd` and press Enter. A black window opens.
@@ -53,29 +55,42 @@ The last part of the line brings the words that Revamped changes in the game's p
 
 ## Install it
 
-1. In the launcher, click **Mods**, then **Install mod…**, and choose `cfbr-v21.cfbrmod`.
-2. Click **INSTALL**.
-3. Click **Back**, then **PLAY**.
+1. When the setup is complete, the launcher shows **Next: College Football Revamped**. Click **FIND cfbr-v21.cfbrmod** and choose the file.
+2. Wait until you see "College Football Revamped V21 is in your game files now."
+3. Click **PLAY**.
 
-The first start with it takes a little longer. You see Revamped's main menu.
+Did you click **Play without it** before? Then click **Add College Football Revamped…** below **PLAY**.
+
+If you stop the install, the launcher shows **CONTINUE**. The game can't start before it is finished.
+
+The first start with it takes a little longer. You see Revamped's main menu. Its two rosters are in your saves.
 
 You can delete `cfbr-v21.cfbrmod` afterward, or keep it to install it again.
 
+Is Revamped in your list of mods with a check box, from an older release? It keeps working. To make it a fixed part, click **Install mod…** on the **Mods** page and choose the file again.
+
+## Back to the original game
+
+1. In the launcher, choose your own **Disc folder** and **Update folder** again.
+2. Click **Copy the game files here**. Your files are copied again, and Revamped is removed.
+3. Click **Play without it**.
+
 ## More mods on top
 
-Revamped belongs at the bottom of the list, and the launcher puts it there. Smaller mods above it win: [Which mod wins](Install-and-manage-mods.md#which-mod-wins).
+Revamped is at the bottom of the list. Smaller mods above it win: [Which mod wins](Install-and-manage-mods.md#which-mod-wins).
 
 ## If it doesn't work
 
 | What happens | What to do |
 | --- | --- |
-| "Your game files have College Football Revamped V21 in them already." | You don't need the mod. |
+| "This is … , not College Football Revamped." | You chose another mod. Install that one on the **Mods** page. |
+| "… is damaged" | Copy the file again, or make it again from the installer. Then choose it again. |
 | The menus mix 2013 and Revamped, and pictures are missing | One folder is the original and the other is from Revamped. [Set up](Set-up-the-game.md) with two that belong together. |
-| The menus still say BCS | The mod was made without the last part of the line. Make it again. If Revamped is in your files, your `EBOOT.ELF` is EA's. |
+| The menus still say BCS | The file was made without the last part of the line. Make it again. If Revamped was in your files before the setup, your `EBOOT.ELF` is EA's. |
 | The first start shows an empty window | Wait up to two minutes. Its title shows how far it is. |
 
 ## What has been tried
 
-Seen in the game: V21 as a mod, with a full game and ten starts in a row, and V21 in files from RPCS3, up to the main menu. Other versions of Revamped haven't been tried.
+Seen in the game: V21 as a mod, with a full game and ten starts in a row. V21 installed over the game files, and V21 in files from RPCS3, up to the main menu. Other versions of Revamped haven't been tried.
 
 Next: [Make a mod with ASTra](Make-a-mod-with-ASTra.md).

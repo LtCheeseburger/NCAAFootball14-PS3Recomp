@@ -22,10 +22,10 @@ ASTra opens the recomp's folder `game`. It doesn't look into the folder `mods`.
 | You play | ASTra shows |
 | --- | --- |
 | The original game | The original game |
-| The original game, with Revamped as a mod | The original game, without Revamped's files |
-| With files that have Revamped in them | Revamped |
+| Revamped, installed when the launcher asked for it | Revamped |
+| Revamped as a mod in the folder `mods`, from an older release | The original game, without Revamped's files |
 
-To change one of Revamped's own files when Revamped is a mod, open a copy of an RPCS3 game folder with Revamped in ASTra and make your mod there. It works in the recomp on top of Revamped.
+To change Revamped's own files in the second case, [install Revamped over your game files](Play-with-College-Football-Revamped.md#install-it) first.
 
 ## 1. Make the change
 

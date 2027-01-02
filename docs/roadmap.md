@@ -601,17 +601,17 @@ If each mod ships the whole database, only one data mod can ever be active.
 
 Size L; step 6; needs [ASSET-3](#asset-3), [ASSET-4](#asset-4); partly built; before: W7.
 
-A clean disc with Revamped on top can be switched off, updated and combined. Today it is one or the other.
+Revamped can be updated and combined with smaller mods.
 
-**Today:** Revamped V21 is one mod (`cfbr-v21.cfbrmod`) over the original game, switched on and off in the launcher and in the game.
-A copy that has Revamped in its files already is recognised by setup and keeps it as a fixed part ([setup-program.md](setup-program.md#which-edition-the-files-are)).
+**Today:** The launcher asks for Revamped V21 (`cfbr-v21.cfbrmod`) after setup and puts it over the copy of the game files. It is then a fixed part that is always
+on, by the owner's decision of January 2, 2027 ([setup-program.md](setup-program.md#college-football-revamped)). A newer version goes over the older one.
+A copy that has Revamped in its files already is recognised and keeps it.
 A smaller mod on top still has to bring whole archives. Open: where players get the mod file (7.8 GB, and not ours to hand out without the Revamped team).
 
 - Accept a full set of replacement archives as one mod below all others
-- Switch between original and Revamped with one choice
-- Smaller mods sit on top of either
+- Smaller mods sit on top of it, and of the original game
 
-**Done when:** One installation starts as the original and as Revamped, and a uniform mod works on both.
+**Done when:** A uniform mod works on Revamped and on the original game, and V22 goes over V21.
 
 **Risk:** Total conversions that also change the game's program cannot bring that part along, because our program is compiled in advance. Those features have to become a code mod.
 
