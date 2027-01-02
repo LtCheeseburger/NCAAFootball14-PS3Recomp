@@ -468,21 +468,19 @@ Once mods exist, most reports will be about mods. The first question is always w
 
 #### APP-8: Show the game's questions
 
-Size M; step 4; needs [APP-1](#app-1); not started; before: Levels 1 and 2 of the PC port plan.
+Size M; step 4; needs [APP-1](#app-1); built, needs checking; before: Levels 1 and 2 of the PC port plan.
 
 A player should see a question before it is answered. This matters most when it is about a save.
 
 **Changed on December 30:** New. The study of the PS3 parts turned this up.
 
-**Today:** System messages have no window. Our code answers them by itself, and a yes or no question normally gets Yes. Where the PS3 would show a list of saves, our code picks one.
+**Today:** Built on January 1, 2027, not released yet. Messages and lists of saves appear over the game and wait for the player, with controller, keys or mouse. Seen in the running game with test questions.
+Read from its code, NCAA 14 itself asks for only three messages, none with yes and no, and it picks saves in its own lists, so our code never chose a save for anybody
+([dialogs.md](dialogs.md)).
 
-- Show the message and wait for an answer, with controller or keys
-- Show the list of saves where the game asks for one
-- Notices without a question still close by themselves
+- See one of the game's own three messages in the running game
 
 **Done when:** Each message and each save list the game asks for appears on screen, and the player answers it.
-
-**First test:** Log every message during one evening of menus, Dynasty, saving and loading. That shows how large the item is.
 
 ### Asset mods
 

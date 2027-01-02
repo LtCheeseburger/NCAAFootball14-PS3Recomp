@@ -4,6 +4,7 @@
  * Game utility module: boot check, content access, PARAM.SFO access.
  */
 
+#include "host_ui.h"
 #include "cellGame.h"
 #include "../../runtime/ppu/ppu_memory.h"   /* vm_base, vm_write32 (guest mem) */
 #include "ps3emu/guest_call.h"              /* g_ps3_guest_caller (funcStat dispatch) */
@@ -856,6 +857,15 @@ s32 cellGameContentErrorDialog(s32 type, s32 errNeedSizeKB, const char* dirName)
     if (type >= 100)
         printf("[cellGame] *** this is an EXIT dialog -- the title quits after this\n");
     fflush(stdout);
+    if (ps3_ui_ask) {
+        char text[256];
+        ps3_ui_question q = {0};
+        if (type % 100 == 2) snprintf(text, sizeof text, "There is not enough free space on the disk. %d MB more are needed.", errNeedSizeKB / 1024 + 1);
+        else snprintf(text, sizeof text, "The game data is damaged.");
+        if (type >= 100) strcat(text, "\n\nThe game will now end.");
+        q.kind = PS3_UI_OK; q.text = text;
+        ps3_ui_ask(&q, NULL, NULL);
+    }
 
     return CELL_OK;
 }

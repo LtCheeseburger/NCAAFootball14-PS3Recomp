@@ -8,6 +8,7 @@
 
 #include "cellSaveData.h"
 #include "ps3_psf.h"
+#include "host_ui.h"
 #include "ps3emu/guest_call.h"
 #include "../../runtime/ppu/ppu_memory.h"
 #include "../../runtime/memory/vm.h"
@@ -224,9 +225,18 @@ static void marshal_cbresult_init(uint32_t addr, s32 result, uint32_t userdata_e
     vm_write32(addr + 16, userdata_ea);          /* userdata (echoed back) */
 }
 
+/* What the title's last callback said, for the message that the system shows about it (savedata_tell). */
+static s32  s_said, s_said_need_kb;
+static char s_said_text[512];
+
 static s32 marshal_cbresult_read_result(uint32_t addr)
 {
-    return (s32)vm_read32(addr + 0);
+    const u32 msg = vm_read32(addr + 12);
+    s_said = (s32)vm_read32(addr + 0);
+    s_said_need_kb = (s32)vm_read32(addr + 8);
+    s_said_text[0] = 0;
+    if (s_said == CELL_SAVEDATA_CBRESULT_ERR_INVALID && msg) snprintf(s_said_text, sizeof s_said_text, "%s", (const char*)vm_base + msg);
+    return s_said;
 }
 
 /* PS3 ABI layout of CellSaveDataStatGet (all big-endian on PPC, 32-bit pointers):
@@ -402,6 +412,7 @@ static s32 dispatch_func_stat_full(uint32_t func_opd, int is_new, const char* di
  * `selected` receives the chosen directory ("" when none): the first listed
  * entry, else the new-save name, else the focus name. For a save with nothing
  * listed the new-save name wins -- headless, there is no user to pick. */
+static uint32_t s_list_set;     /* the ListSet the title filled in; good until the next scratch_reset */
 static s32 dispatch_func_select(uint32_t func_opd, const CellSaveDataDirList* dirList,
                                 uint32_t dirCount, uint32_t setBuf_ea, int is_save,
                                 uint32_t userdata_ea, const char* who, char selected[64])
@@ -451,6 +462,7 @@ static s32 dispatch_func_select(uint32_t func_opd, const CellSaveDataDirList* di
     }
     printf("[cellSaveData] %s returned cbResult.result=%d fixed=%u newData=%s -> '%s'%c",
            who, result, fixed_n, new_name ? "yes" : "no", selected, 10);
+    s_list_set = set_ea;
     return result;
 }
 
@@ -895,6 +907,128 @@ static u32 list_saves(u32 setList_ea, CellSaveDataDirList* out, u32 max)
     for (u32 i = 0; i < count && i < max; i++) out[i] = all[i].dir;
     free(names); free(all);
     return count;
+}
+
+/* ---------------------------------------------------------------------------
+ * What the system asks the player about saves (host_ui.h). Without a host that
+ * can show it, the first save of a list is taken and nothing is asked, as before.
+ * -----------------------------------------------------------------------*/
+static int savedata_yes(const char* what, const char* name)
+{
+    if (!ps3_ui_ask) return 1;
+    char text[256];
+    ps3_ui_question q = {0};
+    snprintf(text, sizeof text, what, name);
+    q.kind = PS3_UI_YESNO; q.text = text; q.start = 1; q.can_leave = 1;
+    const int yes = ps3_ui_ask(&q, NULL, NULL) == 0;
+    printf("[cellSaveData] asked \"%s\": %s\n", text, yes ? "yes" : "no");
+    return yes;
+}
+
+/* After a failed operation, what the title said about it. */
+static void savedata_tell(s32 rc, int is_save)
+{
+    if (!ps3_ui_ask || rc >= 0) return;
+    char text[640] = "";
+    if (rc == CELL_SAVEDATA_ERROR_CBRESULT || rc == CELL_SAVEDATA_ERROR_NODATA) switch (s_said) {
+    case CELL_SAVEDATA_CBRESULT_ERR_NOSPACE: snprintf(text, sizeof text, "There is not enough free space on the disk. %d KB more are needed.", s_said_need_kb); break;
+    case CELL_SAVEDATA_CBRESULT_ERR_FAILURE: snprintf(text, sizeof text, is_save ? "The save could not be written." : "The save could not be loaded."); break;
+    case CELL_SAVEDATA_CBRESULT_ERR_BROKEN:  snprintf(text, sizeof text, "This save is damaged."); break;
+    case CELL_SAVEDATA_CBRESULT_ERR_NODATA:  snprintf(text, sizeof text, "There is no save."); break;
+    case CELL_SAVEDATA_CBRESULT_ERR_INVALID: snprintf(text, sizeof text, "%s", s_said_text); break;
+    } else if (rc == CELL_SAVEDATA_ERROR_ACCESS_ERROR)
+        snprintf(text, sizeof text, is_save ? "The save could not be written to the disk." : "The save could not be read from the disk.");
+    if (!text[0]) return;
+    ps3_ui_question q = {0};
+    q.kind = PS3_UI_OK; q.text = text;
+    printf("[cellSaveData] telling the player: %s\n", text);
+    ps3_ui_ask(&q, NULL, NULL);
+}
+
+typedef struct {
+    char name[CELL_SAVEDATA_DIRNAME_SIZE], title[CELL_SAVEDATA_SYSP_SUBTITLE_SIZE], detail[CELL_SAVEDATA_SYSP_TITLE_SIZE + 200], when[40];
+    s64 mtime; int is_new;
+} save_row;
+
+static void savedata_row(save_row* r, const char* name)
+{
+    char path[1024], sfo[1040];
+    CellSaveDataSystemFileParam* p = (CellSaveDataSystemFileParam*)calloc(1, sizeof *p);
+    HOST_STAT_T st;
+    memset(r, 0, sizeof *r);
+    snprintf(r->name, sizeof r->name, "%s", name);
+    build_save_path(path, sizeof path, name);
+    snprintf(sfo, sizeof sfo, "%s/PARAM.SFO", path);
+    if (p) {
+        read_param_sfo(path, p);
+        snprintf(r->title, sizeof r->title, "%.127s", p->subTitle[0] ? p->subTitle : p->title[0] ? p->title : name);
+        snprintf(r->detail, sizeof r->detail, "%.190s", p->detail[0] ? p->detail : p->subTitle[0] ? p->title : "");
+        for (char* c = r->detail; *c; c++) if (*c == '\n' || *c == '\r') *c = ' ';
+        free(p);
+    }
+    if (HOST_STAT(sfo, &st) == 0) {
+        const time_t t = st.st_mtime; const struct tm* tm = localtime(&t);
+        r->mtime = (s64)st.st_mtime;
+        if (tm) strftime(r->when, sizeof r->when, "%m/%d/%Y %I:%M %p", tm);
+    }
+}
+
+/* Shows rows[0..n) under `text`; the row, or < 0 when the player left. */
+static int savedata_show(const save_row* rows, int n, const char* text, int start)
+{
+    ps3_ui_row* out = (ps3_ui_row*)calloc((size_t)(n ? n : 1), sizeof *out);
+    ps3_ui_question q = {0};
+    if (!out) return PS3_UI_LEFT;
+    for (int i = 0; i < n; i++) { out[i].title = rows[i].title; out[i].detail = rows[i].detail; out[i].when = rows[i].when; }
+    q.kind = PS3_UI_LIST; q.text = text; q.rows = out; q.count = n; q.can_leave = 1;
+    q.start = start < 0 ? 0 : start >= n ? n - 1 : start;
+    const int a = ps3_ui_ask(&q, NULL, NULL);
+    free(out);
+    return a;
+}
+
+/* The list the title set up in its ListSet, with the player's choice in `selected`. CELL_OK, or 1 when the player left. */
+static s32 savedata_choose(const CellSaveDataDirList* dirs, u32 n_dirs, int is_save, char selected[64])
+{
+    enum { HEAD = 1, TAIL = 2, LATEST = 3, OLDEST = 4, NEW_ONE = 5 };      /* CELL_SAVEDATA_FOCUSPOS_* */
+    const u32 set = s_list_set, where = vm_read32(set), focus = vm_read32(set + 4), n_fixed = vm_read32(set + 8), fixed = vm_read32(set + 12), newd = vm_read32(set + 16);
+    const u32 count = n_fixed && fixed ? n_fixed : newd ? 0 : n_dirs;
+    save_row* rows = (save_row*)calloc(CELL_SAVEDATA_DIRLIST_MAX + 1, sizeof *rows);
+    int n = 0, start = 0, tail = 0;
+    if (!rows) return CELL_SAVEDATA_ERROR_INTERNAL;
+    save_row fresh; memset(&fresh, 0, sizeof fresh);
+    if (newd && vm_read32(newd + 4)) {
+        const u32 icon = vm_read32(newd + 8), t = icon ? vm_read32(icon) : 0;
+        fresh.is_new = 1; tail = vm_read32(newd) == 1;
+        snprintf(fresh.name, sizeof fresh.name, "%s", (const char*)vm_base + vm_read32(newd + 4));
+        snprintf(fresh.title, sizeof fresh.title, "%.127s", t && vm_read8(t) ? (const char*)vm_base + t : "New save");
+        if (!tail) rows[n++] = fresh;
+    }
+    for (u32 i = 0; i < count && n < CELL_SAVEDATA_DIRLIST_MAX; i++) {
+        char name[CELL_SAVEDATA_DIRNAME_SIZE];
+        snprintf(name, sizeof name, "%.31s", n_fixed && fixed ? (const char*)vm_base + fixed + i * 48 : dirs[i].dirName);
+        savedata_row(&rows[n++], name);
+    }
+    if (fresh.is_new && tail) rows[n++] = fresh;
+    for (int i = 0; i < n; i++) {
+        if (where == NEW_ONE ? rows[i].is_new : where == TAIL ? i == n - 1 : where == LATEST ? !rows[i].is_new && rows[i].mtime > rows[start].mtime
+            : where == OLDEST ? !rows[i].is_new && (rows[start].is_new || rows[i].mtime < rows[start].mtime)
+            : where != HEAD && focus && !strcmp(rows[i].name, (const char*)vm_base + focus)) start = i;
+    }
+    s32 rc = 1;
+    while (n) {
+        const int a = savedata_show(rows, n, is_save ? "Choose where to save." : "Choose a save to load.", start);
+        if (a < 0) break;
+        start = a;
+        if (is_save && !rows[a].is_new && !savedata_yes("Save over \"%s\"?", rows[a].title)) continue;
+        snprintf(selected, 64, "%s", rows[a].name);
+        rc = CELL_OK;
+        break;
+    }
+    if (!n) { s_said = CELL_SAVEDATA_CBRESULT_ERR_NODATA; rc = CELL_SAVEDATA_ERROR_NODATA; }
+    printf("[cellSaveData] the player %s '%s' (%d shown)\n", rc == CELL_OK ? "chose" : "left the list", rc == CELL_OK ? selected : "", n);
+    free(rows);
+    return rc;
 }
 
 /* ---------------------------------------------------------------------------
@@ -1522,6 +1656,7 @@ s32 cellSaveDataListSave2(u32 version, CellSaveDataSetList* setList,
 
     if (cbResult.result < 0) {
         free(dirList);
+        savedata_tell(CELL_SAVEDATA_ERROR_CBRESULT, 0);
         return CELL_SAVEDATA_ERROR_CBRESULT;
     }
     /* OK_LAST: the title only wanted the list. Going on would load or save a
@@ -1531,7 +1666,11 @@ s32 cellSaveDataListSave2(u32 version, CellSaveDataSetList* setList,
         free(dirList);
         return CELL_OK;
     }
-    if (!selectedDir[0] && dirCount > 0)
+    if (ps3_ui_ask) {
+        const s32 left = savedata_choose(dirList, listGet.dirListNum, 1, selectedDir);
+        if (left != CELL_OK) { free(dirList); savedata_tell(left, 1); return left; }
+    }
+    else if (!selectedDir[0] && dirCount > 0)
         strncpy(selectedDir, dirList[0].dirName, sizeof selectedDir - 1);
     if (!selectedDir[0]) {
         free(dirList);
@@ -1540,6 +1679,7 @@ s32 cellSaveDataListSave2(u32 version, CellSaveDataSetList* setList,
 
     s32 result = savedata_execute(selectedDir, 1, setBuf, funcStat, funcFile, userdata);
     free(dirList);
+    savedata_tell(result, 1);
     return result;
 }
 
@@ -1586,6 +1726,7 @@ s32 cellSaveDataListLoad2(u32 version, CellSaveDataSetList* setList,
 
     if (cbResult.result < 0) {
         free(dirList);
+        savedata_tell(CELL_SAVEDATA_ERROR_CBRESULT, 0);
         return CELL_SAVEDATA_ERROR_CBRESULT;
     }
     /* OK_LAST: the title only wanted the list. Going on would load or save a
@@ -1595,7 +1736,11 @@ s32 cellSaveDataListLoad2(u32 version, CellSaveDataSetList* setList,
         free(dirList);
         return CELL_OK;
     }
-    if (!selectedDir[0] && dirCount > 0)
+    if (ps3_ui_ask) {
+        const s32 left = savedata_choose(dirList, listGet.dirListNum, 0, selectedDir);
+        if (left != CELL_OK) { free(dirList); savedata_tell(left, 0); return left; }
+    }
+    else if (!selectedDir[0] && dirCount > 0)
         strncpy(selectedDir, dirList[0].dirName, sizeof selectedDir - 1);
     if (!selectedDir[0]) {
         free(dirList);
@@ -1604,6 +1749,7 @@ s32 cellSaveDataListLoad2(u32 version, CellSaveDataSetList* setList,
 
     s32 result = savedata_execute(selectedDir, 0, setBuf, funcStat, funcFile, userdata);
     free(dirList);
+    savedata_tell(result, 0);
     return result;
 }
 
@@ -1626,6 +1772,7 @@ static void savedata_reject_log(const char* fn, const char* why, int rc)
 /* The fixed callback: hands the title the list of saves and takes back the
  * directory it picked. CELL_OK with an empty `directory` means that the title
  * ended the operation there. *userdata is updated as the callback left it. */
+static u32 s_fixed_quiet;       /* the title's "option": 1 = do not ask the player */
 static s32 savedata_fixed_pick(CellSaveDataSetList* setList, CellSaveDataSetBuf* setBuf,
                                CellSaveDataFixedCallback funcFixed, u32* userdata,
                                char directory[CELL_SAVEDATA_DIRNAME_SIZE])
@@ -1688,12 +1835,14 @@ static s32 savedata_fixed_pick(CellSaveDataSetList* setList, CellSaveDataSetBuf*
         SAVEDATA_REJECT(CELL_SAVEDATA_ERROR_PARAM, "funcFixed set an unusable dirName");
     /* The selected string may be inside callback scratch, reused by funcStat. */
     memcpy(directory, name, len + 1);
-    printf("[cellSaveData] %s: proceeding with dir='%s' (%u listed)\n",
-           __func__, directory, listed);
+    s_fixed_quiet = vm_read32(set + 8);
+    printf("[cellSaveData] %s: proceeding with dir='%s' (%u listed, %s)\n",
+           __func__, directory, listed, s_fixed_quiet ? "without asking" : "asks the player");
     return CELL_OK;
 }
 
-static s32 savedata_fixed(int is_save, CellSaveDataSetList* setList,
+/* tell: the forms with the system's own screen. The automatic ones only speak when something went wrong. */
+static s32 savedata_fixed(int tell, int is_save, CellSaveDataSetList* setList,
                          CellSaveDataSetBuf* setBuf, CellSaveDataFixedCallback funcFixed,
                          CellSaveDataStatCallback funcStat, CellSaveDataFileCallback funcFile,
                          void* userdata)
@@ -1701,16 +1850,22 @@ static s32 savedata_fixed(int is_save, CellSaveDataSetList* setList,
     char directory[CELL_SAVEDATA_DIRNAME_SIZE];
     u32 user = (u32)(uintptr_t)userdata;
     s32 rc = savedata_fixed_pick(setList, setBuf, funcFixed, &user, directory);
-    if (rc != CELL_OK || !directory[0]) return rc;
+    if (rc != CELL_OK || !directory[0]) { if (tell) savedata_tell(rc, is_save); return rc; }
     if (!funcStat)
         SAVEDATA_REJECT(CELL_SAVEDATA_ERROR_PARAM, "funcStat is NULL");
-    return savedata_execute(directory, is_save, setBuf, funcStat, funcFile,
-                            (void*)(uintptr_t)user);
+    if (ps3_ui_ask && tell && !s_fixed_quiet) {
+        save_row r;
+        savedata_row(&r, directory);
+        if (!savedata_yes(!is_save ? "Load \"%s\"?" : r.mtime ? "Save over \"%s\"?" : "Save this data?", r.title)) return 1;
+    }
+    rc = savedata_execute(directory, is_save, setBuf, funcStat, funcFile,
+                          (void*)(uintptr_t)user);
+    if (tell) savedata_tell(rc, is_save);
+    return rc;
 }
 
 /* Take a save out of the save folder. It goes to savedata_deleted beside it
- * rather than being erased: the PS3 asks the player before it deletes, there is
- * no such dialog here, and this way a save deleted by mistake can be put back. */
+ * rather than being erased, so that a save deleted by mistake can be put back. */
 static s32 savedata_remove(const char* dirName)
 {
     char from[1024], to[1100];
@@ -1749,6 +1904,11 @@ s32 cellSaveDataFixedDelete(CellSaveDataSetList* setList, CellSaveDataSetBuf* se
     printf("[cellSaveData] FixedDelete\n");
     __atomic_add_fetch(&s_savedata_busy, 1, __ATOMIC_ACQ_REL);
     s32 rc = savedata_fixed_pick(setList, setBuf, funcFixed, &user, directory);
+    if (rc == CELL_OK && directory[0] && ps3_ui_ask && !s_fixed_quiet) {
+        save_row r;
+        savedata_row(&r, directory);
+        if (!savedata_yes("Delete \"%s\"?", r.title)) { directory[0] = 0; rc = 1; }
+    }
     if (rc == CELL_OK && directory[0]) {
         s32 size = savedata_size_kb(directory);
         rc = savedata_remove(directory);
@@ -1784,7 +1944,7 @@ s32 cellSaveDataFixedSave2(u32 version, CellSaveDataSetList* setList,
 {
     (void)container;
     printf("[cellSaveData] FixedSave2(version=%u)\n", version);
-    return savedata_fixed(1, setList, setBuf, funcFixed, funcStat, funcFile, userdata);
+    return savedata_fixed(1, 1, setList, setBuf, funcFixed, funcStat, funcFile, userdata);
 }
 
 s32 cellSaveDataFixedLoad2(u32 version, CellSaveDataSetList* setList,
@@ -1796,7 +1956,7 @@ s32 cellSaveDataFixedLoad2(u32 version, CellSaveDataSetList* setList,
 {
     (void)container;
     printf("[cellSaveData] FixedLoad2(version=%u)\n", version);
-    return savedata_fixed(0, setList, setBuf, funcFixed, funcStat, funcFile, userdata);
+    return savedata_fixed(1, 0, setList, setBuf, funcFixed, funcStat, funcFile, userdata);
 }
 
 s32 cellSaveDataListAutoLoad(u32 version, u32 errDialog,
@@ -1809,7 +1969,9 @@ s32 cellSaveDataListAutoLoad(u32 version, u32 errDialog,
     (void)container;
     if (errDialog > 2) return CELL_SAVEDATA_ERROR_PARAM;
     printf("[cellSaveData] ListAutoLoad(version=%u)\n", version);
-    return savedata_fixed(0, setList, setBuf, funcFixed, funcStat, funcFile, userdata);
+    s32 r = savedata_fixed(0, 0, setList, setBuf, funcFixed, funcStat, funcFile, userdata);
+    if (errDialog) savedata_tell(r, 0);
+    return r;
 }
 
 s32 cellSaveDataAutoSave2(u32 version, const char* dirName,
@@ -1879,6 +2041,7 @@ s32 cellSaveDataAutoLoad2(u32 version, const char* dirName,
      * compat return until that is understood -- it was dropped once already
      * in the fold merge and cost a boot regression. */
     s32 r = savedata_execute(dirName, 0, setBuf, funcStat, funcFile, userdata);
+    if (errDialog && r != CELL_SAVEDATA_ERROR_NODATA) savedata_tell(r, 0);
     return r == CELL_SAVEDATA_ERROR_NODATA ? CELL_OK : r;
 }
 
@@ -1886,8 +2049,24 @@ s32 cellSaveDataDelete2(u32 container)
 {
     printf("[cellSaveData] Delete2(container=%u)\n", container);
 
-    /* Without a directory name we can't delete anything meaningful.
-       This variant typically shows a UI for deletion - just succeed. */
+    /* No name: the system shows every save, and the player deletes what they
+     * want. Nothing to show it with: nothing is deleted. */
+    if (!ps3_ui_ask) return CELL_OK;
+    CellSaveDataDirList* dirs = (CellSaveDataDirList*)calloc(CELL_SAVEDATA_DIRLIST_MAX, sizeof *dirs);
+    save_row* rows = (save_row*)calloc(CELL_SAVEDATA_DIRLIST_MAX, sizeof *rows);
+    int start = 0;
+    while (dirs && rows) {
+        u32 found = enumerate_save_dirs("", dirs, CELL_SAVEDATA_DIRLIST_MAX);
+        int n = 0;
+        if (found > CELL_SAVEDATA_DIRLIST_MAX) found = CELL_SAVEDATA_DIRLIST_MAX;
+        for (u32 i = 0; i < found; i++) { savedata_row(&rows[n], dirs[i].dirName); if (rows[n].mtime) n++; }
+        if (!n) break;
+        const int a = savedata_show(rows, n, "Choose a save to delete.", start);
+        if (a < 0) break;
+        start = a;
+        if (savedata_yes("Delete \"%s\"?", rows[a].title)) savedata_tell(savedata_remove(rows[a].name), 1);
+    }
+    free(dirs); free(rows);
     return CELL_OK;
 }
 
@@ -1979,7 +2158,9 @@ s32 cellSaveDataAutoSave(u32 version, const char* dirName,
      * that never came -- GH3 sat on "Saving..." forever after its first
      * autosave. savedata_execute marshals both callbacks through guest memory
      * (dispatch_func_stat_full / dispatch_func_file). */
-    return savedata_execute(dirName, 1, setBuf, funcStat, funcFile, userdata);
+    s32 r = savedata_execute(dirName, 1, setBuf, funcStat, funcFile, userdata);
+    if (errDialog) savedata_tell(r, 1);
+    return r;
 }
 
 s32 cellSaveDataAutoLoad(u32 version, const char* dirName,
@@ -2005,6 +2186,7 @@ s32 cellSaveDataAutoLoad(u32 version, const char* dirName,
     /* Same as cellSaveDataAutoLoad2 above, including flОw's first-boot compat
      * return (it calls this old non-_2 variant). */
     s32 r = savedata_execute(dirName, 0, setBuf, funcStat, funcFile, userdata);
+    if (errDialog && r != CELL_SAVEDATA_ERROR_NODATA) savedata_tell(r, 0);
     return r == CELL_SAVEDATA_ERROR_NODATA ? CELL_OK : r;
 }
 

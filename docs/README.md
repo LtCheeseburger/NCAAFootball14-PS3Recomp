@@ -12,6 +12,7 @@ The step-by-step pages for players and mod makers are in the [wiki](../wiki/READ
 | [mods.md](mods.md) | Mods: the `.cfbrmod` format, the folder `mods`, how the loader works |
 | [memory.md](memory.md) | The game's own memory: why some starts loaded for ever, and what happens when there is no room |
 | [menus.md](menus.md) | Our entries in the game's own menus: how they get there and how they reach the program |
+| [dialogs.md](dialogs.md) | The messages and save lists a PS3 shows outside the game |
 | [picture-options.md](picture-options.md) | Every picture option and what it costs |
 | [in-between-pictures.md](in-between-pictures.md) | More than 60 pictures a second at the same game speed |
 | [older-pcs.md](older-pcs.md) | What the game needs, steady 30, and the settings a new copy starts with |

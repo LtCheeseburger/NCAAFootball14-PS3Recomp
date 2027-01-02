@@ -18,6 +18,7 @@
 
 #include <time.h>
 #include <stdarg.h>
+#include "../system/host_ui.h"   /* ps3_ui_open */
 #include "ps3emu/log_first.h"
 #include "rsx_frame_stats.h"
 #include "rsx_d3d12_backend.h"
@@ -1079,7 +1080,7 @@ static LRESULT CALLBACK d3d12_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         if (wp != SIZE_MINIMIZED) InterlockedExchange(&s_window_size, (LONG)((u32)LOWORD(lp) << 16 | HIWORD(lp)));
         break;
     case WM_KEYDOWN:
-        if (wp == VK_ESCAPE) {
+        if (wp == VK_ESCAPE && !ps3_ui_open) {       /* a question of the system is on screen: Esc is its "back" */
             s_d3d.window_closed = 1;
             DestroyWindow(hwnd);
         }

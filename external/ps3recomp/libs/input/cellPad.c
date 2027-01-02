@@ -790,6 +790,33 @@ void cellPad_set_host_provider(cellPad_host_poll_fn poll, cellPad_host_rumble_fn
     pad_unlock();
 }
 
+/* ---- a window of the host over the title (cellPad_hold_from_title) ---- */
+static volatile int s_title_held;                           /* the window is open */
+static volatile int s_port_waits[PAD_MAX_HOST_PORTS];       /* closed, but the button that closed it is still down */
+static int s_port0_keyboard;                                /* port 0 is the keyboard, not a controller */
+static volatile unsigned s_injected;                        /* PAD_FILE and PAD_SCRIPT, seen at the title's last read */
+static volatile unsigned long long s_injected_ms;
+
+void cellPad_hold_from_title(int on)
+{
+    if (!on) for (int i = 0; i < PAD_MAX_HOST_PORTS; i++) s_port_waits[i] = 1;
+    s_title_held = on;
+}
+
+/* The packet the title is about to get. */
+static void pad_hold(u32 port, CellPadData* d)
+{
+    const unsigned now = (unsigned)d->button[CELL_PAD_BTN_OFFSET_DIGITAL1] | (unsigned)d->button[CELL_PAD_BTN_OFFSET_DIGITAL2] << 8;
+    if (port == 0) { s_injected = now & ~(unsigned)s_host_state[0].buttons; s_injected_ms = pad_now_ms(); }
+    if (!s_title_held) {
+        if (!s_port_waits[port]) return;
+        if (!now) { s_port_waits[port] = 0; return; }
+    }
+    d->button[CELL_PAD_BTN_OFFSET_DIGITAL1] = d->button[CELL_PAD_BTN_OFFSET_DIGITAL2] = 0;
+    for (int k = CELL_PAD_BTN_OFFSET_ANALOG_RIGHT_X; k <= CELL_PAD_BTN_OFFSET_ANALOG_LEFT_Y; k++) d->button[k] = 128;
+    for (int k = CELL_PAD_BTN_OFFSET_PRESS_RIGHT; k <= CELL_PAD_BTN_OFFSET_PRESS_R2; k++) d->button[k] = 0;
+}
+
 static void pad_poll_host_provider(void)
 {
     for (int i = 0; i < PAD_MAX_HOST_PORTS; i++) {
@@ -837,9 +864,25 @@ static void pad_poll_backend(void)
 #endif
     /* The provider overrides the built-in backend port by port. */
     if (s_host_poll) pad_poll_host_provider();
-    if (!s_host_state[0].connected) pad_poll_keyboard();
+    s_port0_keyboard = !s_host_state[0].connected;
+    if (s_port0_keyboard) pad_poll_keyboard();
     pad_track_assign();
     pad_unlock();
+}
+
+unsigned cellPad_host_buttons(void)
+{
+    unsigned b = 0;
+    pad_poll_backend();
+    for (int i = s_port0_keyboard ? 1 : 0; i < PAD_MAX_HOST_PORTS; i++) {
+        const PadHostState* hs = &s_host_state[i];
+        if (!hs->connected) continue;
+        b |= hs->buttons;
+        if (hs->analog_ly < 48) b |= CELL_PAD_CTRL_UP;   else if (hs->analog_ly > 208) b |= CELL_PAD_CTRL_DOWN;
+        if (hs->analog_lx < 48) b |= CELL_PAD_CTRL_LEFT; else if (hs->analog_lx > 208) b |= CELL_PAD_CTRL_RIGHT;
+    }
+    if (pad_now_ms() - s_injected_ms < 100) b |= s_injected;
+    return b;
 }
 
 /* ---------------------------------------------------------------------------
@@ -1233,6 +1276,7 @@ skip_inject: ;
         data->button[CELL_PAD_BTN_OFFSET_SENSOR_Z] = 512;
         data->button[CELL_PAD_BTN_OFFSET_SENSOR_G] = 512;
     }
+    pad_hold(port_no, data);
     }  /* end connected block */
 
 emit:

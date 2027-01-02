@@ -1088,3 +1088,17 @@ NCAA 14 keeps the ids of its SPU threads in the line in which the threads count 
 Also new: a user event of an SPU thread on a port that was never connected is counted (`g_spu_unheard_events`) and named in the log. From outside it looks like any other hang.
 
 Test: `tools/test_syscall_store.py`. Upstream candidate: yes.
+
+## Questions that a person answers
+
+`libs/system/host_ui.h` (new), `libs/system/cellMsgDialog.c`, `cellSaveData.c`, `cellGame.c`, `libs/input/cellPad.c/.h`, `libs/video/rsx_d3d12_backend.c`. Messages were answered and lists of saves decided without showing
+anything. A host program can now register two functions, one that asks and one that takes the question away, and then:
+
+- `cellMsgDialogOpen2` shows its message and reports the button that was pressed. Close and Abort take the window down, and an answer that comes after that reaches nobody.
+- `cellSaveDataListLoad2` and `ListSave2` show the list as the title set it up: its order, its first row, its "new save". Saving over a save asks.
+- `cellSaveDataFixedLoad2`, `FixedSave2` and `FixedDelete` ask unless the title says not to. `cellSaveDataDelete2` shows all saves and deletes the one that was chosen.
+- What a callback says about a failure (no space, damaged, its own text) is shown where the title asked for it.
+
+Progress bars and every host that registers nothing stay as they were. `cellPad_hold_from_title` keeps the controllers still for the title meanwhile, and the D3D12 window leaves Esc to the question.
+
+What it looks like in NCAA 14: [dialogs.md](dialogs.md). Tests: `test_dialog_host.c`, `test_savedata_host.c`. Upstream candidate: yes.

@@ -223,6 +223,12 @@ typedef int  (*cellPad_host_poll_fn)(int port, CellPadHostReport* out);
 typedef void (*cellPad_host_rumble_fn)(int port, u16 lo, u16 hi);
 void cellPad_set_host_provider(cellPad_host_poll_fn poll, cellPad_host_rumble_fn rumble);
 
+/* A window of the host over the title (libs/system/host_ui.h), as the console's own windows do it: while `on`, the title sees
+ * every controller connected and at rest, and after it a button only once it has been let go. */
+void cellPad_hold_from_title(int on);
+/* What is held on any controller right now, a pushed left stick as an arrow. Without the keyboard. For that window. */
+unsigned cellPad_host_buttons(void);
+
 #ifdef __cplusplus
 }
 #endif

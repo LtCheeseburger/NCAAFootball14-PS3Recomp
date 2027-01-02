@@ -2,11 +2,12 @@
  * ps3recomp - cellMsgDialog HLE implementation
  *
  * Prints dialog messages to stdout and queues callbacks for sysutil polling.
- * No actual UI is rendered.
+ * A host program that can draw them shows them and waits for the player (host_ui.h); without one they are answered here.
  */
 
 #include "cellMsgDialog.h"
 #include "cellSysutil.h"
+#include "host_ui.h"
 #include "ps3emu/guest_call.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -65,6 +66,28 @@ static CellMsgDialogType     s_type        = 0;
  * legitimate notice open longer than the default. */
 static ULONGLONG s_nobutton_deadline = 0;
 
+/* The question that is on the player's screen; 0 = none. Whoever takes the number away ends it: the answer, on a thread of the
+ * host, or the title with Close or Abort. So an answer that comes too late reaches nobody. */
+static volatile int s_asked, s_ask_number;
+
+static void msg_answered(int answer, void* arg)
+{
+    int mine = (int)(intptr_t)arg;
+    CellMsgDialogCallback cb = s_callback; void* user = s_userdata; const CellMsgDialogType type = s_type;
+    if (!__atomic_compare_exchange_n(&s_asked, &mine, 0, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) return;
+    s_dialog_open = 0; s_callback = NULL;
+    const int yesno = (type & 0x30) == CELL_MSGDIALOG_TYPE_BUTTON_TYPE_YESNO;
+    const s32 result = answer < 0 ? CELL_MSGDIALOG_BUTTON_ESCAPE : yesno && answer == 1 ? CELL_MSGDIALOG_BUTTON_NO : CELL_MSGDIALOG_BUTTON_OK;
+    printf("[cellMsgDialog] the player answered: %s\n", result == CELL_MSGDIALOG_BUTTON_ESCAPE ? "back" : result == CELL_MSGDIALOG_BUTTON_NO ? "no" : yesno ? "yes" : "OK");
+    if (cb) queue_dialog_callback(cb, result, user);
+}
+
+/* Before the title's own Close, Abort or next Open. */
+static void msg_take_down(void)
+{
+    if (__atomic_exchange_n(&s_asked, 0, __ATOMIC_ACQ_REL) && ps3_ui_close) ps3_ui_close();
+}
+
 
 
 static unsigned nobutton_grace_ms(void)
@@ -119,6 +142,7 @@ s32 cellMsgDialogOpen2(CellMsgDialogType type, const char* msgString,
     if (s_dialog_open) {
         printf("[cellMsgDialog] WARNING: dialog already open, closing previous\n");
     }
+    msg_take_down();
 
     s_dialog_open = 1;
     s_callback    = callback;
@@ -136,6 +160,24 @@ s32 cellMsgDialogOpen2(CellMsgDialogType type, const char* msgString,
     /* Determine button type and auto-respond */
     u32 button_type = type & 0x00000030;
     int has_progress = (type & 0x0000F000) != 0;
+
+    if (ps3_ui_ask && msgString && !has_progress) {
+        ps3_ui_question q = {0};
+        q.text = guest_str(msgString);
+        q.start = (type & CELL_MSGDIALOG_TYPE_DEFAULT_CURSOR_NO) != 0;
+        q.can_leave = !(type & CELL_MSGDIALOG_TYPE_DISABLE_CANCEL_ON);
+        if (button_type == CELL_MSGDIALOG_TYPE_BUTTON_TYPE_NONE) {
+            q.kind = PS3_UI_NOTICE;             /* shown for a while; the title is answered below as before */
+            ps3_ui_ask(&q, NULL, NULL);
+        } else {
+            q.kind = button_type == CELL_MSGDIALOG_TYPE_BUTTON_TYPE_YESNO ? PS3_UI_YESNO : PS3_UI_OK;
+            if (q.kind == PS3_UI_OK) q.start = 0;
+            if (++s_ask_number <= 0) s_ask_number = 1;
+            __atomic_store_n(&s_asked, s_ask_number, __ATOMIC_RELEASE);
+            ps3_ui_ask(&q, msg_answered, (void*)(intptr_t)s_ask_number);
+            return CELL_OK;
+        }
+    }
 
     /* A BUTTON_TYPE_NONE dialog is an informational notice with no buttons: on
      * hardware it stays on screen until the TITLE takes it down with
@@ -269,6 +311,7 @@ s32 cellMsgDialogClose(float delayMs)
         return CELL_MSGDIALOG_ERROR_DIALOG_NOT_OPENED;
     }
 
+    msg_take_down();
     s_dialog_open = 0;
     s_nobutton_deadline = 0;
 
@@ -288,6 +331,7 @@ s32 cellMsgDialogAbort(void)
     /* Abort removes a dialog without reporting a button press. It also
      * succeeds when no dialog is open (RPCS3 documents this as HW-tested).
      * A queued ESCAPE here can cancel the title's next dialog or operation. */
+    msg_take_down();
     s_dialog_open = 0;
     s_nobutton_deadline = 0;
     s_callback = NULL;

@@ -23,6 +23,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include "../external/ps3recomp/libs/system/host_ui.h"
 #include "mods.h"
 #pragma comment(lib, "dbghelp.lib")
 
@@ -437,6 +438,7 @@ static DWORD WINAPI watch_frames(LPVOID p)
             spu_report_contexts();
         }
         if (!last && edat_progress() >= 0) since = t;     /* the first start of a folder: a large file is being decrypted */
+        if (ps3_ui_open) since = t;                       /* a question is on screen, and the game waits for the player (dialogs.cpp) */
         if (now != last) {
             if (reported) {
                 char path[MAX_PATH]; _snprintf_s(path, sizeof path, _TRUNCATE, "%s.txt", base);

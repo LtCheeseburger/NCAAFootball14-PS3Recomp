@@ -598,6 +598,7 @@ static int run_guest(uint32_t entry, uint32_t stack_top) { return ppu_run(entry,
 /* NCAA14 watchdog hooks (see NCAA_WATCHDOG in main). */
 extern "C" void ncaa_sdl_input_start(void);  /* game/sdl_input.cpp */
 extern "C" void ncaa_report_start(void);     /* game/crash_report.cpp */
+extern "C" void ncaa_dialogs_start(void);    /* game/dialogs.cpp */
 extern "C" void ncaa_slow_frames_start(void);     /* game/slow_frames.cpp */
 extern "C" void ncaa_perf_start(void);       /* game/perf_log.cpp */
 extern "C" void ncaa_shaders_start(void);    /* game/shader_programs.cpp */
@@ -636,6 +637,7 @@ int main(int argc, char** argv)
     ncaa_perf_start();        /* the performance log (NCAA_PERF_LOG=0: off) */
     ncaa_shaders_start();     /* pipelines built ahead of time, during the intro and the menus */
     ncaa_sdl_input_start();   /* SDL3 gamepads -> cellPad (game/sdl_input.cpp) */
+    ncaa_dialogs_start();     /* the system's questions and save lists (NCAA_DIALOGS=0: answered without asking) */
 
     if (!alloc_guest_vm()) {
         fprintf(stderr, "ERROR: could not allocate the guest address space\n");
