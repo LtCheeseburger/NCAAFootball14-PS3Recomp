@@ -74,7 +74,7 @@ Your saves are in `Saved Games\NCAA Football 14 Recompiled` in your user folder.
 
 ## What has been tried
 
-- Seen in the game: a profile and rosters from RPCS3, and a damaged roster that was replaced by its last good version.
+- Seen in the game: a Dynasty from RPCS3, played for a week, saved and loaded again. A profile and rosters from RPCS3, and a damaged roster that was replaced by its last good version.
 - Not seen yet: a save that was unlocked on a PS3, and one that was moved by hand.
 
 Next: [Change the picture and the frame rate](Change-the-picture-and-the-frame-rate.md).

@@ -23,8 +23,8 @@ without a crash, two of them in one 2-hour run, with the official v1.02 executab
 Dynasty went through a whole season into its second year, and settings, rosters and Dynasties reload
 after a restart. Those games ran on
 versions up to December 25. The program of this release started ten times in a row and played one full game with 5-minute
-quarters without a fault, on the same PC, with Revamped and five more mods switched on. Nobody has played it by hand for long yet. Expect crashes and freezes. Road to Glory and the other
-modes need testing.
+quarters without a fault, on the same PC, with Revamped and five more mods switched on. Nobody has played it by hand for long yet. Expect crashes and freezes. Every mode opens, but a
+Road to Glory career was only played for one game. Online play and Ultimate Team are not available: [every screen](docs/screens.md).
 
 The [release](https://github.com/LtCheeseburger/NCAAFootball14-PS3Recomp/releases/tag/ModTest-Alpha) is a ZIP with a
 setup program. `ncaa14.exe` holds only our own code. The recompiled game, `game.dll`, is made on your PC

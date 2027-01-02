@@ -10,8 +10,9 @@ The step-by-step pages for players and mod makers are in the [wiki](../wiki/READ
 | [inputs.md](inputs.md) | The game files you need, their checksums, and how to decrypt the program |
 | [setup-program.md](setup-program.md) | The setup, `game.dll`, the folder `game`, updates, building the launcher, making a release |
 | [mods.md](mods.md) | Mods: the `.cfbrmod` format, the folder `mods`, how the loader works |
-| [memory.md](memory.md) | The game's own memory: why some starts loaded for ever, and what happens when there is no room |
+| [memory.md](memory.md) | The game's own memory: why some starts loaded for ever, and what happens when there is no room, and how much a mod can add |
 | [menus.md](menus.md) | Our entries in the game's own menus: how they get there and how they reach the program |
+| [screens.md](screens.md) | Every screen of the game: works, not available, or not tried |
 | [dialogs.md](dialogs.md) | The messages and save lists a PS3 shows outside the game |
 | [picture-options.md](picture-options.md) | Every picture option and what it costs |
 | [in-between-pictures.md](in-between-pictures.md) | More than 60 pictures a second at the same game speed |

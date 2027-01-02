@@ -918,6 +918,7 @@ impl eframe::App for Launcher {
                     if s.job == Job::Setup { ui.label(RichText::new("You can use the PC meanwhile. This is needed once.").small().color(GREY)); }
                 } else if self.ready {
                     if ui.add_enabled_ui(!busy, |ui| ui.add_sized(big, gold("PLAY"))).inner.clicked() { self.play(); }
+                    ui.label(RichText::new("Road to Glory was only tried for one game. Online and Ultimate Team are not available.").small().color(GREY));
                 } else if ui.add_sized(big, gold("SET UP")).clicked() {
                     self.start_setup(Job::Setup);
                 }

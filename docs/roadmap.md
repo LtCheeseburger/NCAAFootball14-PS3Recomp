@@ -59,7 +59,7 @@ Each line can be checked by somebody who did not build it. 1.0 is out when all o
 - [ ] It starts, plays and quits on the original disc and on College Football Revamped. ([GAME-2](#game-2), [ASSET-7](#asset-7))
 - [ ] Ten starts, three full games and one two-hour run finish without a crash or a freeze. ([GAME-2](#game-2), [SHIP-3](#ship-3))
 - [ ] A Dynasty goes through a season into its second year, and its saves survive. ([SHIP-3](#ship-3))
-- [ ] Road to Glory was tried, and its label says what does not work. ([GAME-7](#game-7))
+- [x] Road to Glory was tried, and its label says what does not work. ([GAME-7](#game-7))
 - [ ] Running, kicking, animation and AI timing match the console. ([GAME-4](#game-4))
 - [ ] Day, night, rain and snow were each compared with the reference. ([GAME-6](#game-6))
 - [ ] Every setting can be changed in the launcher and in the game, and none of them can lock a player out. ([APP-1](#app-1), [MENU-4](#menu-4))
@@ -213,12 +213,13 @@ It is the minimum promise. A mod author also has to know that a crash is theirs 
 
 **Changed on December 30:** A full game with overtime was clean on December 29.
 
-**Today:** The stadium-loading freeze is fixed. The build of December 29 passed ten starts and a full game with overtime, 50 minutes, with Revamped's files. The build of December 30 passed ten starts and a full game of 61 minutes. The original disc has no recent result. The program of January 1 passed ten starts and a full game with Revamped and five more mods, 42 minutes, without a pause over a quarter second.
+**Today:** The stadium-loading freeze is fixed. The build of December 29 passed ten starts and a full game with overtime, 50 minutes, with Revamped's files. The build of December 30 passed ten starts and a full game of 61 minutes. The program of January 1 passed ten starts and a full game with Revamped and five more mods, 42 minutes, without a pause over a quarter second.
 
 - Fixed on January 1, 2027, not released yet: a tester's Dynasty game stood still while loading, because one worker's messages went to no one ([stadium-freeze.md](stadium-freeze.md))
-- Ten starts on each disc
-- Three full games, one of them on the original disc
-- One two-hour run
+- Done on January 1, 2027, with programs of that evening, side by side on one PC: ten starts of the original game and ten of Revamped, three full games (one original, two Revamped), and one run of 2 hours with two
+  games of the original. No crash, no freeze, no report
+- A game between two computers can wait for ever at the extra point when nobody touches a controller ([screens.md](screens.md#known-faults))
+- Ten starts and one full game once more with the program that gets released: the lost controller and the changed textures came after those runs
 
 **Done when:** All of it without a crash, a freeze or a lost graphics device, and a hang writes a report.
 
@@ -226,7 +227,7 @@ It is the minimum promise. A mod author also has to know that a crash is theirs 
 
 #### GAME-3: Know how much memory is left
 
-Size M; step 4; needs [GAME-1](#game-1); partly built; before: Spiky hands fault.
+Size M; step 4; needs [GAME-1](#game-1); built, needs checking; before: Spiky hands fault.
 
 The game still lives inside a PlayStation 3's memory plan. Mods will ask for more than the original did, so this fault gets more likely, not less.
 
@@ -234,8 +235,9 @@ The game still lives inside a PlayStation 3's memory plan. Mods will ask for mor
 room, and if none comes, the game ends with a message and a report ([memory.md](memory.md)). In December one start failed to get 7,480 bytes, and the players' hands were broken for that whole
 match. That may have been the same race. Every failed request is in the log, with its size and its pool.
 
-- Record the lowest free amount of each memory pool during a match
-- Find what ran out and fix it
+- Measured on January 1, 2027 over three full games, both versions: [the table](memory.md#how-much-is-left-the-budget-for-mods). On top of Revamped there are about 12 MB for textures and models, and under 1 MB for animations
+- `tools/memory_pools.py` measures it in a running game, so a mod can be checked too
+- Try whether the game accepts a larger block, when a mod needs one
 
 **Done when:** The cause is known and fixed, and a table shows the free memory per pool on both discs. That table becomes the budget we give mod authors.
 
@@ -293,17 +295,14 @@ Texture mods are judged against the picture. If our picture is off, every modder
 
 #### GAME-7: Road to Glory
 
-Size S; step 5; needs [GAME-2](#game-2); not started; before: W11.
+Size S; step 5; needs [GAME-2](#game-2); done; before: W11.
 
 1.0 does not wait for this mode, but players have to know what to expect before they start a career.
 
 **Changed on December 31:** You decided that 1.0 does not wait for this mode. It gets a warning label.
 
-**Today:** Never verified.
-
-- Create a player, play one game, save, quit and reload
-- Fix what is small, and list the rest
-- Put a warning label on the mode in the launcher and the README
+**Today:** Tried on January 1, 2027, on the original game: a player was created, one game played, saved, the mode left and loaded again in the second week. Nothing was wrong. With Revamped only the start page was
+opened. A whole season was never played, and the launcher, the README and the wiki say so.
 
 **Done when:** What works and what does not is written down, and the label says so before a player starts a career.
 
@@ -313,16 +312,14 @@ Size S; step 5; needs [GAME-2](#game-2); not started; before: W11.
 
 #### GAME-8: Walk through every menu
 
-Size M; step 5; needs [GAME-2](#game-2); not started; before: Name entry, missing system calls.
+Size M; step 5; needs [GAME-2](#game-2); done; before: Name entry, missing system calls.
 
 One button that hangs the game is enough to lose somebody's Dynasty.
 
 **Today:** Of the 360 system functions the game can call, 91 are missing and 29 are stand-ins. Most of the missing ones belong to online, shopping and voice chat.
 
-- Open every tile and every mode on both discs
-- Check typing a name
-- Check that online tiles, Ultimate Team included, say no and return
-- Look at the play-call screen, replays and the pause menu with the new score bar fix
+Every tile of the main menu and every mode was opened on January 1, 2027, on both versions: [the list](screens.md). Nothing hung. The online tiles say no and return. Typing a name works. On the way an old
+picture was found that stayed behind a new page, and fixed ([upstream.md](upstream.md#a-picture-without-transparency-that-took-the-place-of-another)).
 
 **Done when:** A list of every screen with working, not available or broken, and nothing on it hangs.
 
@@ -436,13 +433,12 @@ Small things that decide how finished it feels.
 
 #### APP-6: Bring your saves
 
-Size S; step 4; needs nothing; built, needs checking; before: W14.
+Size S; step 4; needs nothing; done; before: W14.
 
 People have ten-year Dynasties. They will not start over.
 
-**Today:** Copying from RPCS3 works for a profile and rosters. A Dynasty from there is untested.
-
-- Copy a Dynasty from RPCS3, load it, play a week, save, reload
+**Today:** A Dynasty made in RPCS3 was brought in on January 1, 2027, with the launcher's own code. Its season was started, a week played by super sim and saved, and it loaded again after a new start. A profile and
+rosters work too. Not tried: a Dynasty that is years old.
 
 **Done when:** An imported Dynasty plays a week and reloads. RPCS3's own folder is only read.
 

@@ -123,6 +123,7 @@ Never give `game.dll` or `EBOOT.ELF` to anyone. They contain the game.
 
 - The whole setup from the ZIP, with the original disc files and EA's update, and with files that have College Football Revamped in them.
 - Full games and a Dynasty season on our PC.
-- Not yet: Road to Glory, long games by hand, and going back from a modded copy from start to end.
+- Road to Glory: one game, saved and loaded again. Every other mode was opened. **Online** and **Ultimate Team** say that the connection failed and go back to the menu.
+- Not yet: a whole Road to Glory season, long games by hand, and going back from a modded copy from start to end.
 
 Next: [Bring in your saves](Bring-in-your-saves.md).

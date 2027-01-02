@@ -100,6 +100,11 @@ Of 510 earlier runs on the test PC whose logs show these ports, one has the fail
 
 The report now names the cause: "408 wake-ups went to no one. The last was from worker 2002 on port 7, which was never connected". Not tried: the tester's own PC.
 
+## A report that was no freeze, January 1, 2027
+
+After two hours the test game wrote "no new frame for 8 s, then the window was closed". Three other copies of the game ran on the same PC. All four stood still from the same moment on, for the same 9.05 s,
+and the other three then went on. So the graphics card or Windows stopped for all of them, and the test closed this one just then. What stopped them is not known; the Windows logs have nothing from that minute.
+
 ## What a freeze report says now
 
 `run\reports\freeze-*.txt` is written after 30 seconds without a frame (`NCAA_HANG_SECS`). New:
