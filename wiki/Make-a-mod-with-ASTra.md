@@ -4,7 +4,7 @@
 
 [ASTra](https://github.com/LtCheeseburger/ASTra-Releases) is the editor for the game's files. This page shows how your change gets from ASTra into the recomp. What you can change, and how, is in [ASTra's wiki](https://github.com/LtCheeseburger/ASTra-Releases/blob/main/wiki/README.md).
 
-You need ASTra 0.5.2 or newer and ModTest-Alpha or newer.
+You need ASTra 0.5.2 or newer, ModTest-Alpha-2 or newer, and College Football Revamped in the recomp's game files.
 
 ## What you have at the end
 
@@ -13,19 +13,18 @@ Your change is in one `.cfbrmod` file. It works in the recomp, you can share it,
 ## Before you start
 
 - The recomp is set up, and its game files are in its own folder `game`. If the launcher shows the button **Copy the game files here**, click it first. Otherwise ASTra changes your originals, or the files that RPCS3 uses.
+- College Football Revamped is [installed over these game files](Play-with-College-Football-Revamped.md#install-it). If you chose **Play without it**, add Revamped before you use ASTra.
 - Do [Your first change in the PS3 recomp](https://github.com/LtCheeseburger/ASTra-Releases/blob/main/wiki/Your-first-change-in-the-PS3-recomp.md) once. It shows how to open the recomp in ASTra, change a jersey, save and undo.
 
 ### Which files does ASTra show?
 
 ASTra opens the recomp's folder `game`. It doesn't look into the folder `mods`.
 
-| You play | ASTra shows |
+| You play | Use ASTra? |
 | --- | --- |
-| The original game | The original game |
-| Revamped, installed when the launcher asked for it | Revamped |
-| Revamped as a mod in the folder `mods`, from an older release | The original game, without Revamped's files |
-
-To change Revamped's own files in the second case, [install Revamped over your game files](Play-with-College-Football-Revamped.md#install-it) first.
+| Revamped, installed when the launcher asked for it | Yes. ASTra shows Revamped's files |
+| Revamped as a mod in the folder `mods`, from an older release | First install `cfbr-v21.cfbrmod` again on the launcher's **Mods** page. It then goes over the game files |
+| The original game | First [add Revamped](Play-with-College-Football-Revamped.md#install-it) |
 
 ## 1. Make the change
 
@@ -34,7 +33,7 @@ To change Revamped's own files in the second case, [install Revamped over your g
 3. Click **New project…**, enter a name and your name, and click **Create**.
 4. Close the window and change the game, for example [a texture](https://github.com/LtCheeseburger/ASTra-Releases/blob/main/wiki/Change-a-texture.md) or [a new uniform](https://github.com/LtCheeseburger/ASTra-Releases/blob/main/wiki/Make-a-new-uniform.md). Then save.
 
-You can look at it in the game right away: click **PLAY**. Switch off mods that change the same file first, because a mod comes before the game's own files. This includes Revamped.
+You can look at it in the game right away: click **PLAY**. Switch off mods that change the same file first, because a mod comes before the game's own files.
 
 ## 2. Export the mod
 

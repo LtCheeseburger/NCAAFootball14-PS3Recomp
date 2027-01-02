@@ -83,6 +83,8 @@ Files of Revamped that you had changed are in `game\set-aside`. The game doesn't
 
 ## You use ASTra
 
+ASTra needs Revamped in the recomp's game files. If you chose **Play without it**, add Revamped before you use ASTra.
+
 Installing Revamped, and going back to the original game, replaces the files that ASTra changes. Do this before you switch:
 
 1. If you saved changes straight into the game files, [export them as a mod](Make-a-mod-with-ASTra.md). They are replaced otherwise.

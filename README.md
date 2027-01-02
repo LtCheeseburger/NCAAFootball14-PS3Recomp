@@ -75,7 +75,7 @@ the copy and is always on: [how to get the file](wiki/Play-with-College-Football
 ask. [How setup tells](docs/setup-program.md#which-edition-the-files-are). If your copy has other mods in it, [go back to clean files](wiki/Set-up-the-game.md#if-your-copy-has-other-mods-in-it) first.
 
 **Mods** in the launcher installs mods (`.cfbrmod`) and switches them on and off. Your game files are not changed: [how](wiki/Install-and-manage-mods.md).
-To make your own, use [ASTra](https://github.com/LtCheeseburger/ASTra-Releases) 0.5.2 or newer: [how](wiki/Make-a-mod-with-ASTra.md).
+To make your own, use [ASTra](https://github.com/LtCheeseburger/ASTra-Releases) 0.5.2 or newer, with Revamped in your game files: [how](wiki/Make-a-mod-with-ASTra.md).
 The launcher also says when there is a newer release and installs it if you want.
 
 Never pass on `game.dll` or `EBOOT.ELF`: they contain the game.

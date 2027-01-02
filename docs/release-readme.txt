@@ -115,7 +115,8 @@ Mods
       --texts tools\cfbr_v21_texts.json
   The last part brings the words that V21 changes, such as CFP for BCS.
   Make your own mods with ASTra 0.5.2 or newer, the editor for the game's
-  files. It opens this folder by itself and writes .cfbrmod files:
+  files. It needs College Football Revamped in this folder's game files, opens
+  the folder by itself and writes .cfbrmod files:
   https://github.com/LtCheeseburger/ASTra-Releases
   Did you use "Install mod" in the release of December 31? The mod in the
   folder "installed" keeps working as it is.

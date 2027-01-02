@@ -249,7 +249,7 @@ Only `ppu_fs.cpp`'s folder listing knows about mods. The game lists folders in n
 ## Not yet
 
 - **One picture inside a package.** A mod replaces a whole package, such as a jersey with all its textures: [ASSET-5](roadmap.md#asset-5).
-- **ASTra and the folder `mods`.** ASTra opens `game\disc` and `game\dev_hdd0`. It does not show what the mods bring, so Revamped's own files cannot be changed there while
+- **ASTra and the folder `mods`.** ASTra needs Revamped in the game files (the owner's decision of January 2, 2027). It opens `game\disc` and `game\dev_hdd0`. It does not show what the mods bring, so Revamped's own files cannot be changed there while
   Revamped is a mod. A copy of an RPCS3 folder with Revamped in it can.
 - **Changing mods while the game runs.** The list is read at the start. The [Mods screen](menus.md#the-mods-screen) starts the game again by itself.
 - **Code mods** (`.dll`) and changes to single rows of data: [CODE-3](roadmap.md#code-3), [ASSET-6](roadmap.md#asset-6).
