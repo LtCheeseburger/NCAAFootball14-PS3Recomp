@@ -1139,3 +1139,9 @@ handlers run and the files are written out, for two seconds at most, and then Wi
 
 NCAA 14 stayed in memory after one of about thirty closings, in Revamped, after a match. Where it hung was not seen, so this is the cure for the whole kind and not for a known cause. Test: `test_host_end.c`,
 where a hang of both kinds ends in time and `exit()` stays for ever. `PS3_QUIT_PLAIN=1` is the old way. Upstream candidate: yes.
+
+## A program in a deep folder
+
+`libs/system/cellGame.c`. Paths on the host were kept in buffers of 128 characters, which is what a guest's buffer holds. With the title's data 128 characters deep or more, the path was cut off,
+`cellGameDataCheck` found nothing, and the title took every start for its first. NCAA 14 then showed its note about the light of the hard disk at each start, and made its data folder under the cut-off
+name. Now a host path has 1,024 characters. Seen on January 2, 2027 with a test copy of the game in such a folder. Test: `test_game_paths.c`, which now builds on Windows too. Upstream candidate: yes.

@@ -29,7 +29,7 @@ Read from the game's code, version 1.02:
 | Where | What | When |
 |---|---|---|
 | `00368B50` | "Disc error detected. Retrying operation.", no buttons | A file of the disc cannot be read |
-| `00418924` | A note about the light of the hard disk, with OK | Before the first save on a new PS3 |
+| `00418924` | A note about the light of the hard disk, with OK | At a start where the game does not find its data folder in `dev_hdd0`: on a new PS3, and until January 2, 2027 with our program in a folder 128 characters deep |
 | `00F4C89C` | "The file was created by another user and cannot be loaded.", with OK | A save that belongs to another PS3 user |
 
 None of the three is a question with yes and no. The game's own "Do you want to save?" and the like are its own windows, and they always worked. Saves are chosen in the game's own lists too:
@@ -40,6 +40,6 @@ The PS3's keyboard window is missing on purpose: only the login of the online pa
 
 ## What was checked
 
-In the running game with `NCAA_DIALOG_TEST=1`: each kind is shown and can be answered through the controller's way, and the answers arrive. None of the game's own three messages has come up yet in
-the running game.
+In the running game with `NCAA_DIALOG_TEST=1`: each kind is shown and can be answered through the controller's way, and the answers arrive. Of the game's own three messages, the note about the
+hard disk has come up, and closing the game's window while it was open ended the program as usual.
 The tests `test_dialog_host.c` and `test_savedata_host.c` of the toolkit check who gets which answer: a second answer, a late one, leaving a list, No to saving over a save, and deleting one save and no other.

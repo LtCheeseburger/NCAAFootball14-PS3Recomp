@@ -58,7 +58,9 @@ static char s_app_ver[16]   = "01.00";
  *
  * The literal below is only the fallback for a host with no VFS configured;
  * content_root() resolves the real one on first use. */
-static char s_content_path[CELL_GAME_PATH_MAX] = "./gamedata/dev_hdd0/game";
+/* CELL_GAME_PATH_MAX (128) is what a guest buffer holds. A path on the host can be longer. */
+#define HOST_PATH_CAP 1024
+static char s_content_path[HOST_PATH_CAP] = "./gamedata/dev_hdd0/game";
 static int  s_content_path_resolved = 0;
 
 /* Resolved the same way ppu_fs.cpp resolves the /dev_hdd0 mount: $PS3_HDD0_ROOT
@@ -84,9 +86,9 @@ static const char* content_root(void)
     }
     return s_content_path;
 }
-static char s_content_info_path[CELL_GAME_PATH_MAX] = "";
-static char s_usrdir_path[CELL_GAME_PATH_MAX] = "";
-static char s_tmp_path[CELL_GAME_PATH_MAX] = "";
+static char s_content_info_path[HOST_PATH_CAP] = "";
+static char s_usrdir_path[HOST_PATH_CAP] = "";
+static char s_tmp_path[HOST_PATH_CAP] = "";
 static char s_exit_param[256] = "";
 
 static int  s_boot_checked = 0;
@@ -103,7 +105,7 @@ static char s_check_dir[64] = "";
 
 static void ensure_dirs(const char* path)
 {
-    char tmp[CELL_GAME_PATH_MAX];
+    char tmp[HOST_PATH_CAP];
     strncpy(tmp, path, sizeof(tmp) - 1);
     tmp[sizeof(tmp) - 1] = '\0';
 
@@ -134,7 +136,7 @@ static int dir_exists(const char* path)
  * so installation checks use the destination volume, without creating data. */
 static s32 content_free_kb(void)
 {
-    char path[CELL_GAME_PATH_MAX];
+    char path[HOST_PATH_CAP];
     snprintf(path, sizeof(path), "%s", s_content_path[0] ? s_content_path : ".");
     for (;;) {
 #ifdef _WIN32
@@ -429,7 +431,7 @@ s32 cellGameContentPermit(char* contentInfoPath, char* usrdirPath)
         ensure_dirs(s_usrdir_path);
         {
             extern const char* ppu_vfs_root;
-            char vpath[CELL_GAME_PATH_MAX];
+            char vpath[HOST_PATH_CAP];
             snprintf(vpath, sizeof vpath, "%s/game/%s/USRDIR", ppu_vfs_root, s_check_dir);
             ensure_dirs(vpath);
         }
@@ -473,7 +475,7 @@ s32 cellGameDataCheck(u32 type, const char* dirName, CellGameContentSize* size)
     strncpy(s_check_dir, check_dir, sizeof(s_check_dir) - 1);
     s_check_dir[sizeof(s_check_dir) - 1] = '\0';
 
-    char path[CELL_GAME_PATH_MAX];
+    char path[HOST_PATH_CAP];
     snprintf(path, sizeof(path), "%s/%s", content_root(), check_dir);
 
     uint32_t size_ea = (uint32_t)(uintptr_t)size;
@@ -752,13 +754,13 @@ s32 cellGameCreateGameData(CellGameSetInitParams* init, char* tmp_contentInfoPat
      * precedes this call, which is exactly what firmware creates. */
     const char* create_dir = s_check_dir[0] ? s_check_dir : s_title_id;
 
-    char path[CELL_GAME_PATH_MAX];
+    char path[HOST_PATH_CAP];
     snprintf(path, sizeof(path), "%s/%s", content_root(), create_dir);
 
     ensure_dirs(path);
 
     /* Also create USRDIR */
-    char usrdir[CELL_GAME_PATH_MAX];
+    char usrdir[HOST_PATH_CAP];
     snprintf(usrdir, sizeof(usrdir), "%s/USRDIR", path);
     ensure_dirs(usrdir);
 
