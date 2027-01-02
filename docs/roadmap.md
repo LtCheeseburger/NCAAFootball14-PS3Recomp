@@ -215,11 +215,12 @@ It is the minimum promise. A mod author also has to know that a crash is theirs 
 
 **Today:** The stadium-loading freeze is fixed. The build of December 29 passed ten starts and a full game with overtime, 50 minutes, with Revamped's files. The build of December 30 passed ten starts and a full game of 61 minutes. The program of January 1 passed ten starts and a full game with Revamped and five more mods, 42 minutes, without a pause over a quarter second.
 
-- Fixed on January 1, 2027, not released yet: a tester's Dynasty game stood still while loading, because one worker's messages went to no one ([stadium-freeze.md](stadium-freeze.md))
+- Fixed on January 1, 2027, released on January 2: a tester's Dynasty game stood still while loading, because one worker's messages went to no one ([stadium-freeze.md](stadium-freeze.md))
 - Done on January 1, 2027, with programs of that evening, side by side on one PC: ten starts of the original game and ten of Revamped, three full games (one original, two Revamped), and one run of 2 hours with two
   games of the original. No crash, no freeze, no report
 - A game between two computers can wait for ever at the extra point when nobody touches a controller ([screens.md](screens.md#known-faults))
-- Ten starts and one full game once more with the program that gets released: the lost controller, the changed textures, the new tiles and the new way of closing came after those runs
+- Done on January 2, 2027, with the program of ModTest-Alpha-2: ten starts into a match, with Revamped installed over the game files. No crash, no freeze, no report
+- One full game with the program of ModTest-Alpha-2: the lost controller, the changed textures, the new tiles and the new way of closing came after the full games above
 
 **Done when:** All of it without a crash, a freeze or a lost graphics device, and a hang writes a report.
 
@@ -283,7 +284,7 @@ Size L; step 6; needs [GAME-10](#game-10); partly built; before: N9.
 
 Texture mods are judged against the picture. If our picture is off, every modder corrects for our fault, and their work breaks when we fix it.
 
-**Today:** Field and uniforms are right. A logo on the field that was sometimes noise is fixed since January 1, 2027, not released yet ([field-logo.md](field-logo.md)). Open: crowd cards, a small exposure difference, night lighting, helmet reflections, a crowd that is too bright in rain. Snow was never checked.
+**Today:** Field and uniforms are right. A logo on the field that was sometimes noise is fixed since January 1, 2027, and released on January 2 ([field-logo.md](field-logo.md)). Open: crowd cards, a small exposure difference, night lighting, helmet reflections, a crowd that is too bright in rain. Snow was never checked.
 
 - Record the same moment in each weather, by day and by night
 - Compare each with the reference
@@ -468,7 +469,7 @@ A player should see a question before it is answered. This matters most when it 
 
 **Changed on December 30:** New. The study of the PS3 parts turned this up.
 
-**Today:** Built on January 1, 2027, not released yet. Messages and lists of saves appear over the game and wait for the player, with controller, keys or mouse. Seen in the running game with test questions.
+**Today:** Built on January 1, 2027, and released on January 2. Messages and lists of saves appear over the game and wait for the player, with controller, keys or mouse. Seen in the running game with test questions.
 Read from its code, NCAA 14 itself asks for only three messages, none with yes and no, and it picks saves in its own lists, so our code never chose a save for anybody
 ([dialogs.md](dialogs.md)).
 
