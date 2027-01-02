@@ -42,6 +42,42 @@ there after 16 ms.
 In one match in December, hands were stretched into spikes, because one block of 7,480 bytes "could not be reserved while the game started". That is the same moment and may be
 the same cause, but the match is gone, so this is a guess. If it happens again, the log now has a line that begins with `[memory] no room`.
 
+## How much is left: the budget for mods
+
+Measured on January 1, 2027 over whole games between two computers: one of the original game, two of Revamped V21 (each column has the fuller of the two). "Free" is the largest single piece that was still
+free at the worst moment since the start. A file needs one piece, so that is how much larger a file may get, if everything else stays as it is.
+
+| Block | What is in it | Size | Original, most used | Free | Revamped, most used | Free |
+|---|---|--:|--:|--:|--:|--:|
+| `10430B30` | Graphics card: textures and models | 233.0 MB | 205.7 MB | 27,738 KB | 220.5 MB | 12,522 KB |
+| `10430BB0` | Graphics card: heads | 7.0 MB | 4.9 MB | 1,836 KB | 2.4 MB | 4,569 KB |
+| `11000000` | Main memory, files while they are unpacked | 18.4 MB | 18.1 MB | 100 KB | 18.2 MB | 29 KB |
+| `14800000` | Stadium, crowd, sideline | 23.1 MB | 21.6 MB | 1,389 KB | 22.1 MB | 724 KB |
+| `15F20000` | Animations | 39.1 MB | 38.2 MB | 897 KB | 38.2 MB | 897 KB |
+| `18700000` | Gameplay, AI, files | 18.0 MB | 16.8 MB | 1,128 KB | 16.7 MB | 1,228 KB |
+| `12260000` | Animation state, catching | 14.6 MB | 12.9 MB | 1,481 KB | 13.2 MB | 1,065 KB |
+| `130F0000` | Sounds | 13.1 MB | 11.4 MB | 1,685 KB | 11.5 MB | 1,558 KB |
+| `13E00000` | Database, playbooks | 10.0 MB | 7.8 MB | 2,234 KB | 7.8 MB | 2,215 KB |
+| `1A300000` | Menus in a game | 9.0 MB | 7.8 MB | 1,162 KB | 7.8 MB | 1,161 KB |
+| `19900000` | Stadium and preloaded menus | 5.7 MB | 5.4 MB | 310 KB | 5.7 MB | 17 KB |
+| `1AC00000` | Sound, work space | 7.0 MB | 3.6 MB | 3,456 KB | 3.6 MB | 3,456 KB |
+| `10220000` | Small things of everyone | 2.1 MB | 0.0 MB | 2,112 KB | 0.7 MB | 1,437 KB |
+| `10520000` | The scene around a game | 2.6 MB | 2.2 MB | 390 KB | 2.6 MB | 17 KB |
+
+What a mod on top of Revamped can count on:
+
+- **Textures and models:** about 12 MB, all of them together. Nothing else has this much room.
+- **Animations:** under 1 MB, in both versions.
+- **Stadium, crowd and sideline:** about 0.7 MB. The block that stadiums share with preloaded menus has 17 KB left, so it is full.
+- **Main memory:** full for a moment. Files are unpacked there while a match loads, and 29 KB were left. This is the tightest of the large ones. Since January 1
+  a request waits until there is room, so this costs time before it costs the match.
+- **Database and playbooks:** 2.2 MB. **Sounds:** 1.5 MB. **Menus:** 1.1 MB.
+
+Not in the table are 18 smaller blocks. Three of them are always full (`10100000`, `12FE3A00`, `19EB0000`), and what does not fit there goes into the larger ones.
+
+Measured in the stadiums and with the teams of those three games. Others can need more: two games of Revamped already differ by 3 MB of textures. To measure your own mod, start the game, play, and run
+`python -I tools\memory_pools.py` while it runs.
+
 ## What is not known
 
-How full each pool gets during a match, and so how large the files of a mod may be: [GAME-3](roadmap.md#game-3).
+Whether the game accepts a larger block. On a PC there is enough memory for one: [GAME-3](roadmap.md#game-3).
