@@ -14,8 +14,10 @@ folders are only read, as always: without the folder `game` nothing is installed
 
 files.txt without mod.json is an install that was stopped: the next one continues it. tools/check_setup.py and the launcher
 know it by that too. The original game comes back from the player's own folders, when setup copies them again without this file.
+
+    game\\set-aside\\<time>\\   files of it that the player had changed, for example with ASTra, when they had to go. Nothing reads them
 """
-import json, os, shutil, zipfile
+import json, os, shutil, time, zipfile, zlib
 
 import copy_game
 
@@ -69,6 +71,28 @@ def installed(root):
 
 
 def whole(root): return os.path.isfile(os.path.join(folder(root), 'mod.json'))
+
+
+def remove(root, name, of, when=time.strftime('%Y-%m-%d %H.%M.%S')):
+    """Take a file of the mod out of the game: 1 for deleted, 0 for not there, -1 for set aside because the player has changed it.
+    ASTra writes files anew, so an unchanged one can have a new date: then the checksum tells."""
+    path, (size, crc, date) = at(root, name), of
+    if not os.path.isfile(path): return 0
+    if not copy_game.same(path, size, date):
+        found = 0
+        if os.path.getsize(path) == size:
+            with open(path, 'rb') as f:
+                while piece := f.read(CHUNK): found = zlib.crc32(piece, found)
+        if os.path.getsize(path) != size or f'{found:08x}' != crc:
+            to = os.path.join(root, 'game', 'set-aside', when, *name.split('/'))
+            os.makedirs(os.path.dirname(to), exist_ok=True)
+            os.replace(path, to)
+            return -1
+    os.remove(path)
+    return 1
+
+
+def aside(n): return f', {n} that you had changed moved to game\\set-aside' if n else ''
 
 
 def title(root):
@@ -149,17 +173,16 @@ class Install:
                 listed.write(line(name, now[name])); listed.flush()
         # An earlier version's files that this one does not have. Where it had taken the place of a file of the game, the copy of
         # the player's files has brought that back, or it stays: there is no other.
-        names, left = {key(p) for p in of_the_game()}, 0
-        for n in gone:
-            to = at(self.root, n)
-            if key(to) not in names and copy_game.same(to, self.old[n][0], self.old[n][2]): os.remove(to); left += 1
+        names = {key(p) for p in of_the_game()}
+        went = [remove(self.root, n, self.old[n]) for n in gone if key(at(self.root, n)) not in names]
+        left = went.count(1)
         forget(self.root)
         self.write({n: now[n] for n in self.files})
         with open(os.path.join(own, 'mod.json.part'), 'wb') as f: f.write(self.text)
         os.replace(os.path.join(own, 'mod.json.part'), os.path.join(own, 'mod.json'))
         self.zip.close()
         switch_off(self.root, say)
-        say(f'{self.title}: {len(self.todo)} files put over the game files, {len(self.files) - len(self.todo)} were there already' + (f', {left} old ones removed' if left else ''))
+        say(f'{self.title}: {len(self.todo)} files put over the game files, {len(self.files) - len(self.todo)} were there already' + (f', {left} old ones removed' if left else '') + aside(went.count(-1)))
 
 
 def forget(root):
@@ -182,10 +205,8 @@ def switch_off(root, say):
 
 def take_out(root, of_the_game, say=print):
     """The player's own files were copied again, without the mod: what only the mod had goes. of_the_game: the files they have."""
-    names, n = {key(p) for p in of_the_game}, 0
-    for name, (size, _, when) in installed(root).items():
-        to = at(root, name)
-        if key(to) not in names and copy_game.same(to, size, when): os.remove(to); n += 1
+    names = {key(p) for p in of_the_game}
+    went = [remove(root, name, of) for name, of in installed(root).items() if key(at(root, name)) not in names]
     forget(root)
     shutil.rmtree(folder(root), ignore_errors=True)
-    say(f'{NAME} is no longer in the game files: {n} files of it removed')
+    say(f'{NAME} is no longer in the game files: {went.count(1)} files of it removed' + aside(went.count(-1)))

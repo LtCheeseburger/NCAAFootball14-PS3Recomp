@@ -110,9 +110,14 @@ launcher and in the game's list of mods. Mods on top of it work as before. We ca
   `NCAA_MODS=0` as well.
 - Its two rosters go to `game\built-in\saves`. The launcher brings them to the saves once and deletes that folder.
 - A newer version goes over the older one. What only the older one had is removed.
-- It took 20 seconds from one fast drive to the same one. It needs about 2 GB of space, because most of it takes the place of a file that is there.
+- It took 5 minutes on an external hard disk that held both the file and the game (January 2, 2027). It needs up to 4 GB of free space, because most of it takes the
+  place of a file that is there.
 - **Back to the original game:** choose the player's own disc and update folders again, then **Copy the game files here**. That copies them over it and takes out what is
   left of Revamped. Who has deleted them has no original any more: the copy was replaced.
+- What goes then is known by size and date, or else by its checksum, because ASTra writes files anew. A file of Revamped that the player has changed is not
+  deleted but moved to `game\set-aside\<time>`, which nothing reads. A newer version of Revamped does the same with what it no longer has.
+- **Mods that ASTra installed** lie in these same files. ASTra notices when they were replaced and then refuses to change its mods, so they have to be removed in
+  ASTra before Revamped is added or taken out.
 - Updating from an older release changes nothing for a player who has Revamped as a mod in `mods`. Installing it over the files switches that one off.
 
 ## Mods

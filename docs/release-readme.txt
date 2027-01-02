@@ -9,6 +9,8 @@ New on January 2
     cfbr-v21.cfbrmod, and it is installed over the copy of your game files:
     always on, with a lock in the list of mods. It does not ask when you have
     it already. Keep your own folders: only they bring the original game back.
+    Did you install mods with ASTra? Remove them in ASTra first, and install
+    them again afterward.
   - A Dynasty could stop for ever while it loaded. The cause is found and
     fixed.
   - A logo on the field could be noise for a whole match. That is fixed.

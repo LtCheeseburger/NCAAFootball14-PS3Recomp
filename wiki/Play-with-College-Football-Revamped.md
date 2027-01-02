@@ -39,7 +39,7 @@ Did you change V21 with more mods? [Go back to clean V21](Set-up-the-game.md#bac
 
 [Set up the recomp](Set-up-the-game.md) with the original game first.
 
-We don't offer Revamped for download. You make the file from the V21 installer, the PS3 package `CFBR_PC_DISC_EASY_INSTALLER_V21.pkg`. You need about 8 GB of free space for it, and about 2 GB more to install it.
+We don't offer Revamped for download. You make the file from the V21 installer, the PS3 package `CFBR_PC_DISC_EASY_INSTALLER_V21.pkg`. You need about 8 GB of free space for it, and up to 4 GB more to install it.
 
 1. In File Explorer, open the recomp's folder, the one with `NCAA14-Launcher.exe`.
 2. Click the address bar, type `cmd` and press Enter. A black window opens.
@@ -55,8 +55,10 @@ The last part of the line brings the words that Revamped changes in the game's p
 
 ## Install it
 
+Did you change the game in the folder `game` with ASTra? [Do this first](#you-use-astra).
+
 1. When the setup is complete, the launcher shows **Next: College Football Revamped**. Click **FIND cfbr-v21.cfbrmod** and choose the file.
-2. Wait until you see "College Football Revamped V21 is in your game files now."
+2. Wait until you see "College Football Revamped V21 is in your game files now." It can take 5 minutes on a hard disk.
 3. Click **PLAY**.
 
 Did you click **Play without it** before? Then click **Add College Football Revamped…** below **PLAY**.
@@ -71,9 +73,25 @@ Is Revamped in your list of mods with a check box, from an older release? It kee
 
 ## Back to the original game
 
+Did you change the game in the folder `game` with ASTra? [Do this first](#you-use-astra).
+
 1. In the launcher, choose your own **Disc folder** and **Update folder** again.
 2. Click **Copy the game files here**. Your files are copied again, and Revamped is removed.
 3. Click **Play without it**.
+
+Files of Revamped that you had changed are in `game\set-aside`. The game doesn't use them.
+
+## You use ASTra
+
+Installing Revamped, and going back to the original game, replaces the files that ASTra changes. Do this before you switch:
+
+1. If you saved changes straight into the game files, [export them as a mod](Make-a-mod-with-ASTra.md). They are replaced otherwise.
+2. In ASTra, open **Tools > Mods…** and remove your mods.
+3. Switch in the recomp's launcher. Then install the mods again.
+
+Don't restore an ASTra backup from before the switch. It is a whole archive of the other game.
+
+Mods that you installed in the recomp's launcher can stay as they are.
 
 ## More mods on top
 

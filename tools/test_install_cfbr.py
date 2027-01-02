@@ -108,8 +108,13 @@ with tempfile.TemporaryDirectory() as t:
     assert tree(f'{root}/mods')['mods.txt'].split() == b'off cfbr on other'.split() and check_setup.edition()[1] == 'V22'
     place = dict(own); assert setup(v22)[-1] == '@done' and tree(at['update'])['USRDIR/DLC/EA.edat'] == b'of the game'      # with the player's own folders it comes back
 
-    # Back to the original game: the own folders, and no file of the mod.
-    place = dict(own); said = setup()
+    # Back to the original game: the own folders, and no file of the mod. ASTra writes files anew: one with a new date is still the mod's, and one that
+    # was changed is set aside, because the original game has no use for it.
+    v23 = pack(f'{t}/cfbr-v23.cfbrmod', {f'disc/{ARCHIVE}': b'BGFA 23', f'update/{PATCH}': b'NPD 23', 'update/USRDIR/DLC/LIST.edat': b'list', 'update/USRDIR/DLC/PART.edat': b'part'}, version='V23')
+    place = dict(at); assert setup(v23)[-1] == '@done'
+    put(f'{at["update"]}/USRDIR/DLC/PART.edat', b'part', old); put(f'{at["update"]}/USRDIR/DLC/LIST.edat', b'mine', old)
+    place = dict(own); said = setup(); aside = tree(f'{root}/game/set-aside')
+    assert [(k.split('/', 1)[1], v) for k, v in aside.items()] == [('update/USRDIR/DLC/LIST.edat', b'mine')] and any('1 that you had changed' in l for l in said), (aside, said)
     assert said[-1] == '@done' and tree(f'{root}/game/disc') == {k[5:]: v for k, v in mine.items() if k.startswith('disc/')}, said
     assert tree(at['update']) == {k[7:]: v for k, v in mine.items() if k.startswith('update/')} and not os.path.exists(f'{root}/game/built-in')
     assert check_setup.built_in(at['disc']) is None and tree(f'{t}/own') == mine
