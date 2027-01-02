@@ -21,6 +21,7 @@ OWN = {
     'game/menus.cpp': {'fgets': 1},                          # edition.txt
     'game/perf_log.cpp': {'DeviceIoControl': 1},
     'game/rsx_replay.c': {'fread': 1, 'VirtualAlloc': 4},
+    'game/sdl_input.cpp': {'fgets': 1},                      # the file of NCAA_PAD_TEST
     'game/shader_programs.cpp': {'fread': 3, 'ReadFile': 1},
     'game/slow_frames.cpp': {'VirtualAlloc': 1},
     'game/spu_idle.c': {'VirtualAlloc': 1},
