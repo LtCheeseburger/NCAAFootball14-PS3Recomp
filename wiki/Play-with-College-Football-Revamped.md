@@ -85,11 +85,17 @@ Files of Revamped that you had changed are in `game\set-aside`. The game doesn't
 
 ASTra needs Revamped in the recomp's game files. If you chose **Play without it**, add Revamped before you use ASTra.
 
-Installing Revamped, and going back to the original game, replaces the files that ASTra changes. Do this before you switch:
+Installing Revamped, and going back to the original game, replaces the files that ASTra changes. If you saved changes straight into the game files, [export them as a mod](Make-a-mod-with-ASTra.md) before you switch. They are replaced otherwise.
 
-1. If you saved changes straight into the game files, [export them as a mod](Make-a-mod-with-ASTra.md). They are replaced otherwise.
-2. In ASTra, open **Tools > Mods…** and remove your mods.
-3. Switch in the recomp's launcher. Then install the mods again.
+**Before you add Revamped:**
+
+1. Update ASTra to 0.5.4 or newer. Your mods can stay.
+2. Add Revamped in the recomp's launcher.
+3. In ASTra, open **Tools > Mods…**. It notices that the files were replaced. Choose **Install again** or **Leave off**.
+
+With ASTra 0.5.3 or older, remove your mods in **Tools > Mods…** first, and install them again afterward.
+
+**Before you go back to the original game:** remove your mods in **Tools > Mods…** first, with every version of ASTra. ASTra doesn't open the recomp again until Revamped is back.
 
 Don't restore an ASTra backup from before the switch. It is a whole archive of the other game.
 
