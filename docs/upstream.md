@@ -1074,3 +1074,17 @@ that part, the draw stays as the title made it. `RSX_FPS_CELLS=0` is the old way
 the title often wants the card back before the second.
 
 What was seen: [in-between-pictures.md](in-between-pictures.md#the-crowd). Upstream candidate: together with the in-between pictures.
+
+## What a system call writes is a store like any other
+
+`runtime/syscalls/lv2_guest_store.h` (new), and the system calls that answer through a pointer: `lv2_register.c`, `sys_ppu_thread.c`, `sys_event.c`, `sys_mutex.c`, `sys_cond.c`,
+`sys_rwlock.c`, `sys_semaphore.c`, `sys_timer.c`, `sys_memory.c`, `sys_vm.c`, `sys_fs.c`. They wrote their results straight into guest memory. A PUTLLC of an SPU compares a line and then
+copies all 128 bytes, and a result that landed between the two was overwritten with the old bytes. The title's own stores have taken the lock-line lock on a reserved line for
+a long time (`VM_WRITE_COH`). Now these results do too, and the SPU loses its reservation as on the console. A line that no SPU has reserved costs one test, as before.
+
+NCAA 14 keeps the ids of its SPU threads in the line in which the threads count themselves, and lost one in about 500 starts
+([stadium-freeze.md](stadium-freeze.md)). `LV2_STORE_COH=0` is the old way. Any title that stores a result of a system call beside something an SPU updates can have this.
+
+Also new: a user event of an SPU thread on a port that was never connected is counted (`g_spu_unheard_events`) and named in the log. From outside it looks like any other hang.
+
+Test: `tools/test_syscall_store.py`. Upstream candidate: yes.

@@ -10,6 +10,10 @@
  * The guest entry is a trampoline that exits, returns, or waits for a gate, by its argument. */
 #include "../../runtime/syscalls/sys_ppu_thread.c"
 #include <assert.h>
+/* lv2_guest_store.h: no SPU has reserved anything here. */
+void spu_lockline_lock(void) {}
+void spu_lockline_unlock(void) {}
+void spu_coh_notify_write(uint32_t addr) { (void)addr; }
 
 uint8_t* vm_base;
 uint32_t ppu_vm_size = 0x10000;

@@ -14,6 +14,7 @@
 #include "ps3emu/nid.h"   /* ps3_compute_nid (static inline) */
 #include "lv2_syscall_table.h"
 #include "lv2_lock_line.h"
+#include "lv2_guest_store.h"
 #include "sys_ppu_thread.h"
 #include "sys_mutex.h"
 #include "sys_cond.h"
@@ -418,13 +419,8 @@ static spu_thread_t* spu_alloc_thread(void)
 
 static void vm_write_be32(uint32_t guest_addr, uint32_t val)
 {
-    extern uint8_t* vm_base;
     if (!vm_base || !guest_addr) return;
-    uint8_t* p = vm_base + guest_addr;
-    p[0] = (uint8_t)(val >> 24);
-    p[1] = (uint8_t)(val >> 16);
-    p[2] = (uint8_t)(val >>  8);
-    p[3] = (uint8_t)(val);
+    lv2_store_be32(guest_addr, val);
 }
 
 static uint32_t vm_read_be32(uint32_t guest_addr)
@@ -1720,6 +1716,10 @@ static int64_t sys_spu_thread_group_connect_event_all_threads_handler(ppu_contex
     return (int64_t)(int32_t)result;
 }
 
+/* For a host's report: user events that no port took. An SPU thread whose port was never connected cannot wake
+ * anybody, which looks like any other hang from outside. */
+volatile uint32_t g_spu_unheard_events, g_spu_unheard_thread, g_spu_unheard_port;
+
 /* The interrupt mailbox encodes send_event (0..63) or throw_event (64..127).
  * The preceding ordinary mailbox word is data, not a separate PPU event. */
 static int spu_deliver_user_event(spu_context* spu, uint32_t value)
@@ -1781,6 +1781,10 @@ static int spu_deliver_user_event(spu_context* spu, uint32_t value)
             int rc = sys_event_queue_push_by_id(queue, 0xFFFFFFFF53505501ull,
                 spu->spu_id, ((uint64_t)port << 32) | (value & 0xFFFFFFu), data);
             result = rc == 0 ? CELL_OK : CELL_EBUSY;
+        } else {
+            g_spu_unheard_thread = (uint32_t)spu->spu_id; g_spu_unheard_port = port;
+            if (g_spu_unheard_events++ < 4)
+                fprintf(stderr, "[SPU] thread 0x%X sends on port %u, which is not connected: nobody hears it\n", (unsigned)spu->spu_id, port);
         }
     }
     if (code < 64) spu_channel_write(&spu->ch_in_mbox, result);

@@ -3,6 +3,7 @@
  */
 
 #include "sys_rwlock.h"
+#include "lv2_guest_store.h"
 #include "sys_timer.h"   /* lv2_usec_deadline: timed rlock/wlock on Windows */
 #include "../memory/vm.h"
 #include <string.h>
@@ -90,15 +91,7 @@ static void rwlock_set_writer(sys_rwlock_info* r, uint64_t tid)
 }
 #endif
 
-static void write_be32(uint32_t addr, uint32_t val)
-{
-    uint32_t* p = (uint32_t*)vm_to_host(addr);
-#if __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__ || defined(_WIN32)
-    val = ((val >> 24) & 0xFF) | ((val >> 8) & 0xFF00) |
-          ((val <<  8) & 0xFF0000) | ((val << 24) & 0xFF000000u);
-#endif
-    *p = val;
-}
+static void write_be32(uint32_t addr, uint32_t val) { lv2_store_be32(addr, val); }
 
 /* ---------------------------------------------------------------------------
  * sys_rwlock_create

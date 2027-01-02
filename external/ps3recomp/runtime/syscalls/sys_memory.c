@@ -3,6 +3,7 @@
  */
 
 #include "sys_memory.h"
+#include "lv2_guest_store.h"
 #include <stdio.h>
 #include <string.h>
 #include "../../include/ps3emu/log_first.h"   /* relative: tools/test_*memory*.py compile this file alone */
@@ -56,15 +57,7 @@ static void bump_lock(void)   { pthread_mutex_lock(&s_bump_mtx); }
 static void bump_unlock(void) { pthread_mutex_unlock(&s_bump_mtx); }
 #endif
 
-static void write_be32(uint32_t addr, uint32_t val)
-{
-    uint32_t* p = (uint32_t*)vm_to_host(addr);
-#if __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__ || defined(_WIN32)
-    val = ((val >> 24) & 0xFF) | ((val >> 8) & 0xFF00) |
-          ((val <<  8) & 0xFF0000) | ((val << 24) & 0xFF000000u);
-#endif
-    *p = val;
-}
+static void write_be32(uint32_t addr, uint32_t val) { lv2_store_be32(addr, val); }
 
 /* ---------------------------------------------------------------------------
  * sys_memory_allocate

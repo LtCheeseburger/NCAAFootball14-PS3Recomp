@@ -3,6 +3,7 @@
  */
 
 #include "sys_semaphore.h"
+#include "lv2_guest_store.h"
 #include "sys_ppu_thread.h"   /* ppu_thread_note_block */
 #include "../ps3_log.h"
 #include "sys_timer.h"   /* lv2_usec_deadline: sub-ms timed waits */
@@ -45,15 +46,7 @@ static void sem_table_unlock(void)
 #endif
 }
 
-static void write_be32(uint32_t addr, uint32_t val)
-{
-    uint32_t* p = (uint32_t*)vm_to_host(addr);
-#if __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__ || defined(_WIN32)
-    val = ((val >> 24) & 0xFF) | ((val >> 8) & 0xFF00) |
-          ((val <<  8) & 0xFF0000) | ((val << 24) & 0xFF000000u);
-#endif
-    *p = val;
-}
+static void write_be32(uint32_t addr, uint32_t val) { lv2_store_be32(addr, val); }
 
 static uint32_t read_be32(uint32_t addr)
 {

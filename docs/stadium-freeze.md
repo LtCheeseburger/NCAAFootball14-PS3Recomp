@@ -66,10 +66,9 @@ It was not a freeze. Two runs on three cores show it, `fin2` and `tri1`, and in 
 game gets to end by itself after the test script has closed its window. With the window closed nobody takes graphics commands any more, so
 the render thread waits until the program ends. In `tri1` the script asked for the end at 10:07:01.2 and the stop began at 10:07:01.5.
 
-## Another one: the texture jobs, January 1, 2027 (open)
+## Another one: a worker that nobody hears, January 1, 2027 (fixed)
 
 A tester's game stood still on the loading screen of a Dynasty game, 115 s after the start. Ryzen 5 2600X, files on a hard disk, the program of December 30 or 31.
-Not reproduced. What follows comes from the freeze report and the translated code.
 
 | Guest thread | Where | What it does |
 |---|---|---|
@@ -77,16 +76,29 @@ Not reproduced. What follows comes from the freeze report and the translated cod
 | 19 | `00040DF4`, `005CEF04` | Waits in a loop until something is loaded, and takes the same lock on each round. It sleeps on the lock's semaphore `0x193` |
 | 21 | `004152A8`, `005D3DC4` | Tries to get the same lock (`[0x01C8C4FC]`) every millisecond. Without it there is no new picture |
 
-Both pointers name one object: `005D08A0` creates it, and its base constructor `00592A60` writes the first pointer, the creator the second.
+All `dxt_encoder_job` runs had finished. Thread 14 was not told.
 
-All five `dxt_encoder_job` runs finished 30.478 s before the report, no job was open, and every worker was between jobs. So the work was done, and thread 14 was not woken.
-The list of finished jobs has no `program 00000000` after the five. That entry closes other groups, such as those of ShaderPatchSPU.
+**Cause.** Right after the start, `0055AD50` creates the game's five SPU workers one after the other, and stores their ids in a row: `0x198FD4D8` to `0x198FD4E8`. The first workers
+are already running and count themselves in at `0x198FD4A8`, which is in the same 128 bytes. An SPU writes all 128 bytes at once: it compares them with what it read, then
+copies its own over them. The game's own writes wait for that moment to pass, but the id came from a system call of ours, which wrote straight into memory. When it
+fell between the comparison and the copy, the id was gone. The game then read -1, and connected the event ports 1 and 7 for thread -1. The real worker did its jobs
+from then on, but its messages went to no one. The first time that the game slept until a job of this worker was done, it slept for good: on the loading screen, minutes after
+the fault.
 
-Not known: whether the group's own record finished, and whether its signal was lost on the worker's side or in `0055BAE4`, which hands signals on. The fix in `slot_wait` is
-about another wait. Nothing between December 31 and ModTest-Alpha touches this one.
+Of 510 earlier runs on the test PC whose logs show these ports, one has the failed connection, and it is the one run that froze this way.
 
-Next: hold a worker at the end of a `dxt_encoder_job`, as in the proof above, and see whether the load stops in the same place. The report should also print the group that a
-thread waits for.
+**Fix.** System calls write their results as the game's own stores do (`runtime/syscalls/lv2_guest_store.h`, [upstream.md](upstream.md#what-a-system-call-writes-is-a-store-like-any-other)).
+`LV2_STORE_COH=0` is the old way.
+
+**Proof, January 1, 2027.** A test build, not in the repository, held a worker for up to 300 ms between the comparison and the copy while the third id was due:
+
+| | Old way | With the fix |
+|---|---|---|
+| The third worker's id | lost, ports connected for thread `FFFFFFFF` | waits 313 ms and arrives |
+| Loading an exhibition | stands still: threads 14, 19 and 21 in the places of the table above, semaphore `0x193` | loads, and the match plays |
+| `tools/test_syscall_store.py`, ids lost without any hold | 61,710 of 1,212,200 | 0 of 926,000 |
+
+The report now names the cause: "408 wake-ups went to no one. The last was from worker 2002 on port 7, which was never connected". Not tried: the tester's own PC.
 
 ## What a freeze report says now
 
@@ -95,7 +107,7 @@ thread waits for.
 - the build, the processor and the kind of scene;
 - each job that has not finished, by its real name, what it waits for and what it works on;
 - the eight jobs that finished last, for the game's queue and for others (`program 00000000` is an entry without a program);
-- each worker, and the job it is in;
+- each worker, and the job it is in, and whether wake-ups went to no one;
 - it is also written when the player closes the window of a game that has stood still for 5 seconds, and when no first frame came
   within two minutes.
 

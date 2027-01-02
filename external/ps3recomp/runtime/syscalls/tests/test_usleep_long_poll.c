@@ -9,6 +9,10 @@
 #include <stdio.h>
 #include <mmsystem.h>
 uint8_t* vm_base;
+/* lv2_guest_store.h: no SPU has reserved anything here. */
+void spu_lockline_lock(void) {}
+void spu_lockline_unlock(void) {}
+void spu_coh_notify_write(uint32_t addr) { (void)addr; }
 sys_event_queue_info g_sys_event_queues[SYS_EVENT_QUEUE_MAX];
 void ppu_log_host_chain(const char* why) { (void)why; }
 void ppu_thread_note_block(uint64_t id) { (void)id; }

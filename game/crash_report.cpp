@@ -31,6 +31,7 @@ extern "C" const char* g_hle_inflight[];                /* ppu_hle.cpp, 64 entri
 extern "C" void ppu_report_guest_lrs(void);             /* ppu_loader.cpp */
 extern "C" void ncaa_dump_sync_objects(void);           /* ncaa_debug.c */
 extern "C" void ncaa_dump_watch_words(void);            /* ncaa_debug.c */
+extern "C" volatile uint32_t g_spu_unheard_events, g_spu_unheard_thread, g_spu_unheard_port;      /* lv2_register.c */
 extern "C" void spu_report_contexts(void);              /* spu_channels.c */
 extern "C" void spu_visit_contexts(void (*visit)(void* user, uint32_t spu_id, uint32_t pc, const uint8_t* ls), void* user);      /* spu_channels.c */
 extern "C" int ncaa_spu_recent(int queue, int i, uint32_t job[4], long long* ended);      /* spu_idle.c */
@@ -141,7 +142,7 @@ static void write_dump(HANDLE f, const char* base, EXCEPTION_POINTERS* ep)
  * EA's job manager has 32 records of 16 words in front of its queue: 0 the last run that finished, 2 the last run started,
  * 6 the program, 7 its kind (0: a function of the game's, 1 and 3: a program for a worker), 8 the record it waits for (the
  * queue itself: none), 9 taken, 12.. what it works on. */
-static const uint32_t JOB_MANAGER = 0x01C8C85C, JOB_RECORDS = 32, JOB_RECORD = 0x80, JOB_KERNEL_LS = 0x3F000, JOB_CODE_LS = 0x80;
+static const uint32_t JOB_MANAGER = 0x01C8C85C, JOB_RECORDS = 32, JOB_RECORD = 0x80, JOB_KERNEL_LS = 0x3F000, JOB_CODE_LS = 0x80, JOB_SEND_LS = 0x3FCC0, JOB_SEND_END_LS = 0x3FD08;
 static const uint32_t PROGRAMS = 0x01943C80, PROGRAMS_END = 0x01BA0000;      /* where they are, each on 128 bytes */
 
 static const uint8_t* guest(uint32_t a, uint32_t size)      /* NULL when it cannot be read */
@@ -170,6 +171,7 @@ static const char* job_name(uint32_t program, uint32_t kind, char room[64])
 
 static void put_worker(void* user, uint32_t spu_id, uint32_t pc, const uint8_t* ls)
 {
+    if (pc >= JOB_SEND_LS && pc < JOB_SEND_END_LS) { put((HANDLE)user, "  worker %X: telling the game that a job is done, at %05X\r\n", spu_id, pc); return; }
     if (pc >= JOB_KERNEL_LS) { put((HANDLE)user, "  worker %X: between jobs, at %05X\r\n", spu_id, pc); return; }
     char room[64]; const char* name = "an unknown program";
     const uint8_t* all = guest(PROGRAMS, PROGRAMS_END - PROGRAMS);
@@ -209,6 +211,8 @@ static void put_jobs(HANDLE f)
     }
     put(f, "\r\nWorkers:\r\n");
     spu_visit_contexts(put_worker, f);
+    if (g_spu_unheard_events) put(f, "  %u wake-ups went to no one. The last was from worker %X on port %u, which was never connected\r\n",
+                                  g_spu_unheard_events, g_spu_unheard_thread, g_spu_unheard_port);
 }
 
 /* The toolkit's state dumps print to stderr. Point stderr at the report while they run. */

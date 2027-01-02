@@ -6,6 +6,7 @@
  * guest mutex, and a later waiter cannot steal an earlier waiter's wakeup.
  */
 #include "sys_cond.h"
+#include "lv2_guest_store.h"
 #include "sys_ppu_thread.h"   /* ppu_thread_note_block */
 #include "sys_timer.h"        /* lv2_usec_deadline: QPC deadline for timed waits */
 #include "../memory/vm.h"
@@ -101,12 +102,7 @@ int64_t sys_cond_create(ppu_context* ctx)
         if (attr) memcpy(c->name, (uint8_t*)vm_to_host(attr) + 0x10, 8);
         c->active = 1;
         g_cond_id_addr[i + 1] = out;
-        if (out) {
-            uint8_t* p = vm_to_host(out);
-            uint32_t id = i + 1;
-            p[0] = (uint8_t)(id >> 24); p[1] = (uint8_t)(id >> 16);
-            p[2] = (uint8_t)(id >> 8); p[3] = (uint8_t)id;
-        }
+        if (out) lv2_store_be32(out, i + 1);
         if (getenv("PS3_SYNCLOG") || getenv("YDKJ_SYNCLOG")) {
             char name[9]; memcpy(name, c->name, 8); name[8] = 0;
             fprintf(stderr, "[SYNC] cond_create id=%u name='%s' mutex=%u id_at=0x%08X lr=0x%08X\n",

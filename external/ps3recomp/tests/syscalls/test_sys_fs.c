@@ -27,6 +27,10 @@
 
 /* ---- what sys_fs.c links against ---------------------------------------- */
 uint8_t* vm_base;
+/* lv2_guest_store.h: no SPU has reserved anything here. */
+void spu_lockline_lock(void) {}
+void spu_lockline_unlock(void) {}
+void spu_coh_notify_write(uint32_t addr) { (void)addr; }
 uint32_t ppu_vm_size = 0x20000;           /* sys_fs_read clamps to it */
 const char* edat_resolve(const char* host_path, char* buf, size_t cap)
 { (void)buf; (void)cap; return host_path; }                 /* no EDATs here */
