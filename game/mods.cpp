@@ -79,8 +79,8 @@ std::vector<std::pair<uint64_t, const uint8_t*>> fresh;          /* files that t
 const char DLC[] = "update/usrdir/dlc/";
 const char BOOT[] = "disc/ps3_game/usrdir/qkl_boot.ast";
 const uint64_t MENUS = 0xF0C44154BECCA876ull;                    /* the menus' common classes, in BOOT and others */
-const char INTERFACE[] = "disc/ps3_game/usrdir/qkl_interface.ast";
-const uint64_t PICTURES = 0x7C5020A4516D2CA3ull;                 /* the pictures on the menus' tiles, in INTERFACE and others */
+const char INTERFACE_AST[] = "disc/ps3_game/usrdir/qkl_interface.ast";
+const uint64_t PICTURES = 0x7C5020A4516D2CA3ull;                 /* the pictures on the menus' tiles, in INTERFACE_AST and others, in Revamped's update too */
 std::string game_root[2];
 
 /* ---- files of our own, and what we say about a mod ---------------------- */
@@ -803,6 +803,8 @@ void choose_singles(Shelf& shelf)
     std::sort(fresh.begin(), fresh.end());
 }
 
+void from_update(const std::string& path, Archive& in, std::unordered_set<uint64_t>& leave);
+
 /* Asked for each file that the game opens to read. */
 void* file(const char* host)
 {
@@ -830,7 +832,9 @@ void* file(const char* host)
         int full = 0;
         bool moved = false;                                      /* the list has to go behind the end */
         v = new View;
+        std::unordered_set<uint64_t> leave;                      /* stays as the archive has it */
         if (ends(k, "/qkl_patch.ast.edat.dec")) {
+            from_update(host, a, leave);
             std::unordered_set<uint64_t> here;
             const uint32_t before = a.count;
             for (uint32_t i = 0; i < a.count; i++) here.insert(a.number(i));
@@ -841,7 +845,7 @@ void* file(const char* host)
         std::unordered_set<uint64_t> here;
         for (uint32_t i = 0; i < a.count; i++) {
             const auto s = singles.find(a.number(i));
-            if (s == singles.end() || !here.insert(s->first).second) continue;
+            if (s == singles.end() || leave.count(s->first) || !here.insert(s->first).second) continue;
             last += (s->second.size + step - 1) / step * step; largest = std::max(largest, s->second.size);
         }
         const int places_ = last >> a.shift >> 8 * std::min(a.off, 7) ? 5 : a.off, sizes = largest >> 8 * std::min(a.stored, 7) ? 4 : a.stored;
@@ -849,7 +853,7 @@ void* file(const char* host)
         std::unordered_map<uint64_t, uint64_t> put;
         for (uint32_t i = 0; i < a.count; i++) {
             const auto s = singles.find(a.number(i));
-            if (s == singles.end()) continue;
+            if (s == singles.end() || leave.count(s->first)) continue;
             uint64_t& at = put[s->first];
             if (!at) {
                 HANDLE f = open_file(s->second.path);
@@ -901,24 +905,31 @@ uint64_t size(void* file) { return ((View*)file)->total; }
 /* The file that the game gets for a key. */
 std::string active(const char* k) { const auto p = places.find(k); return p != places.end() ? p->second : game_file(k); }
 
+std::unordered_set<uint64_t> ours;                               /* what whole() took from one of the game's archives, not from a mod's single file */
+
+bool load(const Single& from, std::vector<uint8_t>& all, Archive& a)
+{
+    HANDLE h = open_file(from.path);
+    bool good = from.size && from.size < 1u << 24 && a.read(h, from.from, from.size);
+    if (good) { all.resize((size_t)from.size); good = read_at(h, from.from, all.data(), all.size()) == all.size(); }
+    if (h != INVALID_HANDLE_VALUE) CloseHandle(h);
+    return good;
+}
+
 /* One file out of the game's archives, as the game would get it: a mod's, or the one in `archive`. It is an archive itself. */
 bool whole(uint64_t number, const char* archive, std::vector<uint8_t>& all, Archive& a)
 {
     Single from = { active(archive), 0, 0 };
     const auto mine = singles.find(number);
-    HANDLE h = INVALID_HANDLE_VALUE;
     if (mine != singles.end()) from = mine->second;
     else {
         Archive in;
-        h = open_file(from.path);
+        HANDLE h = open_file(from.path);
+        ours.insert(number);
         if (in.read(h)) for (uint32_t i = 0; i < in.count; i++) if (in.number(i) == number && !(in.entry(i)[0] & 1)) { from.size = in.stored_of(i); from.from = in.offset_of(i); }
         if (h != INVALID_HANDLE_VALUE) CloseHandle(h);
     }
-    h = open_file(from.path);
-    bool good = from.size && from.size < 1u << 24 && a.read(h, from.from, from.size);
-    if (good) { all.resize((size_t)from.size); good = read_at(h, from.from, all.data(), all.size()) == all.size(); }
-    if (h != INVALID_HANDLE_VALUE) CloseHandle(h);
-    return good;
+    return load(from, all, a);
 }
 
 /* What an entry gets. saved: how much smaller it is packed, 0 when it is not. */
@@ -978,11 +989,9 @@ bool serve(uint64_t number, const char* kind, const std::vector<uint8_t>& all)
 
 /* Our entries in the menus (menus.cpp): the file with the menus' classes, a mod's or the game's, with our script in it. It is
  * made at every start, and takes the place of that file like a mod's. */
-bool add_menus(void)
+bool add_menus(bool good, std::vector<uint8_t>& all, Archive& a)
 {
-    Archive a;
-    std::vector<uint8_t> all, part[2];
-    const bool good = whole(MENUS, BOOT, all, a);
+    std::vector<uint8_t> part[2];
     uint32_t at = 0;
     for (; good && at + 1 < a.count; at++) {
         for (uint32_t k = 0; k < 2; k++) {
@@ -1006,11 +1015,9 @@ bool add_menus(void)
 
 /* The picture of our Mods tile, as one more in the game's own set. A picture's number is the lower half of its file's. A mod that
  * brings one with our number keeps it. False: there is none, and the tile takes one of EA's. */
-bool add_picture(void)
+bool add_picture(bool good, std::vector<uint8_t>& all, Archive& a)
 {
-    Archive a;
-    std::vector<uint8_t> all;
-    if (!ncaa_menus->picture || !whole(PICTURES, INTERFACE, all, a) || !a.count) { fprintf(stderr, "[menus] the game's menu pictures are not where we know them\n"); return false; }
+    if (!ncaa_menus->picture || !good || !a.count) { fprintf(stderr, "[menus] the game's menu pictures are not where we know them\n"); return false; }
     const uint64_t number = (a.number(a.count - 1) & ~0xFFFFFFFFull) | ncaa_menus->picture_number;
     for (uint32_t i = 0; i < a.count; i++) if (a.number(i) == number) return true;
     return rebuild(all, a, { { a.count, { ncaa_menus->picture, ncaa_menus->picture_size, ncaa_menus->picture_bytes - ncaa_menus->picture_size } } }, number) && serve(PICTURES, "pictures", all);
@@ -1055,6 +1062,25 @@ void write_tries(int n)
     std::string t = "tries " + std::to_string(n) + "\n";
     for (const std::string& id : started) t += id + "\n";
     spill(cache("start.txt"), t);
+}
+
+/* The game asks its update archive first. EA's has neither of these two files, but a mod's can: Revamped has its pictures for the
+ * tiles there, and ours with EA's pictures would hide them. The archive is encrypted, and to unpack it at the start would keep
+ * the window away for up to a minute. So ours are made once more, from its files, when the game has just opened it. singles has
+ * both since the start, so nothing moves in it while other threads look for their own. */
+void from_update(const std::string& path, Archive& in, std::unordered_set<uint64_t>& leave)
+{
+    for (uint32_t i = 0; i < in.count; i++) {
+        const uint64_t n = in.number(i);
+        if (!ours.count(n) || !singles.count(n)) continue;
+        Archive a;
+        std::vector<uint8_t> all;
+        const bool read = !(in.entry(i)[0] & 1) && load(Single{ path, in.stored_of(i), in.offset_of(i) }, all, a);
+        if (n == MENUS ? add_menus(read, all, a) : add_picture(read, all, a)) continue;
+        leave.insert(n);
+        if (n == PICTURES) ncaa_menus_picture = false;
+        else if (counting.exchange(false)) write_tries(0);       /* nobody says when the game gets to its menu then */
+    }
 }
 
 void over(char* host, size_t cap)
@@ -1196,8 +1222,10 @@ void ncaa_mods_start(const char* disc, const char* update, const char* program)
     CreateDirectoryA(top.c_str(), NULL); CreateDirectoryA(cache("").c_str(), NULL);
     if (!spill(cache("report.txt"), report)) fprintf(stderr, "[mods] the folder %s cannot be written to\n", top.c_str());
     /* Our script in the main menu says when the game gets there. Without it nobody does. */
-    const bool told = ncaa_menus && add_menus();
-    if (told) ncaa_menus_picture = add_picture();
+    Archive a;
+    std::vector<uint8_t> all;
+    const bool told = ncaa_menus && add_menus(whole(MENUS, BOOT, all, a), all, a);
+    if (told) { const bool good = whole(PICTURES, INTERFACE_AST, all, a = Archive()); ncaa_menus_picture = add_picture(good, all, a); }
     if (told && !mods.empty()) { write_tries(tries + 1); counting = true; }
     if (mods.empty() && singles.empty()) return;
     ps3_vfs_over = &layer;

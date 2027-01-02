@@ -357,6 +357,21 @@ def reliable(t, run, write, put):
         assert seen[high | 2000] == (1, b'our picture', 70000 - 11), seen
     write(usr + '/qkl_interface.ast', archive({lib: pictures({6: b'gears', 2000: b'a mod has one'})}, packed=False, types=kinds))
     got, err = begin('', 'arrived', TEST_PICTURE='our picture'); assert got[0].startswith('picture'), (got, err)
+    # The update archive comes first in the game. Revamped has its own pictures there: ours goes into those, and EA's do not hide them. A set that cannot be
+    # read stays as it is. (Until January 2, 2027 the tiles had EA's pictures with Revamped.)
+    write(usr + '/qkl_interface.ast', archive({lib: pictures({6: b'gears', 604: b'arrow'})}, packed=False, types=kinds))
+    had = {n: open(os.path.join(t, *dlc.split('/'), n), 'rb').read() for n in ('qkl_patch.ast.edat', 'qkl_patch.ast.edat.dec')}
+    ask = 'read:' + os.path.join(t, *dlc.split('/'), 'qkl_patch.ast.edat.dec')
+    for theirs, good in ((pictures({6: b'theirs', 700: b'new'}), True), (b'BGFA1.05 cut off', False)):
+        write(dlc + '/qkl_patch.ast.edat.dec', archive({lib: theirs, 9: b'nine'}, packed=False, types=kinds))
+        got, err = begin('', ask, 'arrived', TEST_PICTURE='our picture'); assert got[0].startswith('picture'), (got, err)
+        d = bytes.fromhex(got[1])
+        if not good: assert d.count(theirs) == 1 and b'our picture' not in d and 'menu pictures' in err, (d, err); continue
+        mine = max((os.path.join(t, 'mods', '.cache', f) for f in os.listdir(os.path.join(t, 'mods', '.cache')) if f.startswith('pictures-')), key=os.path.getmtime)
+        mine = open(mine, 'rb').read(); seen = last(mine.hex())
+        assert {k & 0xFFFFFFFF: v[1] if k == high | 2000 else zlib.decompress(v[1]) for k, v in seen.items()} == {6: b'theirs', 700: b'new', 2000: b'our picture'}, seen
+        assert mine in d and 'qkl_patch.ast.edat.dec: 1 files come from mods' in err, err
+    for n, v in had.items(): write(dlc + '/' + n, v)
     for bad in (b'', b'BGFA1.05', archive({1: b'x'}, types=kinds)):
         write(usr + '/qkl_interface.ast', bad); got, err = begin('', 'arrived', TEST_PICTURE='our picture'); assert got[0].startswith('none') and 'menu pictures' in err, (got, err)
     if kept is None: os.remove(os.path.join(t, *usr.split('/'), 'qkl_interface.ast'))
