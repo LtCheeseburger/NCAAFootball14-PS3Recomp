@@ -1102,3 +1102,11 @@ anything. A host program can now register two functions, one that asks and one t
 Progress bars and every host that registers nothing stay as they were. `cellPad_hold_from_title` keeps the controllers still for the title meanwhile, and the D3D12 window leaves Esc to the question.
 
 What it looks like in NCAA 14: [dialogs.md](dialogs.md). Tests: `test_dialog_host.c`, `test_savedata_host.c`. Upstream candidate: yes.
+
+## Textures are read at their draw
+
+`libs/video/rsx_d3d12_texearly.h` (new), `libs/video/rsx_d3d12_backend.c`. Labels are written when the FIFO gets to them, but a batch of draws read its textures only when it was drawn. A title that
+waits for the label and then uses the memory of a texture again got the new bytes painted in place of the old ones. Now the bytes of a texture that is new, or that changed within the last four batches, are copied
+when the draw is recorded, as its vertices always were. Linear textures are left out, because titles write into them during a frame.
+
+NCAA 14 painted noise on its field in place of a logo, now and then ([field-logo.md](field-logo.md)). `RSX_TEX_EARLY=0` is the old way. Upstream candidate: yes, for every title that streams.

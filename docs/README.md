@@ -36,6 +36,7 @@ The step-by-step pages for players and mod makers are in the [wiki](../wiki/READ
 |---|---|
 | [renderer-handoff.md](renderer-handoff.md) | Checks after a renderer change, captures, and the comparison with RPCS3 |
 | [camera-and-light.md](camera-and-light.md) | Where the game keeps its camera, sun and lamps |
+| [field-logo.md](field-logo.md) | The logo on the field that was sometimes noise, and its fix |
 | [ray-tracing-test.md](ray-tracing-test.md) | The ray tracing test. Shelved by the owner, not to be built in |
 
 ## Speed and timing

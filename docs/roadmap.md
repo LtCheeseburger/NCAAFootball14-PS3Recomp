@@ -281,7 +281,7 @@ Size L; step 6; needs [GAME-10](#game-10); partly built; before: N9.
 
 Texture mods are judged against the picture. If our picture is off, every modder corrects for our fault, and their work breaks when we fix it.
 
-**Today:** Field and uniforms are right. Open: crowd cards, a small exposure difference, night lighting, helmet reflections, a crowd that is too bright in rain. Snow was never checked.
+**Today:** Field and uniforms are right. A logo on the field that was sometimes noise is fixed since January 1, 2027, not released yet ([field-logo.md](field-logo.md)). Open: crowd cards, a small exposure difference, night lighting, helmet reflections, a crowd that is too bright in rain. Snow was never checked.
 
 - Record the same moment in each weather, by day and by night
 - Compare each with the reference

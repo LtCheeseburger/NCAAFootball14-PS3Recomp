@@ -341,6 +341,7 @@ typedef struct {
     TexMem mem;         /* where in a block res lies (rsx_d3d12_texmem.h) */
     vm_watch_mark mark; /* its pages' write counts when the checksum last matched, while watched */
     u16 stable; u8 watched;     /* matches in a row; its source pages are read-only (tex_unwritten) */
+    u8 proven; u32 early;       /* batches without a change, up to TE_PROVEN; the batch that compared it at its draw (rsx_d3d12_texearly.h) */
 } VPTexSlot;
 /* Distinct textures uploadable per frame. */
 #define VP_TEX_SLOTS 1024   /* NCAA 14 in-game: 256 thrashed, ~95 evict+re-decode per frame */
@@ -4423,6 +4424,8 @@ static u32 vp_tex_chain_csum(const u8* base, u32 fmt, const rsx_tex_level* level
     return hash;
 }
 
+#include "rsx_d3d12_texearly.h"
+
 /* The checks of the textures the last batch used, by the helpers (rsx_d3d12_jobs.h) from the start of render_frame. A piece
  * works on a copy of what it needs; the graphics thread takes the answer when a draw binds the texture. */
 /* ---- Meshes and textures whose guest pages are watched (runtime/memory/vm_watch.h) ----
@@ -4567,6 +4570,7 @@ static int vp_upload_tex_slot(u32 off, u32 w, u32 h, u32 fmt, int cube, u32 mips
      * here was a GCC/Clang extension MSVC rejects.) */
     #define TEX_CSUM(base, part) vp_tex_chain_csum((base), fmt, levels, mips, checksum_faces, face_stride, part)
     int slot = -1, freeslot = -1;
+    const TexEarly* const te = s_te_n ? te_find(off, w, h, fmt, pitch_arg, mips_arg) : NULL;       /* its bytes at its draw */
     s_tex_ctr[0]++;
     /* Direct-mapped hint: NCAA 14 in-game binds ~12k textures per frame, and a
      * linear scan of every slot per bind was a measurable part of the frame. */
@@ -4612,10 +4616,11 @@ static int vp_upload_tex_slot(u32 off, u32 w, u32 h, u32 fmt, int cube, u32 mips
                 }
                 c->watched = 0; c->stable = 0; s_watch_n.stop[1]++;
             }
+            if (c->early == s_te_batch) { c->used = 1; c->csum_epoch = s_tex_epoch; s_tex_ctr[3]++; return i; }      /* compared at its draw */
             const u32 turn = c->csum_turn++ & 3u;
-            const int ahead = tex_checked(i, turn, c);
+            const int ahead = te ? TEX_CSUM(te->at, (int)turn) == c->csum_part[turn] && TEX_CSUM(te->at, -1) == c->csum : tex_checked(i, turn, c);
             if (ahead >= 0 ? ahead : TEX_CSUM(vm_base + c->off, (int)turn) == c->csum_part[turn] && TEX_CSUM(vm_base + c->off, -1) == c->csum) {
-                c->used = 1; c->csum_epoch = s_tex_epoch; s_tex_ctr[3]++;
+                c->used = 1; c->csum_epoch = s_tex_epoch; s_tex_ctr[3]++; if (c->proven < TE_PROVEN) c->proven++;
                 if (s_watch_tex && ++c->stable >= WATCH_TEX_AFTER && s_watch_tex_left) {
                     c->stable = 0;
                     if (vm_watch_protect(&span, 1)) {
@@ -4864,6 +4869,7 @@ static int vp_upload_tex_slot(u32 off, u32 w, u32 h, u32 fmt, int cube, u32 mips
         fprintf(stderr, "[VOLTEX] upload off=0x%08X %ux%ux%d fmt=0x%02X pitch=%u slice=%u bytes, nonzero %u/%u%c",
                 off, w, h, vol, fmt, pitch_arg, _face_bytes, nz, tot, 10); } }
     const u32 _off0 = off; u8* const _map0 = (u8*)mapped;
+    const u8* const from = te && off == key_off ? te->at : vm_base + off;
     for (u32 _f = 0; _f < _nfaces; _f++) {
     off    = _off0 + _f * _face_bytes;
     if (cube && getenv("CUBEDBG")) { u32 _s=0; const u8* _p = vm_base + off;
@@ -4874,7 +4880,7 @@ static int vp_upload_tex_slot(u32 off, u32 w, u32 h, u32 fmt, int cube, u32 mips
     /* Pixel conversion -- deswizzle, channel order, block copy -- is RSX
      * semantics and lives in rsx_texture_layout.c, so a second backend gets
      * it by calling this rather than porting the loops again. */
-    rsx_texture_decode(mapped, pitch, vm_base + off, w, h, &tl,
+    rsx_texture_decode(mapped, pitch, from + (u64)_f * _face_bytes, w, h, &tl,
                        rsx_texture_argb_is_rgba());
 
     /* The diagnostics below only apply to the linear 8-bit case (Bink video
@@ -5141,7 +5147,7 @@ static int vp_upload_tex_slot(u32 off, u32 w, u32 h, u32 fmt, int cube, u32 mips
         for (u32 l = 1; l < mips; l++) {
             const D3D12_PLACED_SUBRESOURCE_FOOTPRINT* fp = &footprints[f * mips + l];
             rsx_texture_decode(_map0 + fp->Offset, fp->Footprint.RowPitch,
-                               vm_base + off + f * face_stride + levels[l].offset,
+                               from + (u64)f * face_stride + levels[l].offset,
                                levels[l].w, levels[l].h, &levels[l].tl,
                                rsx_texture_argb_is_rgba());
         }
@@ -5179,8 +5185,9 @@ static int vp_upload_tex_slot(u32 off, u32 w, u32 h, u32 fmt, int cube, u32 mips
     t->watched = 0; t->stable = 0;
     t->off = off; t->key = key_off; t->w = w; t->h = h; t->fmt = fmt;
     t->cube = cube; t->vol = vol; t->used = 1; t->mips = mips; t->mips_arg = mips_arg; t->pitch = pitch_arg;
-    { t->csum = TEX_CSUM(vm_base + off, -1); t->csum_epoch = s_tex_epoch;
-      for (int i = 0; i < 4; i++) t->csum_part[i] = TEX_CSUM(vm_base + off, i); }
+    t->proven = 0; t->early = te ? s_te_batch : 0;
+    { t->csum = TEX_CSUM(from, -1); t->csum_epoch = s_tex_epoch;
+      for (int i = 0; i < 4; i++) t->csum_part[i] = TEX_CSUM(from, i); }
     #undef TEX_CSUM
     return slot;
 }
@@ -5773,6 +5780,7 @@ static void rec_textures(D3D12DrawRecord* dr)
         dr->tex[_u].addr = s_d3d.cur_texs[_u].addr;     dr->tex[_u].filter = s_d3d.cur_texs[_u].filter;
         dr->tex[_u].ctrl0 = s_d3d.cur_texs[_u].ctrl0;   dr->tex[_u].border = s_d3d.cur_texs[_u].border;
         dr->tex[_u].set = s_d3d.cur_texs[_u].set;
+        if (s_d3d.cur_texs[_u].set && te_on()) te_take(_u);
     }
 }
 
@@ -7307,7 +7315,7 @@ static void render_frame(void)
     s_batch_part = (u32)s_d3d.vp_parity;
     gpu_time_read(); gp_read();
     { extern unsigned cellGcm_flip_request_count(void); s_tex_epoch = cellGcm_flip_request_count() + 1u; }
-    tm_report(); watch_batch(); tex_checks_start();
+    tm_report(); watch_batch(); te_batch_start(); tex_checks_start();
     rdoc_frame_begin(s_d3d.draw_count);
     if (s_bt_on) bt_keys();
 
@@ -8701,7 +8709,7 @@ static void render_frame(void)
     mesh_batch_end();
     s_ix_run_valid = 0;
     blit_count = 0;
-    s_d3d.draw_count = 0;
+    s_d3d.draw_count = 0; te_batch_end();
     s_d3d.vp_parity ^= 1;  /* next frame's records go to the other half */
 
     /* Debug: RTT_SAVERT=<hex raw offset>[:frame] copies that offscreen RT
@@ -9381,7 +9389,7 @@ static void d3d12_present(void* ud, u32 buffer_id)
         mesh_batch_end();
         s_ix_run_valid = 0;
         blit_count = 0;
-        s_d3d.draw_count = 0;
+        s_d3d.draw_count = 0; te_batch_end();
         s_d3d.vb_offset    = 0;
         s_d3d.vp_vb_offset = 0; s_gf_raw_off = 0; s_gf_rawgen++; s_fps_off = 0; s_fps_last = 0;
         s_d3d.vp_ib_offset = 0;
@@ -9527,7 +9535,7 @@ static void d3d12_clear(void* ud, u32 flags, u32 color, float depth, u8 stencil)
     mesh_batch_end();
     s_ix_run_valid = 0;
     blit_count = 0;
-    s_d3d.draw_count = 0;
+    s_d3d.draw_count = 0; te_batch_end();
     s_d3d.vb_offset    = 0;
     s_d3d.vp_vb_offset = 0; s_gf_raw_off = 0; s_gf_rawgen++; s_fps_off = 0; s_fps_last = 0;
     s_d3d.vp_ib_offset = 0;
@@ -12081,7 +12089,7 @@ static void d3d12_flush_if_full(u32 count)
     s_ix_run_valid = 0;
     s_d3d.merge_prev_draw = 0;
     blit_count = 0;
-    s_d3d.draw_count = 0;
+    s_d3d.draw_count = 0; te_batch_end();
     s_d3d.vb_offset    = 0;
     s_d3d.vp_vb_offset = 0; s_gf_raw_off = 0; s_gf_rawgen++; s_fps_off = 0; s_fps_last = 0;
     s_d3d.vp_ib_offset = 0;
