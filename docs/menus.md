@@ -15,9 +15,10 @@ A tile shows a picture by its number (`CustomArtData.value`), and its offset cou
 - **Quit** has EA's own arrow from the pause menu (604) on a red tile.
 - **Mods** has a picture of ours, `game/menus/mods.png`. `tools/menu_picture.py` makes `game/menus/picture.inc` from it, which is compiled into the program. At every start the loader (`add_picture` in
   `game/mods.cpp`) puts it into a copy of EA's file, or of a mod's, as number 2000. When that fails, the tile has EA's two gears.
-- **Revamped has its own set of these pictures in its update archive,** `qkl_patch.ast.edat`, which the game asks first. EA's update has none. The archive is
-  encrypted, and unpacking it takes up to a minute on a slow disk, before there is a window. So `from_update` puts our picture into that set when the game has
-  just opened the archive, and does the same for the menus' classes if a mod has them there. Until January 2, 2027 Revamped's tiles had EA's pictures.
+- **The set that the game uses is the one in the update archive,** `qkl_patch.ast.edat`, which it asks first: EA's update has a newer one than the disc, and
+  Revamped has its own there. The archive is encrypted, and unpacking it takes up to a minute on a slow disk, before there is a window. So `from_update` puts
+  our picture into that set when the game has just opened the archive, and does the same for the menus' classes if a mod has them there. Until January 2, 2027
+  the tiles had the disc's pictures, with Revamped too.
 
 Seen on January 1, 2027, on the original game and with CFBR V21. EA's script language has no `Number()`: a text with digits from `recomp.Ask` stays a text.
 

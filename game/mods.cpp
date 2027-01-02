@@ -1064,8 +1064,8 @@ void write_tries(int n)
     spill(cache("start.txt"), t);
 }
 
-/* The game asks its update archive first. EA's has neither of these two files, but a mod's can: Revamped has its pictures for the
- * tiles there, and ours with EA's pictures would hide them. The archive is encrypted, and to unpack it at the start would keep
+/* The game asks its update archive first. EA's has newer pictures for the tiles than the disc, and Revamped's has its own: ours,
+ * made from those of the disc, would hide them. The archive is encrypted, and to unpack it at the start would keep
  * the window away for up to a minute. So ours are made once more, from its files, when the game has just opened it. singles has
  * both since the start, so nothing moves in it while other threads look for their own. */
 void from_update(const std::string& path, Archive& in, std::unordered_set<uint64_t>& leave)

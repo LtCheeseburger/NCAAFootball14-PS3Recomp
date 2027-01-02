@@ -109,6 +109,6 @@ Revamped is at the bottom of the list. Smaller mods above it win: [Which mod win
 
 ## What has been tried
 
-Seen in the game: V21 as a mod, with a full game and ten starts in a row. V21 installed over the game files, and V21 in files from RPCS3, up to the main menu. Other versions of Revamped haven't been tried.
+Seen in the game: V21 as a mod, with a full game and ten starts in a row. V21 installed over the game files by the launcher, with ten starts into a match. V21 in files from RPCS3, up to the main menu. Other versions of Revamped haven't been tried.
 
 Next: [Make a mod with ASTra](Make-a-mod-with-ASTra.md).

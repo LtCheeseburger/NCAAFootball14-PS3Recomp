@@ -22,8 +22,9 @@ built on [ps3recomp](https://github.com/sp00nznet/ps3recomp) with a D3D12 backen
 without a crash, two of them in one 2-hour run, with the official v1.02 executable and CFBR data. A
 Dynasty went through a whole season into its second year, and settings, rosters and Dynasties reload
 after a restart. Those games ran on
-versions up to December 25. The program of this release started ten times in a row and played one full game with 5-minute
-quarters without a fault, on the same PC, with Revamped and five more mods switched on. Nobody has played it by hand for long yet. Expect crashes and freezes. Every mode opens, but a
+versions up to December 25. On January 1, versions with the same match code started twenty times in a row, ten of them with
+Revamped, and played three full games with 5-minute quarters without a fault, on the same PC. The program of this release was
+started ten times into a running match, with Revamped installed over the game files. Nobody has played it by hand for long yet. Expect crashes and freezes. Every mode opens, but a
 Road to Glory career was only played for one game. Online play and Ultimate Team are not available: [every screen](docs/screens.md).
 
 The [release](https://github.com/LtCheeseburger/NCAAFootball14-PS3Recomp/releases/tag/ModTest-Alpha-2) is a ZIP with a
