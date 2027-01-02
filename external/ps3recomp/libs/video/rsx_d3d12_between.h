@@ -19,6 +19,12 @@
  * without a match follows the camera. Text and other flat draws read none of these constants and stay as they are. After a
  * camera cut, or when too few draws match, the title's own picture stands.
  *
+ * Sheets of small pictures. NCAA Football 14 draws its crowd's 16 poses into one 2048x256 surface, a few of the cells in each
+ * picture: 8 to 15 after 0 to 7, for one. All of them use the same few meshes, so a draw found its match in another cell, and
+ * the extra pictures went from one pose to another: a crowd that claps and throws its arms up in turns, 15 times a second. A
+ * draw into a part of its surface is matched inside the same part only. Where that was not drawn in N-1, it stays as the
+ * title drew it. RSX_FPS_CELLS=0: as before.
+ *
  * What must not change. The title's next picture has to start from what its last one left, and so has whatever reads a
  * surface back. bt_note() follows the state of every texture through the command list, and bt_touch() finds out for each
  * surface whether a picture uses its old contents (exposure, the crowd's atlas). An extra picture starts from a copy of these
@@ -44,7 +50,7 @@ enum { BT_DISPLAY = 1, BT_NUMBER, BT_MAX };
 #define BT_SPARE 2.0            /* ms: how much later than usual a picture of the title's may come and still be shown in time */
 
 typedef struct { u32 parts, rows; struct { u16 at, n; } part[12]; int cam, pos; } BtLayout;      /* the rows kept of a vertex program's constants */
-typedef struct { u64 key, loose; u32 at, layout, serial; int cam; float pos[3]; } BtDraw;
+typedef struct { u64 key, loose, cell; u32 at, layout, serial; int cam; float pos[3]; } BtDraw;      /* cell: see bt_cell */
 typedef struct { float row[17][4]; u32 draws; int mate; float vp[4][4], turn[4][4], v_turn[4][4]; int turns; } BtCam;   /* rows 156..171 and 208 */
 typedef struct {
     u32 serial, n, rows; int whole, ncam;
@@ -228,6 +234,19 @@ static void bt_record(u32 slot, int vs, const rsx_state* st)
     for (int i = 0; i < 16; i++) if (st->vertex_attribs[i].enabled) d->key = bt_mix(d->key, st->vertex_attribs[i].offset);
 }
 
+/* The part of its surface that a draw is confined to by the viewport, 0 = all of it. */
+static u64 bt_cell(const D3D12DrawRecord* r)
+{
+    static int on = -1; if (on < 0) { const char* const e = getenv("RSX_FPS_CELLS"); on = !(e && *e == '0'); }
+    if (!on || !r->rt_off || r->vp_w < 2u || r->vp_h < 2u || (r->vp_w >= r->rt_w && r->vp_h >= r->rt_h)) return 0;
+    return bt_mix(bt_mix(r->rt_off, (u64)r->vp_x << 32 | r->vp_y), (u64)r->vp_w << 32 | r->vp_h) | 1u;
+}
+static int bt_cell_in(const BtFrame* p, u64 cell)
+{
+    for (u32 i = 0; i < p->n; i++) if (p->d[p->order[i]].cell == cell) return 1;
+    return 0;
+}
+
 /* When the batch is drawn: what tells its draws apart, and the cameras in it. */
 static void bt_keys(void)
 {
@@ -241,6 +260,7 @@ static void bt_keys(void)
         u64 h = bt_mix(d->layout + 1u, r->vs_idx >= 0 ? s_d3d.vp_vs[r->vs_idx].hash : 0);
         h = bt_mix(h, (u64)r->rt_off << 32 | r->zeta_off); h = bt_mix(h, (u64)(r->indexed ? r->index_count : r->vertex_count) << 32 | r->blend_key);
         h = bt_mix(h, r->zs_key ^ (u64)r->cmask << 40);
+        if ((d->cell = bt_cell(r)) != 0) h = bt_mix(h, d->cell);
         d->loose = h; d->key = bt_mix(bt_mix(h, d->key), (u64)(TEX_ON(r, 0) ? r->tex[0].raw : 0u) << 32 | (TEX_ON(r, 1) ? r->tex[1].raw : 0u));
         d->cam = -1; memset(d->pos, 0, sizeof d->pos);
         if (l->pos == 183 || l->pos == 159) memcpy(d->pos, bt_row(f, d, (u32)l->pos), 12);
@@ -281,7 +301,7 @@ static int bt_invert(float o[4][4], const float a[4][4])
 }
 
 /* Each draw of the base with its own of the picture before. mate: a slot, -1 = none, -2 = the same constants.
- * Returns 0 when the title's picture has to stand: a camera cut, too little in common, or the backend wants the lock. */
+ * (-2 also for a draw into a cell that N-1 left alone.) Returns 0 when the title's picture has to stand: a camera cut, too little in common, or the backend wants the lock. */
 static int s_bt_mate[MAX_DRAWS];
 static int bt_match(BtFrame* f, BtFrame* p, double step)
 {
@@ -309,6 +329,13 @@ static int bt_match(BtFrame* f, BtFrame* p, double step)
             }
             if (best >= 0) { s_bt_mate[s] = best; taken[best] = 1; found++; }
         }
+    }
+    u64 cell = 0; int there = 0;                                                /* the last cell asked for, and whether N-1 drew it */
+    for (u32 i = 0; i < f->n; i++) {
+        const int s = f->order[i]; const BtDraw* const d = &f->d[s];
+        if (s_bt_mate[s] != -1 || !d->cell) continue;
+        if (d->cell != cell) { cell = d->cell; there = bt_cell_in(p, cell); }
+        if (!there) s_bt_mate[s] = -2;
     }
     for (u32 i = 0; i < f->n; i++) {
         const int s = f->order[i], q = s_bt_mate[s]; const BtDraw* const d = &f->d[s];
@@ -635,7 +662,7 @@ static void bt_shoot(void)      /* with the lock held, before the base is shown 
     if (k || !s_bt.base.extras) return;
     if (!s_bt.base.matched) s_bt.base.matched = bt_match(s_bt.base.f, s_bt.base.p, s_bt.base.step) ? 1 : -1;
     if (s_bt.base.matched < 0) return;
-    static const struct { float t; const char* name; } at[] = { { 1, "next" }, { -1, "last" }, { 0, "same" } };
+    static const struct { float t; const char* name; } at[] = { { -1, "last" }, { 1, "next" }, { 0, "same" } };
     for (int i = 0; i < 3; i++) if (bt_extra(at[i].t, -1, at[i].name)) bt_shot_save();
 }
 

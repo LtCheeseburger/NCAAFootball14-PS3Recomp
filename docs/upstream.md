@@ -1064,3 +1064,13 @@ archive of 522 MB took about three minutes. Now it uses the processor's AES inst
 the data from front to back. The same file takes 5.8 seconds and comes out byte for byte as before. Places behind 2 GB no longer go through a `long`.
 
 Test: `test_edat_guest_klicensee.c` compares both ways for all lengths, and unpacks without the instructions too. Upstream candidate: yes.
+
+## In-between pictures and sheets of small pictures
+
+`libs/video/rsx_d3d12_between.h`. A title can draw many small pictures into one surface, a cell for each, and only some of the cells in each frame. NCAA 14 does that
+with the poses of its crowd. Draws of two frames were matched without a look at the viewport, so a draw found its match in another cell, and the extra pictures
+went from one pose to another and back. Now a draw whose viewport covers only a part of its surface is matched inside the same part, and if the frame before did not draw
+that part, the draw stays as the title made it. `RSX_FPS_CELLS=0` is the old way. `RSX_FPS_SHOTS` takes the "last" picture first, the one that tells most, because
+the title often wants the card back before the second.
+
+What was seen: [in-between-pictures.md](in-between-pictures.md#the-crowd). Upstream candidate: together with the in-between pictures.
