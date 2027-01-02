@@ -219,7 +219,7 @@ It is the minimum promise. A mod author also has to know that a crash is theirs 
 - Done on January 1, 2027, with programs of that evening, side by side on one PC: ten starts of the original game and ten of Revamped, three full games (one original, two Revamped), and one run of 2 hours with two
   games of the original. No crash, no freeze, no report
 - A game between two computers can wait for ever at the extra point when nobody touches a controller ([screens.md](screens.md#known-faults))
-- Ten starts and one full game once more with the program that gets released: the lost controller and the changed textures came after those runs
+- Ten starts and one full game once more with the program that gets released: the lost controller, the changed textures, the new tiles and the new way of closing came after those runs
 
 **Done when:** All of it without a crash, a freeze or a lost graphics device, and a hang writes a report.
 
@@ -251,12 +251,12 @@ Size M; step 4; needs [GAME-10](#game-10); partly built; before: N6.
 
 A football game that runs 3% fast is a different game. It also has to be settled before anyone mods sliders on top of it.
 
-**Today:** Clocks are right. Running, kicking, animation and computer-player timing are unproven. The speed work has since changed how nearly all of the game's code is compiled, so measure the merged version.
+**Today:** A short comparison with RPCS3 found no difference: clocks, the steps of the simulation, a kick's fall, running and a player's fall ([game-speed.md](game-speed.md)). The game counts in fixed steps of 1/30 s,
+and their number per second is right, so mods can build on its timing.
 
-- 40-yard time, kick hang time and throw distance, 20 tries each
-- Length of fixed animations and cutscenes
+- Throws, and the time from the snap to the throw and to the pass rush
 - Kick meter and button-to-action delay
-- Time from snap to pass rush and to throw
+- Length of cutscenes
 
 **Done when:** Every row of the timing table is measured and compared with console footage or an emulator, and each difference is fixed or explained.
 

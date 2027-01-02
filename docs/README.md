@@ -57,6 +57,7 @@ The step-by-step pages for players and mod makers are in the [wiki](../wiki/READ
 |---|---|
 | [function-atlas.md](function-atlas.md) | The local database of functions, and how to ask it |
 | [function-naming.md](function-naming.md) | Where the names come from, and how sure each kind is |
+| [game-speed.md](game-speed.md) | Does the game run at the right speed: measured against RPCS3, and where its numbers are |
 | [gameplay-states.md](gameplay-states.md) | What each player on the field is doing, and where to change it |
 | [address-references.md](address-references.md) | From an address to the code that uses it |
 | [dispatch-trace.md](dispatch-trace.md) | Calls through tables, and the objects behind what is drawn |
