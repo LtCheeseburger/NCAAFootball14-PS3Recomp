@@ -143,12 +143,16 @@ static void pad_unlock(void)   { __atomic_clear(&s_poll_lock, __ATOMIC_RELEASE);
 /* CELL_PAD_STATUS_ASSIGN_CHANGES: a port whose reported connection changed
  * since the title last asked (cellPadGetInfo/GetInfo2/PeriphGetInfo), as
  * libpad reports a controller plugged in or taken away. */
+static int s_port0_lost;       /* see pad_port0_lost() */
+/* Port 0 is a pad even with no controller there (the keyboard plays it), except
+ * after one that was there has gone. */
+static int pad_port_on(u32 i) { return s_host_state[i].connected || (i == 0 && !s_port0_lost); }
 static int s_port_reported[PAD_MAX_HOST_PORTS];
 static int s_port_changed[PAD_MAX_HOST_PORTS];
 static void pad_track_assign(void)
 {
     for (int i = 0; i < PAD_MAX_HOST_PORTS; i++) {
-        const int on = s_host_state[i].connected || i == 0;   /* port 0: the virtual pad */
+        const int on = pad_port_on(i);
         if (on != s_port_reported[i]) { s_port_reported[i] = on; s_port_changed[i] = 1; }
     }
 }
@@ -845,6 +849,21 @@ static void pad_poll_host_provider(void)
     }
 }
 
+/* A controller that runs flat or is pulled out in the middle of a match has to reach the title, which then pauses
+ * and says so. With the keyboard always standing in on port 0, the first player's never did, and the match went on
+ * without them. So port 0 reads empty from then on, until a controller is back or one of the keys is pressed: that
+ * player wants the keyboard. PAD_LOST=0 is the old way. */
+static void pad_port0_lost(int controller)
+{
+    static int off = -1, had;
+    if (off < 0) { const char* e = getenv("PAD_LOST"); off = e && e[0] == '0'; }
+    if (controller) { had = 1; s_port0_lost = 0; return; }
+    if (had) { had = 0; s_port0_lost = !off; }
+    if (!s_port0_lost) return;
+    if (s_host_state[0].connected && s_host_state[0].buttons) s_port0_lost = 0;   /* a key */
+    else pad_host_release(&s_host_state[0]);
+}
+
 static void pad_poll_backend(void)
 {
     static unsigned long long s_last_ms = 0;
@@ -866,6 +885,7 @@ static void pad_poll_backend(void)
     if (s_host_poll) pad_poll_host_provider();
     s_port0_keyboard = !s_host_state[0].connected;
     if (s_port0_keyboard) pad_poll_keyboard();
+    pad_port0_lost(!s_port0_keyboard);
     pad_track_assign();
     pad_unlock();
 }
@@ -918,7 +938,7 @@ s32 cellPadInit(u32 max_connect)
     /* What is there at start is the baseline; only later changes are
      * flagged CELL_PAD_STATUS_ASSIGN_CHANGES. */
     for (int i = 0; i < PAD_MAX_HOST_PORTS; i++) {
-        s_port_reported[i] = s_host_state[i].connected || i == 0;
+        s_port_reported[i] = pad_port_on(i);
         s_port_changed[i] = 0;
     }
 
@@ -1015,7 +1035,7 @@ s32 cellPadGetData(u32 port_no, CellPadData* data_guest)
     }
 skip_inject: ;
 
-    if (port_no >= PAD_MAX_HOST_PORTS || (!s_host_state[port_no].connected && port_no != 0)) {
+    if (port_no >= PAD_MAX_HOST_PORTS || !pad_port_on(port_no)) {
         goto emit;   /* data stays zeroed -> len=0 */
     }
     /* port 0 is always a valid (virtual) pad; s_host_state[0] is neutral if no
@@ -1343,7 +1363,7 @@ s32 cellPadGetInfo(CellPadInfo2* info)
      * and have to answer the same way. */
     u32 connected = 0;
     for (u32 i = 0; i < s_max_connect && i < PAD_MAX_HOST_PORTS; i++)
-        if (s_host_state[i].connected || i == 0) connected++;
+        if (pad_port_on(i)) connected++;
 
     vm_write32(gaddr + 0x00, s_max_connect);
     vm_write32(gaddr + 0x04, connected);
@@ -1353,8 +1373,7 @@ s32 cellPadGetInfo(CellPadInfo2* info)
      * Packed for 7 ports, status landed at 0x28 and GH3 -- which reads
      * info+0x208+port -- saw port 0 disconnected and never polled the pad. */
     for (u32 i = 0; i < CELL_PAD_MAX_PORT_NUM; i++) {
-        int on = (i < s_max_connect && i < PAD_MAX_HOST_PORTS &&
-                  (s_host_state[i].connected || i == 0));
+        int on = i < s_max_connect && i < PAD_MAX_HOST_PORTS && pad_port_on(i);
         vm_write16(gaddr + 0x00C + i * 2, on ? 0x054C : 0);   /* vendor: Sony  */
         vm_write16(gaddr + 0x10A + i * 2, on ? 0x0268 : 0);   /* product: DS3  */
         vm_write8(gaddr + 0x208 + i, (u8)((on ? CELL_PAD_STATUS_CONNECTED : 0) | pad_status_take(i)));
@@ -1383,7 +1402,7 @@ s32 cellPadGetInfo2(CellPadInfo2* info_guest)
         /* Always present a virtual pad on port 0 (standard emulator behavior) so
          * boot flows that block until a controller is connected can proceed even
          * with no physical device attached. */
-        if (s_host_state[i].connected || i == 0) {
+        if (pad_port_on(i)) {
             info->port_status[i]       = CELL_PAD_STATUS_CONNECTED | pad_status_take(i);
             info->port_setting[i]      = s_port_setting[i];
             info->device_capability[i] = CELL_PAD_CAPABILITY_PS3_CONFORMITY
@@ -1438,7 +1457,7 @@ s32 cellPadPeriphGetInfo(CellPadPeriphInfo* info_guest)
     for (u32 i = 0; i < s_max_connect && i < CELL_PAD_MAX_PORT_NUM; i++) {
         /* Same virtual-pad-on-port-0 rule as cellPadGetInfo2, so both views of
          * the ports agree (a game that cross-checks them must see one truth). */
-        if ((i < PAD_MAX_HOST_PORTS && s_host_state[i].connected) || i == 0) {
+        if (i < PAD_MAX_HOST_PORTS && pad_port_on(i)) {
             info->port_status[i]       = CELL_PAD_STATUS_CONNECTED | pad_status_take(i);
             info->port_setting[i]      = s_port_setting[i];
             info->device_capability[i] = CELL_PAD_CAPABILITY_PS3_CONFORMITY

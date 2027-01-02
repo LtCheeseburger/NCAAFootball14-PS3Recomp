@@ -115,6 +115,10 @@ Controllers come in through SDL3 (`game/sdl_input.cpp`): Xbox, DualShock 4, Dual
 
 A port SDL has no pad on falls back to the runtime's XInput backend, and port 0 then to the keyboard (arrows = d-pad, Z/X/A/S = Cross/Circle/Square/Triangle, Q/W = L1/R1, 1/2 = L2/R2, Enter = START, Tab = SELECT). `PAD_FILE` / `PAD_SCRIPT` scripted input overrides all of these. `NCAA_NO_SDL=1` turns SDL off; `PAD_NO_KEYBOARD=1` turns the keyboard off.
 
+A controller that runs flat or is pulled out during a match pauses it, and the game says which one. Plug it in again, or go on with the keyboard.
+
+`NCAA_PAD_TEST=<file>` is for tests: it makes up to four controllers that a script plugs in, presses and pulls out (`test_pads()` in `game/sdl_input.cpp`).
+
 ## Layout
 
 [AGENTS.md](AGENTS.md) shows where everything is, the commands, and what to know before changing something. It is written for

@@ -1110,3 +1110,11 @@ waits for the label and then uses the memory of a texture again got the new byte
 when the draw is recorded, as its vertices always were. Linear textures are left out, because titles write into them during a frame.
 
 NCAA 14 painted noise on its field in place of a logo, now and then ([field-logo.md](field-logo.md)). `RSX_TEX_EARLY=0` is the old way. Upstream candidate: yes, for every title that streams.
+
+## The first controller can get lost too
+
+`libs/input/cellPad.c`. Port 0 is always a pad, because the keyboard plays it when no controller is there. So a title was never told that the first player's controller had run flat or was pulled out, and the
+match went on without them; on every other port it paused and said which one. Now port 0 reads empty once a controller that was there has gone, until one is back or a key is pressed. With no controller from
+the start nothing changes. `PAD_LOST=0` is the old way.
+
+Seen in NCAA 14: pulled out during a kick-off and before a snap, one controller and both. When both are gone, the first one back is the first player. Test: `tools/test_pad_host_provider.py`. Upstream candidate: yes.

@@ -13,7 +13,11 @@
  *
  * A port SDL has no pad on falls back to the runtime's XInput backend, and port
  * 0 to the keyboard after that; PAD_FILE / PAD_SCRIPT still override both.
- * NCAA_NO_SDL=1 skips all of this. */
+ * NCAA_NO_SDL=1 skips all of this.
+ *
+ * NCAA_PAD_TEST=<file> is for tests: real controllers are left alone, and the lines
+ * of the file plug in, press and pull out controllers that SDL makes up itself. See
+ * test_pads(). */
 #include <SDL3/SDL.h>
 
 #include <stdio.h>
@@ -95,8 +99,62 @@ CellPadHostReport read_pad(SDL_Gamepad* p)
     return r;
 }
 
+const char* g_test;                       /* NCAA_PAD_TEST */
+struct TestPad { SDL_JoystickID id = 0; SDL_Joystick* j = nullptr; Uint64 until = 0; } g_made[kPorts];
+
+/* The file holds one order per line and is deleted once read:
+ *   1 in                    plug in controller 1
+ *   1 press <bits> <ms>     hold buttons, as SDL_GamepadButton bits in hex
+ *   1 stick <x> <y> <ms>    left stick, -32768 to 32767, down is positive
+ *   1 rstick <x> <y> <ms>   right stick
+ *   1 out                   pull it out
+ * Everything behind it (SDL's events, the ports, cellPad) is the code a real one takes. */
+void test_pads()
+{
+    for (auto& t : g_made)
+        if (t.j && t.until && SDL_GetTicks() >= t.until) {
+            for (int b = 0; b < SDL_GAMEPAD_BUTTON_DPAD_RIGHT + 1; b++) SDL_SetJoystickVirtualButton(t.j, b, false);
+            for (int a = SDL_GAMEPAD_AXIS_LEFTX; a <= SDL_GAMEPAD_AXIS_RIGHTY; a++) SDL_SetJoystickVirtualAxis(t.j, a, 0);
+            t.until = 0;
+        }
+    FILE* f = fopen(g_test, "r");
+    if (!f) return;
+    char line[96], what[16];
+    while (fgets(line, sizeof line, f)) {
+        int n = 0, x = 0, y = 0, ms = 0; unsigned bits = 0;
+        if (sscanf(line, "%d %15s", &n, what) != 2 || n < 1 || n > kPorts) continue;
+        TestPad& t = g_made[n - 1];
+        if (!strcmp(what, "in") && !t.j) {
+            SDL_VirtualJoystickDesc d;
+            SDL_INIT_INTERFACE(&d);
+            d.type = SDL_JOYSTICK_TYPE_GAMEPAD;
+            d.naxes = SDL_GAMEPAD_AXIS_COUNT; d.nbuttons = SDL_GAMEPAD_BUTTON_DPAD_RIGHT + 1;
+            d.name = "Test controller";
+            t.id = SDL_AttachVirtualJoystick(&d);
+            t.j = t.id ? SDL_OpenJoystick(t.id) : nullptr;
+            if (!t.j) printf("[sdl3] no test controller: %s\n", SDL_GetError());
+            if (t.j) for (int a = SDL_GAMEPAD_AXIS_LEFT_TRIGGER; a <= SDL_GAMEPAD_AXIS_RIGHT_TRIGGER; a++)
+                SDL_SetJoystickVirtualAxis(t.j, a, -32768);
+        } else if (!strcmp(what, "out") && t.j) {
+            SDL_CloseJoystick(t.j); SDL_DetachVirtualJoystick(t.id); t = TestPad{};
+        } else if (!strcmp(what, "press") && t.j && sscanf(line, "%*d %*s %x %d", &bits, &ms) == 2) {
+            for (int b = 0; b < SDL_GAMEPAD_BUTTON_DPAD_RIGHT + 1; b++) SDL_SetJoystickVirtualButton(t.j, b, (bits >> b) & 1);
+            t.until = SDL_GetTicks() + ms;
+        } else if ((!strcmp(what, "stick") || !strcmp(what, "rstick")) && t.j &&
+                   sscanf(line, "%*d %*s %d %d %d", &x, &y, &ms) == 3) {
+            const int a = what[0] == 'r' ? SDL_GAMEPAD_AXIS_RIGHTX : SDL_GAMEPAD_AXIS_LEFTX;
+            SDL_SetJoystickVirtualAxis(t.j, a, (Sint16)x);
+            SDL_SetJoystickVirtualAxis(t.j, a + 1, (Sint16)y);
+            t.until = SDL_GetTicks() + ms;
+        }
+    }
+    fclose(f);
+    remove(g_test);
+}
+
 void open_pad(SDL_JoystickID id)
 {
+    if (g_test && !SDL_IsJoystickVirtual(id)) return;
     std::lock_guard<std::mutex> g(g_lock);
     for (auto& s : g_slots) if (s.pad && s.id == id) return;
     for (int i = 0; i < kPorts; i++) {
@@ -141,6 +199,7 @@ void pump()
            SDL_VERSIONNUM_MAJOR(SDL_GetVersion()), SDL_VERSIONNUM_MINOR(SDL_GetVersion()),
            SDL_VERSIONNUM_MICRO(SDL_GetVersion()));
     while (g_run.load(std::memory_order_relaxed)) {
+        if (g_test) test_pads();
         SDL_Event e;
         while (SDL_PollEvent(&e)) {
             if (e.type == SDL_EVENT_GAMEPAD_ADDED)   open_pad(e.gdevice.which);
@@ -203,6 +262,8 @@ extern "C" void ncaa_sdl_input_start(void)
         printf("[sdl3] disabled by NCAA_NO_SDL\n");
         return;
     }
+    g_test = getenv("NCAA_PAD_TEST");
+    if (g_test && !g_test[0]) g_test = nullptr;
     g_run = true;
     g_thread = std::thread(pump);
     g_thread.detach();   /* lives for the process; the guest exits via ExitProcess */

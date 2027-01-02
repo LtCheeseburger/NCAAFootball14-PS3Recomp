@@ -334,11 +334,10 @@ Size S; step 4; needs [APP-3](#app-3); built, needs checking; before: Local mult
 
 Friends on one sofa is how this game was played.
 
-**Today:** Four controllers are supported in our code. Never tested.
+**Today:** Two controllers against each other work: each picks its own plays, kicks, returns and runs (January 1, 2027, seen in the running game with controllers made up by a script). Pulling one out pauses the match and names it, and it plays on when it is back. The first controller did not do that before. Four have never been tried.
 
-- Two controllers against each other
+- A full game with two people
 - Four controllers, two per side
-- Pull one out during a play and plug it back in
 
 **Done when:** A full game with two people, and a quarter with four.
 
@@ -394,7 +393,6 @@ Not everybody owns a controller, and those who do want their own layout.
 **Today:** Controllers and a fixed set of keys work.
 
 - Every action can be put on any key or button
-- A lost controller pauses the game
 - Choose which controller belongs to which player
 
 **Done when:** A full game on the keyboard alone, with a changed layout that survives a restart.
