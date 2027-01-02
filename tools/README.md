@@ -7,7 +7,7 @@ Each script explains itself at its top. Run Python scripts with `python -I`.
 | Set up and build | `check_setup.py`, `lift_all.py` (with `extract_spu_modules.py`, `lift_spu_modules.py`, `lift_spu_elf_segments.py`), `ppu_hotfix.py`, `spu_hotfix.py`, `native_vmx.py`, `ppu_rewrite.py`, `build_game_dll.py`, `build_game.bat` |
 | What a player runs | `setup_game.py`, `copy_game.py`, `make_hdd0_view.py`, `run_game.bat`, `update.py` (a newer release from GitHub) |
 | Make a mod | `make_mod.py`: a `.cfbrmod` from a folder or a `.pkg` |
-| Change our entries in the menus | `menu_script.py`: `game/menus/menus.as` to the code of the game's menus ([docs/menus.md](../docs/menus.md)) |
+| Change our entries in the menus | `menu_script.py`: `game/menus/menus.as` to the code of the game's menus; `menu_picture.py`: the picture on the Mods tile ([docs/menus.md](../docs/menus.md)) |
 | Release | `make_release.py`, `pipeline_list.py` with its list `pipelines.txt` |
 | Test | `run_tests.py` runs every `test_*.py`; `run_toolkit_tests.py` runs the toolkit's own |
 | The map of the game's functions | `function_map.py`, `name_functions.py`, `code_facts.py`, `profile_atlas.py` |

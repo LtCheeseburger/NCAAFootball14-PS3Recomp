@@ -35,7 +35,7 @@ When two mods change the same file, the higher one in the list wins. The **Mods*
 - Uniform lists are combined. Two mods can both add a uniform to the same team.
 - A file comes from one mod only. If two mods change different textures of the same jersey, you see only the higher one.
 
-**Native Options** with a lock is always in the list. It is the recomp's own part of the menus: Mods, PC Settings and Exit Game.
+**Native Options** with a lock is always in the list. It is the recomp's own part of the menus: Mods, PC Settings and Quit.
 
 ## The launcher or ASTra?
 

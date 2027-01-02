@@ -514,7 +514,7 @@ impl Launcher {
             if self.edition.kind == "cfbr" {
                 locked(ui, format!("College Football Revamped {}", self.edition.version).trim(), "Part of your game files. It cannot be switched off.");
             }
-            locked(ui, "Native Options", "Mods, PC Settings and Exit Game in the game's menus. Built in, always on.");
+            locked(ui, "Native Options", "Mods, PC Settings and Quit in the game's menus. Built in, always on.");
             if self.edition.kind != "cfbr" && !self.edition.says(&self.mods).is_empty() { note(ui, self.edition.says(&self.mods)); }
             for c in mods::clashes(&self.mods) { ui.label(RichText::new(c).small().color(GOLD)); }
         });

@@ -19,8 +19,11 @@ std::string ncaa_mod_file(const std::string& path);                  /* the mod'
 struct ncaa_menu_part {
     bool (*add)(std::vector<uint8_t>& consts, std::vector<uint8_t>& movie);                  /* put our script into a menu file */
     bool (*unpack)(const uint8_t* from, size_t size, std::vector<uint8_t>& to, size_t most);  /* zlib */
+    const uint8_t* picture; size_t picture_size, picture_bytes;      /* that of the Mods tile, packed and unpacked */
+    uint32_t picture_number;
 };
 extern const ncaa_menu_part* ncaa_menus;                             /* null: the menus as they are. Set before ncaa_mods_start */
+extern bool ncaa_menus_picture;                                      /* our picture is among the game's */
 void ncaa_menus_start(void);
 void ncaa_menus_link(void);                                          /* when the game's program and its list of functions are there */
 void ncaa_memory_link(void);                                         /* memory.cpp: the same */

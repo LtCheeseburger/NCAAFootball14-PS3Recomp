@@ -18,11 +18,12 @@ extern "C" const char* edat_resolve(const char* p, char* b, size_t cap)
     return !strcmp(head, "NPD") && !stat(b, &st) ? b : p;
 }
 extern "C" void edat_add_klicensee(const uint8_t k[16]) { fprintf(stderr, "key %02x%02x\n", k[0], k[15]); }
-static const ncaa_menu_part menus_part = { [](std::vector<uint8_t>&, std::vector<uint8_t>&) { return true; }, [](const uint8_t*, size_t, std::vector<uint8_t>&, size_t) { return true; } };
+static const ncaa_menu_part menus_part = { [](std::vector<uint8_t>&, std::vector<uint8_t>&) { return true; }, [](const uint8_t*, size_t, std::vector<uint8_t>&, size_t) { return true; }, (const uint8_t*)getenv("TEST_PICTURE"), getenv("TEST_PICTURE") ? strlen(getenv("TEST_PICTURE")) : 0, 70000, 2000 };
 int main(int n, char** a)            /* disc update, then "path", "list:folder", "read:file", "mods" or "flip:mod": what the Mods screen does; "arrived", "closed", "frozen" */
 {
     if (getenv("TEST_MENUS")) ncaa_menus = &menus_part;
     ncaa_mods_start(a[1], a[2], getenv("TEST_PROGRAM"));
+    if (getenv("TEST_PICTURE")) printf("%s ", ncaa_menus_picture ? "picture" : "none");
     printf("%s\n", ncaa_mods_names());
     for (int i = 3; i < n; i++) {
         if (!strcmp(a[i], "words")) {          /* the program's texts, each at 16 bytes */
@@ -331,6 +332,30 @@ def reliable(t, run, write, put):
     got, err = begin(None); assert got[0] == 'none' and 'off one' in text(), (got, err)
     for _ in range(2): begin('on one\n'); got, _ = begin('on one\n', 'arrived'); assert got[0] == 'one'
     for _ in range(4): got, _ = begin('on one\non two\n', NCAA_SAFE_START='0'); assert got[0] == 'one, two'
+
+    # The picture of the Mods tile: one more in the game's own set, and in that of a mod. What was there stays. One with our number in a mod stays too.
+    high, lib = 0xADB9212F << 32, 0x7C5020A4516D2CA3
+    def pictures(files, shift=0): return archive({high | k: v for k, v in files.items()}, shift)
+    def last(read):
+        d = bytes.fromhex(read); first = struct.unpack_from('<Q', d, 16)[0] + 4 * struct.unpack_from('<I', d, 40)[0]; n = struct.unpack_from('<I', d, 12)[0]; w = 10 + sum(d[35:38]); found = {}
+        for i in range(n):
+            e = d[first + w * i:][:w]; at, size, saved = (int.from_bytes(e[10 + 4 * k:14 + 4 * k], 'little') for k in range(3)); at <<= d[38]; found[struct.unpack_from('<Q', e, 2)[0]] = (e[0] & 1, d[at:at + size], saved)
+        assert struct.unpack_from('<I', d, 8)[0] == n + 1 and list(found) == sorted(found), d[:64]
+        return found
+    kept = open(os.path.join(t, *usr.split('/'), 'qkl_interface.ast'), 'rb').read() if os.path.exists(os.path.join(t, *usr.split('/'), 'qkl_interface.ast')) else None
+    for shift in (0, 4):
+        write(usr + '/qkl_interface.ast', archive({lib: pictures({6: b'gears' * 50, 604: b'arrow' * 50}, shift)}, packed=False, types=kinds))
+        got, err = begin('', 'arrived', TEST_PICTURE='our picture'); assert got[0].startswith('picture'), (got, err)
+        mine = [f for f in os.listdir(os.path.join(t, 'mods', '.cache')) if f.startswith('pictures-')]; assert len(mine) == 1, mine
+        seen = last(open(os.path.join(t, 'mods', '.cache', mine[0]), 'rb').read().hex())
+        assert list(seen) == [high | k for k in (6, 604, 2000)] and zlib.decompress(seen[high | 6][1]) == b'gears' * 50 and zlib.decompress(seen[high | 604][1]) == b'arrow' * 50, seen
+        assert seen[high | 2000] == (1, b'our picture', 70000 - 11), seen
+    write(usr + '/qkl_interface.ast', archive({lib: pictures({6: b'gears', 2000: b'a mod has one'})}, packed=False, types=kinds))
+    got, err = begin('', 'arrived', TEST_PICTURE='our picture'); assert got[0].startswith('picture'), (got, err)
+    for bad in (b'', b'BGFA1.05', archive({1: b'x'}, types=kinds)):
+        write(usr + '/qkl_interface.ast', bad); got, err = begin('', 'arrived', TEST_PICTURE='our picture'); assert got[0].startswith('none') and 'menu pictures' in err, (got, err)
+    if kept is None: os.remove(os.path.join(t, *usr.split('/'), 'qkl_interface.ast'))
+    else: write(usr + '/qkl_interface.ast', kept)
 
     # Nonsense in the head and the list of an archive: no crash, whatever the numbers say.
     good = open(os.path.join(t, *usr.split('/'), 'qkl_fe2ig.ast'), 'rb').read(); rnd = random.Random(14)

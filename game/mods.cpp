@@ -79,6 +79,8 @@ std::vector<std::pair<uint64_t, const uint8_t*>> fresh;          /* files that t
 const char DLC[] = "update/usrdir/dlc/";
 const char BOOT[] = "disc/ps3_game/usrdir/qkl_boot.ast";
 const uint64_t MENUS = 0xF0C44154BECCA876ull;                    /* the menus' common classes, in BOOT and others */
+const char INTERFACE[] = "disc/ps3_game/usrdir/qkl_interface.ast";
+const uint64_t PICTURES = 0x7C5020A4516D2CA3ull;                 /* the pictures on the menus' tiles, in INTERFACE and others */
 std::string game_root[2];
 
 /* ---- files of our own, and what we say about a mod ---------------------- */
@@ -899,26 +901,88 @@ uint64_t size(void* file) { return ((View*)file)->total; }
 /* The file that the game gets for a key. */
 std::string active(const char* k) { const auto p = places.find(k); return p != places.end() ? p->second : game_file(k); }
 
+/* One file out of the game's archives, as the game would get it: a mod's, or the one in `archive`. It is an archive itself. */
+bool whole(uint64_t number, const char* archive, std::vector<uint8_t>& all, Archive& a)
+{
+    Single from = { active(archive), 0, 0 };
+    const auto mine = singles.find(number);
+    HANDLE h = INVALID_HANDLE_VALUE;
+    if (mine != singles.end()) from = mine->second;
+    else {
+        Archive in;
+        h = open_file(from.path);
+        if (in.read(h)) for (uint32_t i = 0; i < in.count; i++) if (in.number(i) == number && !(in.entry(i)[0] & 1)) { from.size = in.stored_of(i); from.from = in.offset_of(i); }
+        if (h != INVALID_HANDLE_VALUE) CloseHandle(h);
+    }
+    h = open_file(from.path);
+    bool good = from.size && from.size < 1u << 24 && a.read(h, from.from, from.size);
+    if (good) { all.resize((size_t)from.size); good = read_at(h, from.from, all.data(), all.size()) == all.size(); }
+    if (h != INVALID_HANDLE_VALUE) CloseHandle(h);
+    return good;
+}
+
+/* What an entry gets. saved: how much smaller it is packed, 0 when it is not. */
+struct Content { const uint8_t* data; size_t size, saved; };
+
+/* The archive `all` once more, with other contents for some entries, and one more entry at the end when `number` is not 0. A new one,
+ * because in the game's the sizes have only two or three bytes. False: it is damaged. */
+bool rebuild(std::vector<uint8_t>& all, Archive& a, const std::map<uint32_t, Content>& other, uint64_t number)
+{
+    std::vector<uint8_t> out(all.begin(), all.begin() + 64);
+    uint32_t tags; memcpy(&tags, all.data() + 40, 4);
+    const uint32_t count = a.count + (number ? 1 : 0), next = count + 1;
+    const size_t rest = (size_t)a.width - a.off_at() - a.off - a.stored - a.diff, width = a.off_at() + 12 + rest, step = std::max<size_t>(16, (size_t)1 << a.shift);
+    const uint64_t dir = 64, bytes = 4ull * tags + count * width;
+    if (!a.count) return false;
+    if (number) { memcpy(&out[8], &next, 4); memcpy(&out[12], &count, 4); }
+    memcpy(&out[16], &dir, 8); memcpy(&out[24], &bytes, 8); out[35] = out[36] = out[37] = 4;
+    out.insert(out.end(), all.begin() + (size_t)a.at - 4 * (size_t)tags, all.begin() + (size_t)a.at);
+    const size_t entries = out.size();
+    out.resize(entries + count * width);
+    for (uint32_t i = 0; i < count; i++) {
+        const uint32_t like = std::min(i, a.count - 1);          /* the new one is of the same kind as the last */
+        const auto o = other.find(i);
+        if (o == other.end() && (i != like || !a.inside(i))) return false;
+        out.resize((out.size() + step - 1) / step * step);
+        const Content c = o != other.end() ? o->second : Content{ &all[(size_t)a.offset_of(i)], (size_t)a.stored_of(i), (size_t)a.get(i, a.off_at() + a.off + a.stored, a.diff) };
+        const uint32_t place = (uint32_t)(out.size() >> a.shift), size = (uint32_t)c.size, saved = (uint32_t)c.saved;
+        out.insert(out.end(), c.data, c.data + c.size);
+        uint8_t* to = &out[entries + i * width]; const uint8_t* e = a.entry(like);
+        memcpy(to, e, a.off_at()); memcpy(to + a.off_at() + 12, e + a.width - rest, rest);
+        if (o != other.end()) to[0] = (uint8_t)((to[0] & ~1) | (saved ? 1 : 0));
+        if (i != like) memcpy(to + 1 + a.flag, &number, 8);
+        memcpy(to + a.off_at(), &place, 4); memcpy(to + a.off_at() + 4, &size, 4); memcpy(to + a.off_at() + 8, &saved, 4);
+    }
+    all.swap(out);
+    return true;
+}
+
+/* Our own version of one of the game's files, in mods\.cache: the game gets it in the place of that file, like a mod's. */
+bool serve(uint64_t number, const char* kind, const std::vector<uint8_t>& all)
+{
+    uint64_t sum = 0xCBF29CE484222325ull;                        /* in the name, so that a program with other menus does not use it */
+    for (const uint8_t b : all) { sum ^= b; sum *= 0x100000001B3ull; }
+    CreateDirectoryA(top.c_str(), NULL); CreateDirectoryA(cache("").c_str(), NULL);
+    char name[48]; snprintf(name, sizeof name, "%s-%016llx.ast", kind, (unsigned long long)sum);
+    WIN32_FIND_DATAA old;
+    HANDLE l = FindFirstFileA((top + "\\.cache\\" + kind + "-*.ast").c_str(), &old);
+    if (l != INVALID_HANDLE_VALUE) { do if (strcmp(old.cFileName, name)) DeleteFileA((top + "\\.cache\\" + old.cFileName).c_str()); while (FindNextFileA(l, &old)); FindClose(l); }
+    const std::string path = top + "\\.cache\\" + name;
+    FILE* f = fopen(path.c_str(), "wb");
+    bool good = f && fwrite(all.data(), 1, all.size(), f) == all.size();
+    if (f) good = !fclose(f) && good;
+    if (!good) { fprintf(stderr, "[menus] cannot write %s\n", path.c_str()); return false; }
+    singles[number] = Single{ path, all.size(), 0 };
+    return true;
+}
+
 /* Our entries in the menus (menus.cpp): the file with the menus' classes, a mod's or the game's, with our script in it. It is
  * made at every start, and takes the place of that file like a mod's. */
 bool add_menus(void)
 {
-    Single from = { active(BOOT), 0, 0 };
-    const auto mine = singles.find(MENUS);
-    HANDLE h = INVALID_HANDLE_VALUE;
-    if (mine != singles.end()) from = mine->second;
-    else {
-        Archive boot;
-        h = open_file(from.path);
-        if (boot.read(h)) for (uint32_t i = 0; i < boot.count; i++) if (boot.number(i) == MENUS && !(boot.entry(i)[0] & 1)) { from.size = boot.stored_of(i); from.from = boot.offset_of(i); }
-        if (h != INVALID_HANDLE_VALUE) CloseHandle(h);
-    }
-    h = open_file(from.path);
     Archive a;
     std::vector<uint8_t> all, part[2];
-    bool good = from.size && from.size < 1u << 24 && a.read(h, from.from, from.size);
-    if (good) { all.resize((size_t)from.size); good = read_at(h, from.from, all.data(), all.size()) == all.size(); }
-    if (h != INVALID_HANDLE_VALUE) CloseHandle(h);
+    const bool good = whole(MENUS, BOOT, all, a);
     uint32_t at = 0;
     for (; good && at + 1 < a.count; at++) {
         for (uint32_t k = 0; k < 2; k++) {
@@ -931,44 +995,25 @@ bool add_menus(void)
         if (ncaa_menus->add(part[0], part[1])) break;
     }
     if (!good || at + 1 >= a.count) { fprintf(stderr, "[menus] the game's menu file is not one that we know: no entries of our own\n"); return false; }
-    /* A new archive: in the game's one the sizes have two bytes, too few for the two parts unpacked. */
-    std::vector<uint8_t> out(all.begin(), all.begin() + 64);
-    uint32_t tags; memcpy(&tags, all.data() + 40, 4);
-    const size_t rest = (size_t)a.width - a.off_at() - a.off - a.stored - a.diff, width = a.off_at() + 12 + rest, step = std::max<size_t>(16, (size_t)1 << a.shift);
-    const uint64_t dir = 64, bytes = 4ull * tags + a.count * width;
-    memcpy(&out[16], &dir, 8); memcpy(&out[24], &bytes, 8); out[35] = out[36] = out[37] = 4;
-    out.insert(out.end(), all.begin() + (size_t)a.at - 4 * (size_t)tags, all.begin() + (size_t)a.at);
-    const size_t entries = out.size();
-    out.resize(entries + a.count * width);
-    for (uint32_t i = 0; i < a.count; i++) {
-        const uint8_t* e = a.entry(i);
-        const bool ours = i == at || i == at + 1;
-        const uint64_t o = a.offset_of(i), n = a.stored_of(i);
-        if (!ours && !a.inside(i)) { fprintf(stderr, "[menus] the game's menu file is damaged: no entries of our own\n"); return false; }
-        out.resize((out.size() + step - 1) / step * step);
-        const uint32_t place = (uint32_t)(out.size() >> a.shift), size = (uint32_t)(ours ? part[i - at].size() : n), saved = ours ? 0 : (uint32_t)a.get(i, a.off_at() + a.off + a.stored, a.diff);
-        if (ours) out.insert(out.end(), part[i - at].begin(), part[i - at].end()); else out.insert(out.end(), all.begin() + (size_t)o, all.begin() + (size_t)(o + n));
-        uint8_t* to = &out[entries + i * width];
-        memcpy(to, e, a.off_at()); memcpy(to + a.off_at() + 12, e + a.width - rest, rest);
-        if (ours) to[0] &= ~1;                                   /* not packed */
-        memcpy(to + a.off_at(), &place, 4); memcpy(to + a.off_at() + 4, &size, 4); memcpy(to + a.off_at() + 8, &saved, 4);
+    if (!rebuild(all, a, { { at, { part[0].data(), part[0].size(), 0 } }, { at + 1, { part[1].data(), part[1].size(), 0 } } }, 0)) {
+        fprintf(stderr, "[menus] the game's menu file is damaged: no entries of our own\n");
+        return false;
     }
-    all.swap(out);
-    uint64_t sum = 0xCBF29CE484222325ull;                        /* in the name, so that a program with other menus does not use it */
-    for (const uint8_t b : all) { sum ^= b; sum *= 0x100000001B3ull; }
-    CreateDirectoryA(top.c_str(), NULL); CreateDirectoryA(cache("").c_str(), NULL);
-    char name[32]; snprintf(name, sizeof name, "menus-%016llx.ast", (unsigned long long)sum);
-    WIN32_FIND_DATAA old;
-    HANDLE l = FindFirstFileA((top + "\\.cache\\menus-*.ast").c_str(), &old);
-    if (l != INVALID_HANDLE_VALUE) { do if (strcmp(old.cFileName, name)) DeleteFileA((top + "\\.cache\\" + old.cFileName).c_str()); while (FindNextFileA(l, &old)); FindClose(l); }
-    const std::string path = top + "\\.cache\\" + name;
-    FILE* f = fopen(path.c_str(), "wb");
-    good = f && fwrite(all.data(), 1, all.size(), f) == all.size();
-    if (f) good = !fclose(f) && good;
-    if (!good) { fprintf(stderr, "[menus] cannot write %s\n", path.c_str()); return false; }
-    singles[MENUS] = Single{ path, all.size(), 0 };
+    if (!serve(MENUS, "menus", all)) return false;
     fprintf(stderr, "[menus] our entries are in the main menu\n");
     return true;
+}
+
+/* The picture of our Mods tile, as one more in the game's own set. A picture's number is the lower half of its file's. A mod that
+ * brings one with our number keeps it. False: there is none, and the tile takes one of EA's. */
+bool add_picture(void)
+{
+    Archive a;
+    std::vector<uint8_t> all;
+    if (!ncaa_menus->picture || !whole(PICTURES, INTERFACE, all, a) || !a.count) { fprintf(stderr, "[menus] the game's menu pictures are not where we know them\n"); return false; }
+    const uint64_t number = (a.number(a.count - 1) & ~0xFFFFFFFFull) | ncaa_menus->picture_number;
+    for (uint32_t i = 0; i < a.count; i++) if (a.number(i) == number) return true;
+    return rebuild(all, a, { { a.count, { ncaa_menus->picture, ncaa_menus->picture_size, ncaa_menus->picture_bytes - ncaa_menus->picture_size } } }, number) && serve(PICTURES, "pictures", all);
 }
 
 /* ---- a mod that keeps the game from starting ---------------------------- */
@@ -1060,6 +1105,7 @@ const ps3_vfs_layer layer = { over, open_list, next_of, close_list, file, read, 
 }   /* namespace */
 
 const ncaa_menu_part* ncaa_menus;
+bool ncaa_menus_picture;
 
 /* The list, from mods.txt: the folders that are there, each once. */
 static std::vector<std::string> switched_on(void)
@@ -1149,6 +1195,7 @@ void ncaa_mods_start(const char* disc, const char* update, const char* program)
     if (!spill(cache("report.txt"), report)) fprintf(stderr, "[mods] the folder %s cannot be written to\n", top.c_str());
     /* Our script in the main menu says when the game gets there. Without it nobody does. */
     const bool told = ncaa_menus && add_menus();
+    if (told) ncaa_menus_picture = add_picture();
     if (told && !mods.empty()) { write_tries(tries + 1); counting = true; }
     if (mods.empty() && singles.empty()) return;
     ps3_vfs_over = &layer;

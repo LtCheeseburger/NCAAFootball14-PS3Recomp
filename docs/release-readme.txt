@@ -14,7 +14,7 @@ New on January 1
     and removes them. Your game files are not changed. This replaces "Install
     mod" for .pkg files. Mods can replace or add single files, such as a new
     uniform with its own preset, and several mods work together.
-  - The game's own main menu has "Mods" and "Exit Game", and its Settings
+  - The game's own main menu has "Mods" and "Quit", and its Settings
     menu has "PC Settings": resolution, picture options and frame rate.
   - After the intro, a start could load for ever on a busy PC. The fault is
     in the original game. It is fixed.

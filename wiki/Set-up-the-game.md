@@ -78,7 +78,7 @@ Xbox, PlayStation and Switch controllers work, and so does the keyboard:
 
 If a controller runs flat or comes unplugged during a match, the game pauses and says which one. Plug it in again, or press a key to go on with the keyboard.
 
-To quit, choose **Exit Game** in the main menu or close the window.
+To quit, choose **Quit** in the main menu or close the window.
 
 ## If it doesn't work
 

@@ -40,12 +40,12 @@ recomp.Open = function (screen, mark)
     ncaa.Global.Game.GetMetaScreenManager().GoToScreenByEnum(screen, {Recomp: mark}, ncaa.logic.enum.HistoryPolicy.ADD);
 };
 
-// ---- Exit Game
+// ---- Quit
 
 recomp.AskExit = function (event)
 {
-    var popup = recomp.Popup("RecompExit", "Exit Game", "Close the game and go back to Windows?");
-    popup.AddButton("Exit Game", recomp.OnPress(recomp.Exit));
+    var popup = recomp.Popup("RecompExit", "Quit", "Close the game and go back to Windows?");
+    popup.AddButton("Quit", recomp.OnPress(recomp.Exit));
     popup.AddButton("Cancel");
     popup.Open();
 };
@@ -399,12 +399,17 @@ recomp.AddTile = function (provider, like, key, text, action)
     provider.AddItem(item);
     return item;
 };
-recomp.AddSmallTile = function (provider, key, text, action)
+// picture: its number in EA's set of menu pictures.
+recomp.AddSmallTile = function (provider, key, text, action, picture)
 {
     var item = recomp.AddTile(provider, ncaa.common.enum.MainMenuOptions.SETTINGS, key, text, action);
     item.Width = 232;
     item.Height = 170;
-    item.ExtraInfo.CustomArtData.ExtraInfo.Offset = new widget.struct.Vector(66, 12);
+    var art = item.ExtraInfo.CustomArtData;
+    if (picture) art.value = picture;
+    art.Width = 124; art.Height = 124;
+    art.ExtraInfo.Offset = new widget.struct.Vector(0, 0 - 14);    // from the middle of the tile: centered, and above the text
+    return item;
 };
 
 // The layout of the main menu has nine places. More tiles get more places, two in a column, to the right of the last one. That of the
@@ -436,8 +441,10 @@ recomp.menu._GetMainMenuDataProvider = function ()
     recomp.Ask("main-menu", "", "");
     recomp.inSettings = false;
     recomp.AddPlaces();
-    recomp.AddSmallTile(this, 200, "Mods", recomp.ShowMods);
-    recomp.AddSmallTile(this, 201, "Exit Game", recomp.AskExit);
+    var mods = recomp.AddSmallTile(this, 200, "Mods", recomp.ShowMods, 0);
+    if (recomp.Ask("picture", "", "") == "yes") mods.ExtraInfo.CustomArtData.value = 2000;    // PICTURE in menus.cpp. EA's scripts have no Number()
+    var quit = recomp.AddSmallTile(this, 201, "Quit", recomp.AskExit, ncaa.common.enum.MenuImageEnums.PAUSE_QUIT_GAME);
+    quit.ExtraInfo.Color = 0x8C0A0A;
 };
 recomp.menu.__recompSettingsMenu = recomp.menu._GetSettingsDataProvider;
 recomp.menu._GetSettingsDataProvider = function ()

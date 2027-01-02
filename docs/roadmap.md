@@ -877,7 +877,7 @@ A DLL can do anything on the player's PC that the player can. We cannot prevent 
 
 ### Our own menus
 
-Exit Game, PC settings, mouse, sharp letters and PC wording inside the game's own menus, built with the same mod system everyone else gets. If it is good enough for us, it is good enough for them.
+Quit, PC settings, mouse, sharp letters and PC wording inside the game's own menus, built with the same mod system everyone else gets. If it is good enough for us, it is good enough for them.
 
 **Finished when:** With only a controller, a player changes the resolution, keeps it, and exits to the desktop.
 
@@ -916,13 +916,13 @@ change mods and settings ([menus.md](menus.md)). The same for mods is open.
 
 <a id="menu-3"></a>
 
-#### MENU-3: Exit Game
+#### MENU-3: Quit
 
 Size M; step 6; needs [MENU-2](#menu-2), [MENU-5](#menu-5); started; before: PC7.
 
 The clearest sign that this is a PC game.
 
-**Today:** The main menu has an Exit Game tile that asks and then closes the game properly, seen on the original game and with CFBR V21
+**Today:** The main menu has a Quit tile that asks and then closes the game properly, seen on the original game and with CFBR V21
 ([menus.md](menus.md)).
 
 - Quit to Desktop in the pause menu, with a warning
@@ -964,7 +964,7 @@ script so far, and cannot add layout.
 
 **First test:** Change one text so that the file grows, and open that menu.
 
-**Risk:** If the game rejects menu files that grew, new screens are out for 1.0. Exit Game then uses the existing exit question.
+**Risk:** If the game rejects menu files that grew, new screens are out for 1.0. Quit then uses the existing exit question.
 
 <a id="menu-6"></a>
 

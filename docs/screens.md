@@ -26,7 +26,7 @@ back. Where a game was played, it says so. Nothing on this list hung or crashed.
 | | Origin, Quick Messages, ESPN Settings | Not opened | Not available |
 | **My NCAA Legacy**, **Extras** | | Open, the pages behind their tiles not | Works |
 | **Ultimate Team**, **Online** | | Not available | Not available |
-| **Mods**, **Exit Game** | Ours: [menus.md](menus.md) | Works | Works |
+| **Mods**, **Quit** | Ours: [menus.md](menus.md) | Works | Works |
 | In a game | Pause menu, replay, super sim, highlights, quit | Works | Works |
 
 **Not available** means that the game asks to log in, says "The connection failed!", and goes back to the menu. RPCS3 shows the same message.

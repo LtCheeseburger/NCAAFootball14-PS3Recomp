@@ -1,11 +1,22 @@
 # Our entries in the game's menus
 
-The main menu has two tiles of ours, **Mods** and **Exit Game**, and the Settings menu has **PC Settings**. `NCAA_MENUS=0` leaves the menus as they are.
+The main menu has two tiles of ours, **Mods** and **Quit**, and the Settings menu has **PC Settings**. `NCAA_MENUS=0` leaves the menus as they are.
 
-Seen in the running game on January 1, 2027, on the original game and with CFBR V21: the tiles in their places, Exit Game with its question (Cancel, asked again,
+Seen in the running game on January 1, 2027, on the original game and with CFBR V21: the tiles in their places, Quit (then called Exit Game) with its question (Cancel, asked again,
 and the game closing after it), the Mods screen with a restart from it, and PC Settings with changes that show at once, its reset, and a restart into 1080p.
 Ten starts in a row with CFBR V21 all reached the main menu and the Mods screen.
 Not tried: a dynasty's own recruiting board after the Mods screen was open, and a match after a change in PC Settings.
+
+## The pictures on the tiles
+
+A tile shows a picture by its number (`CustomArtData.value`), and its offset counts from the middle of the tile. EA's pictures are one file, number `0x7C5020A4516D2CA3`, in `qkl_interface.ast` and
+`qkl_fe2ig.ast`: an archive with 116 DXT5 pictures of mostly 256 by 256. The number of a picture is the lower half of its file's number there. The names are in `MenuImageEnums`, the highest is 1305.
+
+- **Quit** has EA's own arrow from the pause menu (604) on a red tile.
+- **Mods** has a picture of ours, `game/menus/mods.png`. `tools/menu_picture.py` makes `game/menus/picture.inc` from it, which is compiled into the program. At every start the loader (`add_picture` in
+  `game/mods.cpp`) puts it into a copy of EA's file, or of a mod's, as number 2000. When that fails, the tile has EA's two gears.
+
+Seen on January 1, 2027, on the original game and with CFBR V21. EA's script language has no `Number()`: a text with digits from `recomp.Ask` stays a text.
 
 ## The Mods screen
 
@@ -66,7 +77,8 @@ The code of that call is at `0x008A2814`. A function of ours registered for that
 game's functions through a list of its own and asks the program only for an address that is not in it. So `ncaa_menus_link()` changes the
 address that the game keeps for the call, at `0x01C18B30`, to one where no function begins.
 
-Exit Game does the same as closing the window: it tells the game, and waits until saves are written.
+Quit does the same as closing the window: it tells the game, and waits until saves are written. Then Windows ends the program, whatever its parts still wait for
+([upstream.md](upstream.md#closing-the-program-cannot-hang)).
 
 ## The script language
 

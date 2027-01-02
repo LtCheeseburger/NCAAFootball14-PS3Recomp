@@ -1,4 +1,4 @@
-/* Our own entries in the game's menus: Mods and Exit Game on the main menu.
+/* Our own entries in the game's menus: Mods and Quit on the main menu.
  *
  * The menus are Flash movies in EA's APT format. game/menus/menus.as is a script of ours. tools/menu_script.py translates it
  * on our side, and add() below puts it at the end of the movie that holds the menus' common classes, in a copy of the
@@ -21,6 +21,7 @@
 #include "mods.h"
 #include "options.h"
 #include "menus/menus.inc"
+#include "menus/picture.inc"
 
 namespace {
 typedef std::vector<uint8_t> Bytes;
@@ -89,7 +90,8 @@ bool unpack(const uint8_t* from, size_t size, Bytes& to, size_t most)
     return all.run() && to.size() < most;
 }
 
-const ncaa_menu_part part = { add, unpack };
+enum { PICTURE = 2000 };                                         /* also in menus.as. EA's go up to 1305 */
+const ncaa_menu_part part = { add, unpack, menus_picture, sizeof menus_picture, menus_picture_bytes, PICTURE };
 bool on;
 }
 
@@ -195,14 +197,15 @@ std::string command(const std::string& what, const std::string& a, const std::st
     const size_t row = strtoul(a.c_str(), NULL, 10);
     if (what == "exit" || what == "restart") {
         if (what == "restart") ps3_host_exit_code = RESTART;
-        ncaa_report_closing(); ps3_host_quit(what == "exit" ? "Exit Game in the menus" : "restart for the menus");
+        ncaa_report_closing(); ps3_host_quit(what == "exit" ? "Quit in the menus" : "restart for the menus");
     }
     else if (what == "main-menu") ncaa_mods_arrived();
+    else if (what == "picture") return ncaa_menus_picture ? "yes" : "no";
     else if (what == "mods") {
         list = ncaa_mods_list(); std::reverse(list.begin(), list.end());
         built_in(list);
         /* What the program itself adds to the game. It is no mod on the disk, so it is always there and always fits the program. */
-        list.push_back({ "native-options", "Native Options", true, true, "Built in", "", "Mods, Exit Game and PC Settings. Always on.\n\nThe launcher installs more mods: files that end in .cfbrmod.", true });
+        list.push_back({ "native-options", "Native Options", true, true, "Built in", "", "Mods, Quit and PC Settings. Always on.\n\nThe launcher installs more mods: files that end in .cfbrmod.", true });
         return std::to_string(list.size());
     }
     else if (what == "mods-on") return std::to_string(std::count_if(list.begin(), list.end(), [](const ncaa_mod_entry& m) { return m.on; })) + " of " + std::to_string(list.size()) + " mods";
