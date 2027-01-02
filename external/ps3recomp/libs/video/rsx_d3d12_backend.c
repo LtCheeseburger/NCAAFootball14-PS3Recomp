@@ -4397,7 +4397,11 @@ static DXGI_FORMAT vp_tex_dxgi(u32 fmt)
  * level of every texture, each from another cache line. Block-compressed and swizzled textures are art, replaced as a
  * whole when they are, so a check of one takes every fourth sample, and the next check the ones beside them. Linear
  * textures, which titles draw text and numbers into, are sampled in full each time. part -1: all that is read at every
- * check; 0-3: one set of the samples that take turns. TEX_CSUM_ALL=1 has no turns. */
+ * check; 0-3: one set of the samples that take turns. TEX_CSUM_ALL=1 has no turns.
+ *
+ * A sample is 16 bytes, a whole block of DXT2 to DXT5. It was the first 4, and there those are the alpha of the block: the same in
+ * every picture without transparency, so one such picture put in the place of another was never noticed. TEX_CSUM_WORD=1: as before. */
+static int tex_csum_word(void) { static int v = -1; if (v < 0) { const char* e = getenv("TEX_CSUM_WORD"); v = e && *e == '1'; } return v; }
 static int tex_csum_turns(u32 fmt, u32 nbytes)
 {
     static int all = -1; if (all < 0) all = getenv("TEX_CSUM_ALL") || getenv("TEX_CSUM_SPARSE") ? 1 : 0;
@@ -4412,12 +4416,23 @@ static u32 vp_tex_chain_csum(const u8* base, u32 fmt, const rsx_tex_level* level
         for (u32 l = 0; l < count; l++) {
             const u8* const p = base + f * stride + levels[l].offset;
             const u32 n = levels[l].tl.face_bytes;
-            if (!tex_csum_turns(fmt, n)) {
+            const u32 bf = fmt & 0x9Fu, step = n / 1024u;
+            const int turns = tex_csum_turns(fmt, n), blocks = bf >= 0x86u && bf <= 0x88u && n > 4096u && !tex_csum_word();
+            if (!turns && !blocks) {
                 if (part < 0) hash = (hash ^ tex_csum_fmt(p, n, fmt)) * 16777619u;
-            } else if (part >= 0) {
-                const u32 step = n / 1024u;
-                for (u32 i = (u32)part * step; i + 3 < n; i += 4u * step) {
-                    u32 w; memcpy(&w, p + i, 4); hash = (hash ^ w) * 16777619u;
+            } else if (turns ? part >= 0 : part < 0) {
+                const u32 from = turns ? (u32)part * step : 0u, by = turns ? 4u * step : step;
+                if (tex_csum_word()) {
+                    for (u32 i = from; i + 3 < n; i += by) { u32 w; memcpy(&w, p + i, 4); hash = (hash ^ w) * 16777619u; }
+                } else {
+                    u64 h = hash, other = ~h;              /* two sums in turn: neither sample waits for the one before */
+                    for (u32 i = from; i + 15 < n; i += by) {
+                        u64 w[2]; memcpy(w, p + i, 16);
+                        const u64 sum = (h ^ w[0] ^ (w[1] << 23 | w[1] >> 41)) * 0x9E3779B97F4A7C15ull;
+                        h = other; other = sum ^ (sum >> 32);
+                    }
+                    h = (h * 0x9E3779B97F4A7C15ull) ^ other;
+                    hash = (u32)(h ^ (h >> 32));
                 }
             }
         }

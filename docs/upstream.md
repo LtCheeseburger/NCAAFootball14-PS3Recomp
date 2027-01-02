@@ -1118,3 +1118,15 @@ match went on without them; on every other port it paused and said which one. No
 the start nothing changes. `PAD_LOST=0` is the old way.
 
 Seen in NCAA 14: pulled out during a kick-off and before a snap, one controller and both. When both are gone, the first one back is the first player. Test: `tools/test_pad_host_provider.py`. Upstream candidate: yes.
+
+## A picture without transparency that took the place of another
+
+`libs/video/rsx_d3d12_backend.c`, `vp_tex_chain_csum`. The renderer keeps a texture until its bytes change, and it compares samples of them. A sample was the first 4 bytes of a block. In DXT2 to DXT5 those
+hold the transparency, which is the same in every picture that has none. So when a title loaded one such picture where another had been, with the same size and format, the old one stayed on screen. A sample is
+now 16 bytes, the whole block.
+
+Seen in NCAA 14, in the original game and in Revamped: behind a new coach and behind the coach's contract, the page "What's New" that had been there before, a black background, or a chart without its panel. Going
+through those pages again and again, 7 of 11 rounds went wrong with the old comparison, and none of 9 with the new one. With every texture read anew each time (`TEX_NOCACHE=1`) none of 3 went wrong, which showed
+that the comparison was at fault.
+
+`TEX_CSUM_WORD=1` is the old way. On four recorded frames the pictures are the same byte for byte, and so is the time per frame. Test: `tools/test_dynamic_texture_checksum.py`. Upstream candidate: yes.

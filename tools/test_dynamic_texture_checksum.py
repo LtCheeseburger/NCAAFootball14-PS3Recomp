@@ -5,10 +5,11 @@ root=Path(__file__).resolve().parents[1]
 out=root/'build/texture-checksum';out.mkdir(parents=True, exist_ok=True)
 p=Path(os.environ.get('RSX_TEST_BACKEND',str(root/'external/ps3recomp/libs/video/rsx_d3d12_backend.c')))
 s=p.read_text(encoding='utf-8');start=s.index('static u32 tex_csum(');end=s.index('/* The DXGI format',start)
-c=s.index('static u32 vp_tex_chain_csum(');chain=s[s.index('static int tex_csum_turns('):s.index('\n}\n',c)+3]
+c=s.index('static u32 vp_tex_chain_csum(');chain=s[s.index('static int tex_csum_word('):s.index('\n}\n',c)+3]
 v=(root/'external/ps3recomp/libs/video/rsx_vertex_fetch.c').read_text(encoding='utf-8')
 a=v.index('static inline u64 mix64(');hashes=v[a:v.index('\n}\n',v.index('u64 rsx_bytes_hash(',a))+3]
-source=r'''#include <stdint.h>
+OLD=os.environ.get('TEX_CSUM_WORD')=='1'      # the old way does not see the change of an opaque picture
+source=f'#define OLD {int(OLD)}\n'+r'''#include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 #include <assert.h>
@@ -56,6 +57,14 @@ int main(void) {
    tex[step*501]^=1;int n=0;while(n<4&&same(tex,fmt))n++;assert(n<4);keep(tex,fmt);
    tex[512*512+77]^=1;assert(!same(tex,fmt));
   } }
+ /* Two pictures without transparency: in DXT5 they differ only in the second half of each block. */
+ for(int t=0;t<4;t++) {
+  for(u32 i=0;i<sizeof tex;i+=16) { memset(tex+i,0,16);tex[i]=tex[i+1]=0xFF;memset(tex+i+8,(int)(i/16*3+1),8); }
+  memset(tex+512*512,0,sizeof tex-512*512);keep(tex,0x88);turn=(u32)t;
+  for(u32 i=0;i<512*512;i+=16)memset(tex+i+8,(int)(i/16*5+2),8);
+  assert(same(tex,0x88)==OLD);
+ }
+ puts("opaque DXT5 pictures PASS");
  for(int k=0;k<4;k++) { memset(tex,0,sizeof tex);keep(tex,0xA5);tex[step*(500u+(u32)k)]^=1;assert(!same(tex,0xA5)); }
  puts("checks that take turns PASS");
 }
