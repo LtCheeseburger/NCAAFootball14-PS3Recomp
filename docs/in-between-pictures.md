@@ -129,7 +129,8 @@ All matches of the day, old and new build, also with less processor, memory and 
 ## Limits
 
 - Text, the score bar and menus change at the game's own rate.
-- The crowd's little pictures, shadows that the game updates now and then, and particles without a match move at the game's rate too.
+- Shadows that the game updates now and then, and particles without a match, move at the game's rate too. So does most of the crowd:
+  see [The crowd](#the-crowd).
 - `RSX_RECORD_THREAD=1` and `GPU_OVERLAP=0` do not go together with it: `RSX_FPS` then stays off and says so in the log.
 - 165 a second needs a card that draws a picture in about 2.7 ms or less. The RTX 4070 does that at 720p, not at 4K with every option.
 - Not tried yet: a real PC of 2013, and a complete game.
@@ -140,3 +141,26 @@ Patch 0119 ([upstream.md](upstream.md#in-between-pictures-with-a-fresh-price-pat
 still while none is shown (at 4K with every option that had switched them off for 41% of the play time), extra pictures give way when the game is
 behind its rate, none are shown under 25 a second, and none with two processors or fewer (`RSX_FPS_FORCE=1`). Measured: 118 pictures a second in
 plays at 4K against 98.
+
+## The crowd
+
+The fans in the stands are flat pictures. The game draws them into one surface of 2048x256 with 16 cells, one pose in each, and every fan has a cell. It does
+not draw all cells anew for each picture: 4 of them in plays, 8 in 30 FPS scenes, cells 0 to 7 in one picture and 8 to 15 in the next.
+
+**The fault, until January 1, 2027.** All cells use the same few meshes. The matching did not look at where in the surface a draw goes, so cell 8 of picture N
+found its match in cell 0 of N-1, and the extra pictures moved a fan from one pose into another's. In a scene after a touchdown the whole stand threw its arms
+up and down in turns, as if cheering at high speed. It only happened with more than 60 pictures a second, which is what the launcher starts with. Found in a
+player's video.
+
+**Now** a draw into a part of its surface is matched inside the same part only. A cell that N-1 did not draw stays as the game drew it. `RSX_FPS_CELLS=0` is the
+old way.
+
+| Check, January 1, 2027 | Old way | Now |
+|---|--:|--:|
+| Start of an exhibition with CFBR, `max`: N moved back to the moment of N-1, against the game's N-1 | 188 pairs | 138 pairs |
+| More than 1% of the upper half of the picture, where the stands are, visibly different | 21 | 1 |
+| The worst | 16.9% | 1.4% |
+| Recorded frames: the game's own pictures, the same bytes as with `RSX_FPS` off | 7 of 7 | 7 of 7, also with `RSX_FPS_TEST=1` |
+
+The two matches had other opponents and so not the same scenes. The one pair that is left shows fans a small step further in their pose: the game's own rate.
+Not tried: the scene after a touchdown from the video itself.
