@@ -118,6 +118,8 @@ launcher and in the game's list of mods. Mods on top of it work as before. We ca
   deleted but moved to `game\set-aside\<time>`, which nothing reads. A newer version of Revamped does the same with what it no longer has.
 - **Mods that ASTra installed** lie in these same files. ASTra notices when they were replaced and then refuses to change its mods, so they have to be removed in
   ASTra before Revamped is added or taken out.
+- **ASTra is going to read `files.txt`** (size, checksum, date, tab, name) to see that a file is as the launcher put it there. Its format and the dates of the files stay
+  as they are, or ASTra has to change with them.
 - Updating from an older release changes nothing for a player who has Revamped as a mod in `mods`. Installing it over the files switches that one off.
 
 ## Mods
